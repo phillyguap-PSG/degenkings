@@ -1,0 +1,359 @@
+/* DEGENKINGS — live data client.
+   Talks to the local /api endpoints, which proxy the public ESPN feeds.
+   Everything here is plain ES5-style JS so it runs in the preview webview. */
+
+var DK = (function () {
+  'use strict';
+
+  var API = {
+    board: function (leagues, date) {
+      var q = [];
+      if (leagues && leagues.length) q.push('leagues=' + encodeURIComponent(leagues.join(',')));
+      if (date) q.push('date=' + encodeURIComponent(date));
+      /* A picked date fans out to every league, and a Saturday college slate is
+         a very large payload, so this route gets a longer leash than the rest. */
+      return get('/api/board' + (q.length ? '?' + q.join('&') : ''), date ? 30000 : 20000);
+    },
+    game: function (league, id) {
+      return get('/api/game?league=' + encodeURIComponent(league) + '&id=' + encodeURIComponent(id));
+    },
+    news: function (league) {
+      return get('/api/news?league=' + encodeURIComponent(league));
+    },
+    standings: function (league) {
+      return get('/api/standings?league=' + encodeURIComponent(league));
+    },
+    search: function (q, league) {
+      return get('/api/search?q=' + encodeURIComponent(q) + (league ? '&league=' + encodeURIComponent(league) : ''));
+    },
+    player: function (league, id) {
+      return get('/api/player?league=' + encodeURIComponent(league) + '&id=' + encodeURIComponent(id));
+    },
+    leaders: function (league, stat, limit) {
+      return get('/api/leaders?league=' + encodeURIComponent(league) +
+        '&stat=' + encodeURIComponent(stat) + (limit ? '&limit=' + limit : ''), 22000);
+    },
+    team: function (league, id, light) {
+      return get('/api/team?league=' + encodeURIComponent(league) + '&id=' + encodeURIComponent(id) + (light ? '&light=1' : ''));
+    }
+  };
+
+  /* `timeout` must be longer than the server's own budget for that route, or
+     the client gives up first and a slow day looks like an empty one. A picked
+     date gets the server 15s per league plus 4s for the odds fill, so the
+     board call is given 30s. */
+  function get(url, timeout) {
+    var limit = timeout || 14000;
+    var ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var timer = setTimeout(function () { if (ctl) ctl.abort(); }, limit);
+    return fetch(url, { signal: ctl ? ctl.signal : undefined, headers: { accept: 'application/json' } })
+      .then(function (r) {
+        if (!r.ok) return r.json().catch(function () { return {}; }).then(function (b) {
+          throw new Error((b && b.error) || ('HTTP ' + r.status));
+        });
+        return r.json();
+      })
+      .then(function (data) { clearTimeout(timer); return data; })
+      .catch(function (err) { clearTimeout(timer); throw err; });
+  }
+
+  /* ------------------------------------------------------------------ state */
+  var store = {
+    board: null,
+    boardAt: 0,
+    boardError: null,
+    leagues: [],
+    byLeague: {},
+    events: [],
+    week: null,        // { number, label } when the sport uses weeks
+    date: null,        // YYYYMMDD when a specific day is being shown
+    counts: { live: 0, up: 0, final: 0, total: 0 },
+    games: {},        // gameId -> full game detail
+    gameAt: {},       // gameId -> fetchedAt
+    news: {},         // leagueId -> articles
+    standings: {},    // leagueId -> groups
+    winProbHistory: {}, // gameId -> [{h,t,s}]  (appended as polls arrive)
+    live: true,
+    /* Fast enough that a live line and the clock visibly move, while staying
+       inside what the upstream feed tolerates. The server caches the rolling
+       board for 6s, so polling faster than that would only return the same
+       payload. */
+    pollMs: 5000,
+    listeners: []
+  };
+
+  var LEAGUE_IDS = ['nba', 'nfl', 'cfb', 'nhl', 'cbb', 'mlb', 'soccer', 'ufc'];
+
+  function emit(evt) {
+    store.listeners.forEach(function (fn) {
+      try { fn(evt, store); } catch (e) { /* a bad listener must not break polling */ }
+    });
+  }
+  function on(fn) { store.listeners.push(fn); return function () { store.listeners = store.listeners.filter(function (f) { return f !== fn; }); }; }
+
+  /* -------------------------------------------------------------- board poll */
+  var boardTimer = null;
+  var boardChain = null;
+
+  /* `date` is YYYYMMDD from the WEEK / DAY stepper, or null for today.
+     Requests are QUEUED, never dropped: the board polls every 15 seconds, and
+     the old guard returned the stale board whenever a poll happened to be in
+     flight. A stepper tap during a poll was therefore swallowed — the label
+     moved to the new day while the games stayed on the old one, and the next
+     tap skipped that day completely. */
+  function refreshBoard(date) {
+    var run = function () {
+      return API.board(LEAGUE_IDS, date).then(function (data) {
+        store.board = data;
+        store.boardAt = Date.now();
+        store.boardError = null;
+        store.leagues = data.leagues || [];
+        store.byLeague = data.byLeague || {};
+        store.events = data.events || [];
+        store.week = data.week || null;
+        store.date = data.date || null;
+        store.counts = data.counts || { live: 0, up: 0, final: 0, total: 0 };
+        emit('board');
+        return data;
+      }).catch(function (err) {
+        store.boardError = err.message || 'feed unavailable';
+        /* When a specific day was asked for, the previous day's games must not
+           stay on screen under the new date — that reads as "this day has the
+           wrong games". Clearing lets the view show an honest error instead. */
+        if (date) {
+          store.events = [];
+          store.byLeague = {};
+          store.counts = { live: 0, up: 0, final: 0, total: 0 };
+          store.date = date;
+        }
+        emit('board-error');
+        throw err;
+      });
+    };
+
+    var next = boardChain ? boardChain.then(run, run) : run();
+    /* Keep the chain alive even when a request fails. */
+    boardChain = next.then(function () {}, function () {});
+    return next;
+  }
+
+  function startPolling() {
+    stopPolling();
+    if (!store.live) return;
+    boardTimer = setInterval(function () {
+      refreshBoard(store.date).catch(function () {});
+      // keep any open game detail fresh too
+      Object.keys(store.games).forEach(function (id) {
+        var g = store.games[id];
+        if (g && g.status && g.status.state === 'live') refreshGame(g.league, id).catch(function () {});
+      });
+    }, store.pollMs);
+  }
+  function stopPolling() {
+    if (boardTimer) clearInterval(boardTimer);
+    boardTimer = null;
+  }
+  function setLive(on) {
+    store.live = !!on;
+    if (store.live) startPolling(); else stopPolling();
+    emit('live', store.live);
+  }
+
+  /* --------------------------------------------------------- game detail poll */
+  var gameTimers = {};
+
+  function refreshGame(league, id) {
+    return API.game(league, id).then(function (data) {
+      store.games[id] = data;
+      store.gameAt[id] = Date.now();
+      if (data.winProb && data.winProb.length) {
+        var hist = store.winProbHistory[id] || [];
+        var last = data.winProb[data.winProb.length - 1];
+        var prev = hist[hist.length - 1];
+        if (!prev || prev.h !== last.h || prev.s !== last.s) hist.push(last);
+        store.winProbHistory[id] = hist.slice(-120);
+      }
+      emit('game', { id: id, game: data });
+      return data;
+    }).catch(function (err) {
+      emit('game-error', { id: id, error: err.message });
+      throw err;
+    });
+  }
+
+  function watchGame(league, id) {
+    if (gameTimers[id]) clearInterval(gameTimers[id]);
+    if (!store.live) return;
+    /* An open game is the one screen where the score, the clock and the live
+       line all have to move together, so it refreshes faster than the board. */
+    gameTimers[id] = setInterval(function () { refreshGame(league, id).catch(function () {}); }, 5000);
+  }
+  function unwatchGame(id) {
+    if (gameTimers[id]) clearInterval(gameTimers[id]);
+    delete gameTimers[id];
+  }
+
+  function loadGame(league, id) {
+    var cachedGame = store.games[id];
+    if (cachedGame && Date.now() - (store.gameAt[id] || 0) < 8000) return Promise.resolve(cachedGame);
+    return refreshGame(league, id);
+  }
+
+  function loadNews(league) {
+    if (store.news[league]) return Promise.resolve(store.news[league]);
+    return API.news(league).then(function (d) {
+      store.news[league] = d.articles || [];
+      emit('news', { league: league });
+      return store.news[league];
+    });
+  }
+
+  function loadStandings(league) {
+    if (store.standings[league]) return Promise.resolve(store.standings[league]);
+    return API.standings(league).then(function (d) {
+      store.standings[league] = d.groups || [];
+      emit('standings', { league: league });
+      return store.standings[league];
+    });
+  }
+
+  /* --------------------------------------------------------------- team detail */
+  var teamCache = {};
+
+  function loadTeam(league, id, light) {
+    var key = league + ':' + id + (light ? ':light' : '');
+    if (teamCache[key]) return Promise.resolve(teamCache[key]);
+    return API.team(league, id, light).then(function (d) {
+      teamCache[key] = d;
+      emit('team', { league: league, id: id, team: d });
+      return d;
+    });
+  }
+
+  /* ------------------------------------------------------------- player detail */
+  var playerCache = {};
+
+  function loadPlayer(league, id) {
+    var key = league + ':' + id;
+    if (playerCache[key]) return Promise.resolve(playerCache[key]);
+    return API.player(league, id).then(function (d) {
+      playerCache[key] = d;
+      return d;
+    });
+  }
+
+  /* ---------------------------------------------------------------- selectors */
+  function findEvent(id) {
+    for (var i = 0; i < store.events.length; i++) if (store.events[i].id === id) return store.events[i];
+    return null;
+  }
+  function eventsFor(league) {
+    if (!league || league === 'all') return store.events;
+    return store.events.filter(function (e) { return e.league === league; });
+  }
+  function liveCountFor(league) {
+    return eventsFor(league).filter(function (e) { return e.status.state === 'live'; }).length;
+  }
+  function winProbSeries(id) {
+    var hist = store.winProbHistory[id];
+    var g = store.games[id];
+    if (hist && hist.length) return hist;
+    return (g && g.winProb) || [];
+  }
+
+  /* ---------------------------------------------------------------- formatting */
+  function american(v) {
+    if (v == null || isNaN(v)) return '—';
+    return v > 0 ? '+' + v : String(v);
+  }
+  function spreadText(v) {
+    if (v == null || isNaN(v)) return '—';
+    return v > 0 ? '+' + v : String(v);
+  }
+  function clockLabel(status) {
+    if (!status) return '';
+    if (status.state === 'final') return 'FINAL';
+    if (status.state === 'up') {
+      if (!status.start) return status.detail || 'Scheduled';
+      var d = new Date(status.start);
+      return d.toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+    }
+    var period = status.period || 0;
+    return (status.detail || ('P' + period)) + (status.clock ? ' · ' + status.clock : '');
+  }
+  function relative(ts) {
+    if (!ts) return '';
+    var s = Math.max(1, Math.round((Date.now() - ts) / 1000));
+    if (s < 60) return s + 's ago';
+    if (s < 3600) return Math.round(s / 60) + 'm ago';
+    return Math.round(s / 3600) + 'h ago';
+  }
+
+  /* --------------------------------------------------------------- game math */
+  /* Live win probability, derived when the feed has not published one yet:
+     a logistic on score margin, scaled by how much game is left, plus a home
+     edge. Without the home edge a tie game sat at exactly 50% for ever, which
+     is why hockey — where ties are common — looked like a frozen chart. */
+  function clockFraction(clock, league) {
+    if (!clock) return 0;
+    var m = String(clock).match(/^(\d+):(\d{1,2})$/);
+    if (!m) return 0;
+    var left = Number(m[1]) * 60 + Number(m[2]);
+    var len = league === 'nba' ? 720 : league === 'cbb' ? 1200 : league === 'nhl' ? 1200
+      : league === 'nfl' || league === 'cfb' ? 900 : league === 'soccer' ? 2700 : 720;
+    if (!len) return 0;
+    return Math.max(0, Math.min(1, left / len));
+  }
+
+  function estimatedWinProb(g) {
+    if (!g || !g.home || !g.away) return null;
+    if (g.status.state === 'up') return 50;
+    var hs = g.home.score || 0, as = g.away.score || 0;
+    var margin = hs - as;
+    var period = g.status.period || 1;
+    var periods = g.league === 'nba' || g.league === 'cbb' ? 4 : g.league === 'nfl' || g.league === 'cfb' ? 4 : g.league === 'nhl' ? 3 : g.league === 'mlb' ? 9 : 2;
+
+    /* Progress through the game, refined by the clock inside the period. */
+    var within = clockFraction(g.status.clock, g.league);
+    var frac = Math.min(1, Math.max(0, (period - 1 + (1 - within)) / periods));
+    var left = Math.max(0.04, 1 - frac);
+
+    var scale = g.league === 'nba' || g.league === 'cbb' ? 9 : g.league === 'nfl' || g.league === 'cfb' ? 7 : g.league === 'nhl' ? 1.6 : g.league === 'mlb' ? 2.6 : 1.2;
+    /* Home edge, in the same units as the margin. */
+    var edge = g.league === 'nhl' ? 0.28 : g.league === 'mlb' ? 0.22 : g.league === 'nba' || g.league === 'cbb' ? 1.6
+      : g.league === 'nfl' || g.league === 'cfb' ? 1.3 : 0.15;
+
+    var z = (margin + edge) / (scale * Math.sqrt(left) + 0.001);
+    var p = 1 / (1 + Math.exp(-z));
+    return Math.round(p * 1000) / 10;
+  }
+
+  return {
+    API: API,
+    store: store,
+    on: on,
+    emit: emit,
+    refreshBoard: refreshBoard,
+    startPolling: startPolling,
+    stopPolling: stopPolling,
+    setLive: setLive,
+    loadGame: loadGame,
+    refreshGame: refreshGame,
+    watchGame: watchGame,
+    unwatchGame: unwatchGame,
+    loadNews: loadNews,
+    loadStandings: loadStandings,
+    loadTeam: loadTeam,
+    loadPlayer: loadPlayer,
+    findEvent: findEvent,
+    eventsFor: eventsFor,
+    liveCountFor: liveCountFor,
+    winProbSeries: winProbSeries,
+    estimatedWinProb: estimatedWinProb,
+    american: american,
+    spreadText: spreadText,
+    clockLabel: clockLabel,
+    relative: relative,
+    LEAGUE_IDS: LEAGUE_IDS
+  };
+})();

@@ -1,0 +1,20 @@
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp
+
+# Dependencies and build output
+node_modules/
+dist/
+build/
+out/
+
+# Local environment and credentials
+.env
+.env.*
+*.pem
+
+# Dev reference material — screenshots the app is matched against, not part
+# of the app. Kept out of git so they never bloat the repo history.
+# (.dockerignore already keeps them out of the deployed image.)
+reference/
