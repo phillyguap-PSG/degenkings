@@ -1149,7 +1149,8 @@ body{
    viewport, which cut the avatar and scrolled the whole page sideways. */
 @media (max-width:400px){
   .topbar{padding-left:12px;padding-right:12px;gap:8px}
-  .topbar-actions{gap:6px}
+  .brand-text{font-size:15px}
+  .topbar-actions{gap:5px}
   .book-select{padding:0 8px}
 }
 
