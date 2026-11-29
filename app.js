@@ -1934,10 +1934,11 @@
     var slip = t.slip;
     var meta = slipBookMeta(slip);
     var rows = slip.legs.map(function (l) { return { leg: l, live: tailLegPrice(l) }; });
-    var dec = 1, priced = 0;
+    var dec = 1, priced = 0, livePriced = 0;
     rows.forEach(function (r) {
       var price = r.live ? r.live.price : r.leg.odds;
       if (price != null) { priced++; dec *= toDecimal(price); }
+      if (r.live && r.live.price != null) livePriced++;
     });
     var complete = priced === rows.length && rows.length > 0;
     var stake = Number(t.stake) || 25;
@@ -1983,7 +1984,7 @@
         }).join('') +
       '</div>' +
       '<div class="xfer-sum">' +
-        '<div><span class="xfer-k">Priced live</span><b>' + priced + '/' + rows.length + '</b></div>' +
+        '<div><span class="xfer-k">Priced live</span><b>' + livePriced + '/' + rows.length + '</b></div>' +
         '<div><span class="xfer-k">Current odds</span><b style="color:var(--gold)">' + (complete ? esc(oddsLine(toAmerican(dec))) : '—') + '</b></div>' +
         '<div><span class="xfer-k">$' + stake + ' pays</span><b style="color:var(--green)">' + (complete ? '$' + pays.toFixed(2) : '—') + '</b></div>' +
       '</div>' +

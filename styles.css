@@ -179,7 +179,7 @@ input,select{font:inherit;color:inherit}
   display:inline-flex;align-items:center;justify-content:center;gap:6px;
   height:38px;padding:0 14px;border-radius:11px;font-size:12.5px;font-weight:800;letter-spacing:.03em;
   background:rgba(255,255,255,.06);border:1px solid var(--line-2);
-  text-decoration:none;text-align:center;
+  text-decoration:none;text-align:center;color:var(--txt);
 }
 .btn.primary{background:var(--grad);color:#070a12;border-color:transparent;box-shadow:0 6px 20px rgba(34,225,255,.22)}
 .btn.wide{width:100%}
@@ -1143,6 +1143,14 @@ body{
   display:grid;place-items:center;
   font-size:11px;font-weight:900;color:#cfe0f5;
   box-shadow:0 0 0 2px rgba(255,210,74,.22);
+}
+
+/* Narrow phones: the brand plus four top-bar actions are wider than a 390px
+   viewport, which cut the avatar and scrolled the whole page sideways. */
+@media (max-width:400px){
+  .topbar{padding-left:12px;padding-right:12px;gap:8px}
+  .topbar-actions{gap:6px}
+  .book-select{padding:0 8px}
 }
 
 /* ---------- ticker ---------- */

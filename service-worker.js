@@ -3,7 +3,7 @@
 /* Increment for every app-shell release, including changes to any file in SHELL.
    A new worker installs a complete version before replacing the old one. */
 var CACHE_PREFIX = 'degenkings-shell-';
-var CACHE_VERSION = CACHE_PREFIX + 'v19';
+var CACHE_VERSION = CACHE_PREFIX + 'v20';
 var SHELL = [
   '/index.html', '/styles.css', '/data.js', '/props.js', '/live.js', '/app.js', '/pwa.js',
   '/manifest.webmanifest', '/assets/icons/apple-touch-icon.png', '/assets/icons/icon-192.png',
