@@ -10,6 +10,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
+const slipsStore = require('./slips');
 
 const PORT = Number(process.env.PORT || 8080);
 const HOST = '0.0.0.0';
@@ -78,7 +79,7 @@ function pruneCache() {
   }
 }
 
-function cached(key, ttl, fn) {
+function cached(key, ttl, fn, options) {
   const hit = cache.get(key);
   if (hit && hit.data && Date.now() - hit.at < ttl) return Promise.resolve(hit.data);
   if (hit && hit.pending) return hit.pending;
@@ -90,7 +91,7 @@ function cached(key, ttl, fn) {
       entry.data = data;
       return data;
     } catch (err) {
-      if (entry.data) return entry.data;
+      if (entry.data && !(options && options.noStale)) return entry.data;
       throw err;
     } finally {
       entry.pending = null;
@@ -324,6 +325,58 @@ function normOdds(o) {
   };
 }
 
+/* A finished game's closing line turned into a grade: did each side cover, and
+   did the total go over or under. It is derived from the same odds object the
+   card prints, so the number shown and the result can never disagree.
+   Half-point lines cannot push; whole-number lines can, which is why the cover
+   flags are three-state (true = covered, false = missed, null = push). */
+function lineResult(odds, away, home) {
+  if (!odds || !away || !home) return null;
+  const aScore = num(away.score);
+  const hScore = num(home.score);
+  if (aScore == null || hScore == null) return null;
+
+  const margin = hScore - aScore;
+  const total = aScore + hScore;
+  const homeLine = num(odds.homeSpread) != null ? num(odds.homeSpread)
+    : (num(odds.awaySpread) != null ? -num(odds.awaySpread) : null);
+  const awayLine = num(odds.awaySpread) != null ? num(odds.awaySpread)
+    : (homeLine != null ? -homeLine : null);
+  const totalLine = num(odds.total);
+
+  const out = {
+    awayScore: aScore,
+    homeScore: hScore,
+    margin: margin,
+    total: total,
+    awayLine: awayLine,
+    homeLine: homeLine,
+    totalLine: totalLine,
+    ats: null,
+    ou: null
+  };
+
+  if (homeLine != null) {
+    const homeAdj = Math.round((margin + homeLine) * 10) / 10;
+    out.ats = {
+      awayCover: homeAdj < 0 ? true : homeAdj > 0 ? false : null,
+      homeCover: homeAdj > 0 ? true : homeAdj < 0 ? false : null,
+      awayMargin: Math.round(-homeAdj * 10) / 10,
+      homeMargin: homeAdj
+    };
+  }
+
+  if (totalLine != null) {
+    const diff = Math.round((total - totalLine) * 10) / 10;
+    out.ou = {
+      result: diff > 0 ? 'over' : diff < 0 ? 'under' : 'push',
+      diff: Math.abs(diff)
+    };
+  }
+
+  return out;
+}
+
 /* Per-event odds feed: small, one entry per book, with open/current lines. */
 function coreOddsUrl(lg, id) {
   return 'https://sports.core.api.espn.com/v2/sports/' + lg.sport + '/leagues/' + lg.slug +
@@ -332,11 +385,7 @@ function coreOddsUrl(lg, id) {
 
 function oddsFor(lg, id, opts) {
   const preferCurrent = !!(opts && opts.live);
-  const key = 'odds:' + lg.id + ':' + id + (preferCurrent ? ':live' : '');
-  /* A live line has to move, so it is cached far more briefly than a
-     pre-game one — below the client's 5s game poll. */
-  const ttl = preferCurrent ? 4000 : 30000;
-  return cached(key, ttl, async function () {
+  const load = async function () {
     const data = await fetchJson(coreOddsUrl(lg, id), 8000);
     const items = (data.items || []).map(function (it) {
       return normOddsCore(it, preferCurrent);
@@ -345,7 +394,16 @@ function oddsFor(lg, id, opts) {
       return (Number(a.providerId) || 999) - (Number(b.providerId) || 999);
     });
     return items;
-  });
+  };
+  /* A full season of closing lines runs to dozens of entries; those have
+     their own cache, so they bypass the shared payload cache instead of
+     pushing the board's day payloads out of it. */
+  if (opts && opts.raw) return load();
+  const key = 'odds:' + lg.id + ':' + id + (preferCurrent ? ':live' : '');
+  /* A live line has to move, so it is cached far more briefly than a
+     pre-game one — below the client's 5s game poll. */
+  const ttl = preferCurrent ? 4000 : 30000;
+  return cached(key, ttl, load);
 }
 
 /* The pickcenter block in the game summary is the pre-game market and does not
@@ -550,7 +608,8 @@ function withDeadline(promise, ms, fallback) {
 function statusOf(comp, ev) {
   const st = (comp && comp.status) || (ev && ev.status) || {};
   const type = st.type || {};
-  const state = type.state === 'in' ? 'live' : type.state === 'post' ? 'final' : 'up';
+  const delayed = /postpon|cancel|suspend|delay/i.test([type.name, type.description, type.detail].join(' '));
+  const state = type.completed === true ? 'final' : type.state === 'in' ? 'live' : type.state === 'pre' && !delayed ? 'up' : 'other';
   return {
     state: state,
     detail: type.detail || type.shortDetail || '',
@@ -779,64 +838,42 @@ function scoreboardUrl(lg, date) {
   return u;
 }
 
-async function leagueBoard(lg, day) {
-  const key = 'board:' + lg.id + (day ? ':' + day : '');
-  /* The app polls the rolling board every few seconds, so its cache has to
-     expire inside that window or the clock, the score and the live line all
-     freeze between polls and the line looks like it has stopped moving.
-     A requested day is a fixed slate, but it is still held only briefly: the
-     user can flip back to it, and a stale copy made the day look wrong. */
-  return cached(key, day ? 15000 : 4000, async function () {
-    /* A specific day was asked for (the WEEK / DAY stepper): fetch just that
-       date and report the week label the feed gives for it. */
-    if (day) {
-      const payload = await fetchJson(scoreboardUrl(lg, day), 19000);
-      const events = (payload.events || []).map(function (e) { return normEvent(e, lg.id); });
-      /* An empty day is never cached. One upstream timeout used to be stored
-         for the whole TTL, so that day kept coming back empty on every retry
-         and a busy Saturday slate looked like it had no games at all. */
-      if (!events.length) cache.delete(key);
-      return {
-        league: lg.id,
-        date: day,
-        offset: 'picked',
-        week: weekOf(payload),
-        events: events
-      };
-    }
+function easternDate() {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit'
+  }).formatToParts(new Date());
+  const value = {};
+  parts.forEach(function (part) { value[part.type] = part.value; });
+  return value.year + value.month + value.day;
+}
 
-    let events = [];
-    let probed = null;
-    let used = 'today';
-    let week = null;
-    try {
-      const today = await fetchJson(scoreboardUrl(lg));
-      events = (today.events || []).map(function (e) { return normEvent(e, lg.id); });
-      week = weekOf(today);
-    } catch (e) {
-      events = [];
-    }
-    if (!events.length) {
-      for (let i = 1; i <= 2 && !events.length; i++) {
-        const d = new Date(Date.now() + i * 86400000);
-        const ds = yyyymmdd(d);
-        try {
-          const payload = await fetchJson(scoreboardUrl(lg, ds), 6000);
-          const evs = (payload.events || []).map(function (e) { return normEvent(e, lg.id); });
-          if (evs.length) { events = evs; probed = ds; used = '+' + i + 'd'; week = weekOf(payload); }
-        } catch (e) { /* keep probing */ }
-      }
-    }
-    /* `date` stays null for the rolling board. Returning the probed date here
-       made the app treat it as the day being viewed, so it re-requested that
-       fixed date on every poll — against a long cache — and the board stopped
-       updating and stopped showing today's games at all. */
-    /* An empty rolling board is not cached either: today's slate can arrive
-       after the first poll, and a stored blank kept the app saying there were
-       no games until the cache expired. */
-    if (!events.length) cache.delete(key);
-    return { league: lg.id, date: null, probed: probed, offset: used, week: week, events: events };
-  });
+async function leagueBoard(lg, day, today, timezone) {
+  const target = day || today || easternDate();
+  const key = 'board:day:' + lg.id + ':' + target + ':' + timezone + (day ? ':picked' : ':today');
+  return cached(key, day ? 15000 : 4000, async function () {
+    /* ESPN's date parameter uses its own schedule day. Adjacent days are
+       needed when the viewer's local date differs from ESPN's schedule date. */
+    const start = new Date(Date.UTC(Number(target.slice(0, 4)), Number(target.slice(4, 6)) - 1, Number(target.slice(6, 8))));
+    const dates = [-1, 0, 1].map(function (n) { return yyyymmdd(new Date(start.getTime() + n * 86400000)); });
+    const payloads = await Promise.all(dates.map(function (date) {
+      return fetchJson(scoreboardUrl(lg, date), day ? 19000 : 8000);
+    }));
+    const formatter = new Intl.DateTimeFormat('en-US', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' });
+    const seen = new Set();
+    const events = [];
+    payloads.forEach(function (payload) {
+      (payload.events || []).forEach(function (event) {
+        const when = new Date(event.date || ((event.competitions || [])[0] || {}).date);
+        if (!isFinite(when.getTime())) return;
+        const parts = {};
+        formatter.formatToParts(when).forEach(function (part) { parts[part.type] = part.value; });
+        if (parts.year + parts.month + parts.day !== target || seen.has(String(event.id))) return;
+        seen.add(String(event.id));
+        events.push(normEvent(event, lg.id));
+      });
+    });
+    return { league: lg.id, date: day || null, offset: day ? 'picked' : 'today', week: weekOf(payloads[1]), events: events };
+  }, { noStale: true });
 }
 
 /* The scoreboard payload names the week/round for sports that use one
@@ -862,9 +899,12 @@ function weekOf(payload) {
 async function apiBoard(query) {
   const wanted = (query.leagues || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
   const list = wanted.length ? wanted.map(function (id) { return BY_ID[id]; }).filter(Boolean) : LEAGUES;
-  /* The WEEK / DAY stepper passes the date it wants; without one the board is
-     today's slate with the usual probe for the next few days. */
+  /* The selected date is a calendar day in the viewer's time zone. */
   const day = /^\d{8}$/.test(String(query.date || '')) ? String(query.date) : null;
+  const today = /^\d{8}$/.test(String(query.today || '')) ? String(query.today) : null;
+  const timezone = String(query.timezone || 'America/New_York');
+  try { new Intl.DateTimeFormat('en-US', { timeZone: timezone }); }
+  catch (e) { throw httpError(400, 'invalid time zone'); }
   /* A requested day gets a longer budget than the rolling board: a Saturday
      college slate is a big payload, and cutting it short returned an empty day
      that looked like the games were missing. The client waits 30s for this
@@ -872,7 +912,7 @@ async function apiBoard(query) {
   const budget = day ? 20000 : 9000;
   const results = await Promise.all(list.map(function (lg) {
     return withDeadline(
-      leagueBoard(lg, day).catch(function () {
+      leagueBoard(lg, day, today, timezone).catch(function () {
         return { league: lg.id, date: day, offset: 'error', week: null, events: [] };
       }),
       budget,
@@ -897,7 +937,18 @@ async function apiBoard(query) {
      games, and fetching a line for each one pushed the whole response past the
      point where the app gave up waiting, which is what made a busy Saturday
      look like an empty day. */
-  const missing = events.filter(function (e) { return !e.odds; }).slice(0, day ? 8 : 24);
+  /* Finals come first: their closing line is what the ATS and over/under grade
+     needs, so a busy slate must never starve them behind unstarted games in
+     another league. The cap stays generous but finite, and anything the
+     deadline misses lands in the odds cache for the next refresh. */
+  const prio = { final: 0, live: 1 };
+  const missing = events.filter(function (e) { return !e.odds; })
+    .sort(function (a, b) {
+      const ra = prio[a.status.state] == null ? 2 : prio[a.status.state];
+      const rb = prio[b.status.state] == null ? 2 : prio[b.status.state];
+      return ra - rb;
+    })
+    .slice(0, day ? 64 : 40);
   if (missing.length) {
     const fetched = await withDeadline(
       pool(missing, 6, function (ev) {
@@ -905,7 +956,7 @@ async function apiBoard(query) {
           return { id: ev.id, items: items };
         });
       }),
-      4000,
+      day ? 7000 : 4000,
       []
     );
     const map = {};
@@ -965,6 +1016,14 @@ async function apiBoard(query) {
     if (e.odds) e.odds.liveLine = ll;
     else e.odds = { provider: 'Live model', open: {}, liveLine: ll };
     (e.oddsAll || []).forEach(function (x) { x.liveLine = ll; });
+  });
+
+  /* A finished game's closing line is graded once here, so the card and the
+     game sheet read the same cover and over/under result. */
+  events.forEach(function (e) {
+    if (e.status && e.status.state === 'final') {
+      e.lineResult = lineResult(e.odds, e.away, e.home);
+    }
   });
 
   const rank = { live: 0, up: 1, final: 2 };
@@ -1053,6 +1112,9 @@ async function apiGame(query) {
       odds: pick.length ? pick[0]
         : (liveLine ? { provider: 'Live model', open: {}, liveLine: liveLine } : null),
       oddsAll: pick,
+      lineResult: status.state === 'final'
+        ? lineResult((pick.length ? pick[0] : null), awayTeam, homeTeam)
+        : null,
       boxTeams: normBoxTeams(data),
       boxPlayers: normBoxPlayers(data),
       injuries: normInjuries(data),
@@ -1095,6 +1157,143 @@ function teamGameFrom(ev, teamId) {
   };
 }
 
+/* The team schedule feed carries no odds, so each completed game's closing
+   line is read from the same per-event feed the game card uses, then graded
+   with the shared lineResult. The schedule and the card therefore can never
+   disagree about the number or the cover. */
+/* A closing line never changes once a game is final, and a season page is
+   read again on every visit, so graded lines live in their own bounded map
+   with no expiry rather than in the short-lived payload cache. */
+const lineCache = new Map();
+const LINE_CACHE_MAX = 4000;
+
+function pruneLines() {
+  while (lineCache.size > LINE_CACHE_MAX) {
+    const oldest = lineCache.keys().next();
+    if (oldest.done) return;
+    lineCache.delete(oldest.value);
+  }
+}
+
+function closingLine(lg, id) {
+  const key = lg.id + ':' + id;
+  const hit = lineCache.get(key);
+  if (hit) {
+    /* Refresh the entry so a long season page does not evict its own games. */
+    lineCache.delete(key);
+    lineCache.set(key, hit);
+    return hit;
+  }
+  const p = oddsFor(lg, id, { raw: true }).then(function (items) {
+    const o = (items && items[0]) || null;
+    return o ? {
+      provider: o.provider || 'ESPN',
+      details: o.details || null,
+      awaySpread: o.awaySpread,
+      homeSpread: o.homeSpread,
+      total: o.total,
+      open: o.open || null
+    } : null;
+  }).catch(function () {
+    lineCache.delete(key);
+    return null;
+  });
+  lineCache.set(key, p);
+  pruneLines();
+  return p;
+}
+
+async function attachTeamLines(lg, games) {
+  if (!games || !games.length) return;
+  const map = {};
+  const work = pool(games, 8, function (g) {
+    const line = g.state === 'final'
+      ? closingLine(lg, g.id)
+      : oddsFor(lg, g.id).then(function (items) { return (items && items[0]) || null; });
+    return line.then(function (o) { if (o) map[g.id] = o; });
+  });
+  /* Apply whatever has arrived in time. The rest keeps loading into the
+     closing-line cache, so the next read of this team grades the full season
+     without another round of upstream requests. */
+  await withDeadline(work, 12000, null);
+
+  games.forEach(function (g) {
+    const o = map[g.id];
+    if (!o) return;
+    g.line = {
+      provider: o.provider || 'ESPN',
+      details: o.details || null,
+      awaySpread: o.awaySpread,
+      homeSpread: o.homeSpread,
+      total: o.total,
+      open: o.open || null
+    };
+    if (g.state !== 'final' || g.mineScore == null || g.oppScore == null) return;
+
+    /* lineResult grades from the home team's point of view, so the two sides
+       are rebuilt from this team's score and home/away flag. */
+    const awaySide = { score: g.home ? g.oppScore : g.mineScore };
+    const homeSide = { score: g.home ? g.mineScore : g.oppScore };
+    const r = lineResult(o, awaySide, homeSide);
+    if (!r) return;
+    g.lineResult = r;
+    g.myLine = g.home ? r.homeLine : r.awayLine;
+    g.myCover = r.ats ? (g.home ? r.ats.homeCover : r.ats.awayCover) : null;
+    g.myMargin = r.ats ? (g.home ? r.ats.homeMargin : r.ats.awayMargin) : null;
+    g.ouResult = r.ou ? r.ou.result : null;
+    g.ouDiff = r.ou ? r.ou.diff : null;
+  });
+}
+
+/* ATS and over/under record from every game that has a graded closing line.
+   Cover flags are three state, so a whole-number push is counted apart from a
+   cover and a miss and kept out of the ATS percentage. */
+function atsSummary(games) {
+  const s = { games: 0, covers: 0, misses: 0, pushes: 0, overs: 0, unders: 0, ouPushes: 0, atsPct: null };
+  (games || []).forEach(function (g) {
+    if (!g.lineResult) return;
+    s.games += 1;
+    if (g.myCover === true) s.covers += 1;
+    else if (g.myCover === false) s.misses += 1;
+    else if (g.myLine != null) s.pushes += 1;
+    if (g.ouResult === 'over') s.overs += 1;
+    else if (g.ouResult === 'under') s.unders += 1;
+    else if (g.ouResult === 'push') s.ouPushes += 1;
+  });
+  const decided = s.covers + s.misses;
+  s.atsPct = decided ? Math.round((s.covers / decided) * 1000) / 10 : null;
+  return s;
+}
+
+/* A football box score writes several team stats as two numbers in one value:
+   completions and attempts ("18/34"), third downs ("5-15"), sacks and yards
+   lost ("1-1"), penalties and yards ("6-45"). Reading only a numeric value
+   dropped those lines entirely, which is why passing attempts never reached
+   the stat boxes. Both halves of a pair are kept and averaged separately, a
+   clock value like "33:20" becomes seconds so it can average, and a number
+   that only exists in the display string ("295" total yards) is read from it. */
+function statParts(s) {
+  const shown = String(s.displayValue != null ? s.displayValue : '').trim();
+  const pair = /^(\d+(?:\.\d+)?)\s*[\/-]\s*(\d+(?:\.\d+)?)$/.exec(shown);
+  if (pair) return { a: Number(pair[1]), b: Number(pair[2]) };
+  const clock = /^(\d+):([0-5]\d)$/.exec(shown);
+  if (clock) return { seconds: Number(clock[1]) * 60 + Number(clock[2]) };
+  const v = num(s.value != null ? s.value : shown.replace(/,/g, ''));
+  if (v != null) return { v: v };
+  return null;
+}
+
+function oneDecimal(v) {
+  return (Math.round(v * 10) / 10).toFixed(1);
+}
+
+function clockText(seconds) {
+  const t = Math.max(0, Math.round(seconds));
+  const m = Math.floor(t / 60);
+  const sec = t % 60;
+  return m + ':' + (sec < 10 ? '0' : '') + sec;
+}
+
 /* Average a set of box-score team lines into one displayable stat line. */
 function averageStats(lines) {
   const acc = {};
@@ -1102,28 +1301,100 @@ function averageStats(lines) {
   lines.forEach(function (stats) {
     (stats || []).forEach(function (s) {
       if (!s || !s.name) return;
-      const shown = s.displayValue != null ? String(s.displayValue) : '';
-      if (/^\d+-\d+$/.test(shown) && s.value == null) return; /* makes-attempted pair */
-      const raw = s.value != null ? s.value : s.displayValue;
-      const v = num(raw);
-      if (v == null) return;
+      const parts = statParts(s);
+      if (!parts) return;
       if (!acc[s.name]) {
-        acc[s.name] = { name: s.name, label: s.label || s.abbreviation || s.name, abbr: s.abbreviation || '', sum: 0, n: 0, pct: /pct|percent|%/i.test(s.name + ' ' + (s.label || '')) };
+        acc[s.name] = {
+          name: s.name,
+          label: s.label || s.abbreviation || s.name,
+          abbr: s.abbreviation || '',
+          sum: 0, sumB: 0, n: 0,
+          pair: false, clock: false,
+          pct: /pct|percent|%/i.test(s.name + ' ' + (s.label || ''))
+        };
         order.push(s.name);
       }
-      acc[s.name].sum += v;
-      acc[s.name].n += 1;
+      const a = acc[s.name];
+      if (parts.b != null) { a.pair = true; a.sum += parts.a; a.sumB += parts.b; }
+      else if (parts.seconds != null) { a.clock = true; a.sum += parts.seconds; }
+      else a.sum += parts.v;
+      a.n += 1;
     });
   });
-  return order.map(function (name) {
+
+  const out = [];
+  order.forEach(function (name) {
     const a = acc[name];
-    const avg = a.n ? a.sum / a.n : null;
-    let display;
-    if (avg == null) display = '—';
-    else if (a.pct) display = (avg <= 1 ? avg * 100 : avg).toFixed(1);
-    else if (Math.abs(avg) >= 100) display = String(Math.round(avg));
-    else display = (Math.round(avg * 10) / 10).toFixed(1);
-    return { name: a.name, label: a.label, abbr: a.abbr, value: display, pct: a.pct };
+    if (!a.n) return;
+    const avg = a.sum / a.n;
+    const row = { name: a.name, label: a.label, abbr: a.abbr, pct: false };
+
+    if (a.clock) {
+      row.value = clockText(avg);
+    } else if (a.pair) {
+      const avgB = a.sumB / a.n;
+      if (/^(thirdDownEff|fourthDownEff)$/.test(name)) {
+        /* A made-attempts pair for down efficiency reads as a rate. */
+        row.value = avgB ? Math.round((avg / avgB) * 100) + '%' : '—';
+      } else {
+        row.value = oneDecimal(avg) + (name === 'completionAttempts' ? '/' : '-') + oneDecimal(avgB);
+        if (name === 'completionAttempts') {
+          row.label = 'Completions / attempts';
+          row.abbr = 'C/ATT';
+          out.push(row);
+          /* The attempt half of the pair is the number people look for, so it
+             gets its own box on every football stat line. */
+          out.push({ name: 'passAttempts', label: 'Pass attempts', abbr: 'ATT', value: oneDecimal(avgB), pct: false });
+          return;
+        }
+      }
+    } else if (a.pct) {
+      row.value = (avg <= 1 ? avg * 100 : avg).toFixed(1);
+      row.pct = true;
+    } else if (Math.abs(avg) >= 100) {
+      row.value = String(Math.round(avg));
+    } else {
+      row.value = oneDecimal(avg);
+    }
+
+    out.push(row);
+  });
+  return out;
+}
+
+/* Per-game team stat lines from the box score of each completed game. A
+   football season is short enough to read every game, which is what the season
+   view averages; every other sport keeps the ten-game sample. */
+function teamStatLines(lg, teamId, games) {
+  const list = lg.sport === 'football' ? games : games.slice(0, 10);
+  if (!list.length) return Promise.resolve([]);
+  return withDeadline(
+    pool(list, 4, function (g) {
+      const gid = g.id;
+      const url = 'https://site.api.espn.com/apis/site/v2/sports/' + lg.sport + '/' + lg.slug + '/summary?event=' + encodeURIComponent(gid);
+      return cached('teamline:' + lg.id + ':' + gid + ':' + teamId, 240000, async function () {
+        const data = await fetchJson(url, 10000);
+        const teams = (data.boxscore && data.boxscore.teams) || [];
+        const mine = teams.filter(function (t) { return String(t.team && t.team.id) === String(teamId); })[0];
+        if (!mine) return null;
+        return {
+          id: gid,
+          stats: (mine.statistics || []).map(function (s) {
+            return {
+              name: s.name,
+              label: s.label || s.abbreviation || s.name,
+              abbreviation: s.abbreviation || '',
+              value: s.value != null ? s.value : null,
+              displayValue: s.displayValue != null ? s.displayValue : null
+            };
+          })
+        };
+      });
+    }),
+    13000,
+    []
+  ).then(function (lines) {
+    return (lines || []).filter(Boolean);
   });
 }
 
@@ -1136,6 +1407,7 @@ async function apiTeam(query) {
   const key = 'team:' + (light ? 'l:' : '') + lg.id + ':' + id;
   return cached(key, 240000, async function () {
     const base = 'https://site.api.espn.com/apis/site/v2/sports/' + lg.sport + '/' + lg.slug + '/teams/' + encodeURIComponent(id);
+    let statJob = null;
     const out = {
       id: id,
       league: lg.id,
@@ -1149,6 +1421,8 @@ async function apiTeam(query) {
       roster: [],
       stats5: [],
       stats10: [],
+      statsSeason: [],
+      sampleSeason: 0,
       news: [],
       form5: { w: 0, l: 0 },
       form10: { w: 0, l: 0 },
@@ -1184,6 +1458,19 @@ async function apiTeam(query) {
       out.form10 = { w: out.last10.filter(function (g) { return g.won; }).length, l: out.last10.filter(function (g) { return !g.won; }).length };
       out.wins = done.filter(function (g) { return g.won; }).length;
       out.losses = done.filter(function (g) { return !g.won; }).length;
+
+      /* Closing lines for every completed game of the season, plus the current
+         line on the next few games, then the ATS / over-under record built
+         from all of them. A light request (records and game list only) skips
+         this. */
+      if (!light) {
+        /* Box scores are read in the background while the closing lines load,
+           so a full football season does not add its latency on top of them. */
+        statJob = teamStatLines(lg, id, done);
+        await attachTeamLines(lg, done.concat(up.slice(0, 5)));
+        out.betting = atsSummary(done);
+        out.betting.season = out.season;
+      }
     } catch (e) {
       out.scheduleError = e.message;
     }
@@ -1191,7 +1478,10 @@ async function apiTeam(query) {
     /* 2. roster */
     try {
       const ros = await fetchJson(base + '/roster', 10000);
-      out.roster = (ros.athletes || []).map(function (a) {
+      const rosterAthletes = (ros.athletes || []).reduce(function (players, entry) {
+        return players.concat(Array.isArray(entry.items) ? entry.items : [entry]);
+      }, []);
+      out.roster = rosterAthletes.map(function (a) {
         const inj = (a.injuries || [])[0] || null;
         return {
           id: String(a.id || ''),
@@ -1215,30 +1505,19 @@ async function apiTeam(query) {
     /* A light request only needs the schedule (records, form, game list). */
     if (light) return out;
 
-    /* 3. team stat lines for the last 5 and last 10 games, averaged from the
-          box scores of those games (the schedule feed has no team totals). */
-    const ids = out.last10.map(function (g) { return g.id; }).slice(0, 10);
-    if (ids.length) {
-      const lines = await withDeadline(
-        pool(ids, 4, function (gid) {
-          const url = 'https://site.api.espn.com/apis/site/v2/sports/' + lg.sport + '/' + lg.slug + '/summary?event=' + encodeURIComponent(gid);
-          return cached('teamline:' + lg.id + ':' + gid + ':' + id, 240000, async function () {
-            const data = await fetchJson(url, 10000);
-            const teams = (data.boxscore && data.boxscore.teams) || [];
-            const mine = teams.filter(function (t) { return String(t.team && t.team.id) === String(id); })[0];
-            if (!mine) return null;
-            return { id: gid, stats: (mine.statistics || []).map(function (s) {
-              return { name: s.name, label: s.label || s.abbreviation || s.name, abbreviation: s.abbreviation || '', value: s.value != null ? s.value : s.displayValue };
-            }) };
-          });
-        }),
-        13000,
-        []
-      );
-      const got = (lines || []).filter(Boolean);
-      out.stats10 = averageStats(got.map(function (l) { return l.stats; }));
-      out.stats5 = averageStats(got.slice(0, 5).map(function (l) { return l.stats; }));
-      out.sample10 = got.length;
+    /* 3. team stat lines averaged from each completed game's box score (the
+          schedule feed has no team totals). Football reads the whole season so
+          the season tab can average every game; other sports keep last ten. */
+    const sampled = statJob ? await statJob : [];
+    if (sampled.length) {
+      const lists = sampled.map(function (l) { return l.stats; });
+      out.stats10 = averageStats(lists.slice(0, 10));
+      out.stats5 = averageStats(lists.slice(0, 5));
+      out.sample10 = Math.min(lists.length, 10);
+      if (lg.sport === 'football') {
+        out.statsSeason = averageStats(lists);
+        out.sampleSeason = lists.length;
+      }
     }
 
     /* 4. headlines for this team, falling back to the league wire */
@@ -1385,44 +1664,70 @@ async function apiPlayer(query) {
     }
 
     /* 2. Recent game log.
-       ESPN has moved the rows from a top-level `categories` array to
-       `seasonTypes[].categories[].events[]`, with the column labels at the top
-       level. Both shapes are handled here, so the player page, the game-log
-       tabs and the props engine keep working whichever one the feed returns. */
+       ESPN sends the rows under `seasonTypes[].categories[].events` (older
+       payloads use a top-level `categories`). Two things matter for the Last 5
+       / Last 10 tabs: only regular-season games count, and the games must be
+       sorted newest-first. Picking the last season type used to return the
+       PRESEASON log, and the events arrive in separate chunks, so both are
+       handled explicitly here. Columns are only merged when the label sets
+       match, which keeps sports with per-category columns (NFL passing vs
+       rushing) aligned. */
     try {
       const log = await fetchJson(base + '/gamelog', 9000);
       const evs = log.events || {};
+      const groups = [];
 
-      const pickCategory = function (cats) {
-        const list = cats || [];
-        const reg = list.filter(function (c) {
-          return /regular/i.test(String(c.name || c.displayName || ''));
-        })[0];
-        const withEvents = list.filter(function (c) { return c && c.events && c.events.length; })[0];
-        return reg && reg.events && reg.events.length ? reg : (withEvents || null);
+      const collect = function (cats, seasonName) {
+        (cats || []).forEach(function (c) {
+          if (!c || !c.events || !c.events.length) return;
+          groups.push({
+            season: String(seasonName || ''),
+            labels: (c.labels && c.labels.length) ? c.labels : (log.labels || []),
+            events: c.events
+          });
+        });
       };
 
-      let cat = null;
-      let labels = [];
-
-      const top = pickCategory(log.categories);
-      if (top) {
-        cat = top;
-        labels = top.labels || log.labels || [];
-      } else if (Array.isArray(log.seasonTypes) && log.seasonTypes.length) {
-        for (let i = log.seasonTypes.length - 1; i >= 0 && !cat; i--) {
-          const st = log.seasonTypes[i] || {};
-          const found = pickCategory(st.categories);
-          if (found) {
-            cat = found;
-            labels = found.labels || log.labels || st.labels || [];
-          }
-        }
+      if (Array.isArray(log.categories) && log.categories.length) {
+        const seasonName = (log.season && (log.season.displayName || log.season.name)) || '';
+        collect(log.categories, seasonName);
       }
+      (log.seasonTypes || []).forEach(function (st) {
+        collect(st && st.categories, (st && (st.displayName || st.name)) || '');
+      });
 
-      if (cat && cat.events && cat.events.length) {
-        out.gameLabels = labels;
-        out.games = cat.events.slice(-10).reverse().map(function (e) {
+      /* Regular season only; preseason, postseason and all-star games are not
+         what "last 5" means on a player page. */
+      const isRegular = function (g) {
+        return /regular/i.test(g.season) && !/pre\s*-?\s*season|post\s*-?\s*season|all.?star/i.test(g.season);
+      };
+      const regular = groups.filter(isRegular);
+      const pool = regular.length ? regular : groups;
+
+      if (pool.length) {
+        pool.sort(function (a, b) { return b.events.length - a.events.length; });
+        const chosen = pool[0];
+        const signature = JSON.stringify(chosen.labels);
+        const events = [];
+        const seen = {};
+        pool.forEach(function (g) {
+          if (JSON.stringify(g.labels) !== signature) return;
+          g.events.forEach(function (e) {
+            const key = String(e.eventId || '');
+            if (!key || seen[key]) return;
+            seen[key] = true;
+            events.push(e);
+          });
+        });
+        const when = function (e) {
+          const meta = evs[e.eventId] || evs[String(e.eventId)] || {};
+          return Date.parse(meta.gameDate || '') || 0;
+        };
+        events.sort(function (a, b) { return when(b) - when(a); });
+
+        out.gameLabels = chosen.labels;
+        out.gameSeason = chosen.season;
+        out.games = events.slice(0, 10).map(function (e) {
           const meta = evs[e.eventId] || evs[String(e.eventId)] || {};
           const opp = meta.opponent || {};
           return {
@@ -1485,30 +1790,82 @@ const STAT_CONCEPTS = {
   strikeouts: ['defensive.avgStrikeouts', 'general.avgStrikeouts']
 };
 
-async function fetchLeadersBySort(lg, sortKey, limit) {
+/* Football is the odd one out. Its leaderboard endpoint rejects the dotted
+   basketball keys with an upstream 400 and only sorts on group:stat
+   ("passing:passingYards"), which is why every NFL stat screen used to fall
+   back to an error. Football categories also keep their published order, so
+   the sorted stat is read by name instead of assumed to be first. */
+const FOOTBALL_CONCEPTS = {
+  passYards: ['passing:passingYards'],
+  passTD: ['passing:passingTouchdowns'],
+  rushYards: ['rushing:rushingYards'],
+  receptions: ['receiving:receptions'],
+  recYards: ['receiving:receivingYards'],
+  tackles: ['defensive:totalTackles'],
+  sacks: ['defensive:sacks'],
+  points: ['scoring:totalPoints']
+};
+
+/* Hockey also sorts on group:stat against its published stat names; its
+   "avgGoals" style keys are accepted but ignored, which put a one-goal player
+   at the top of the goals board. */
+const HOCKEY_CONCEPTS = {
+  goals: ['offensive:goals'],
+  assists: ['offensive:assists'],
+  points: ['offensive:points'],
+  shots: ['offensive:shotsTotal'],
+  saves: ['defensive:saves']
+};
+
+/* One spec is "group.stat" (basketball, baseball) or "group:stat" (football,
+   hockey); both halves are needed to build the sort and to find the value. */
+function leaderSpec(spec) {
+  const text = String(spec || '');
+  const parts = text.split(/[:.]/);
+  const group = parts[0] || 'general';
+  const stat = parts[1] || '';
+  return {
+    group: group,
+    stat: stat,
+    sort: group + (text.indexOf(':') >= 0 ? ':' : '.') + stat + ':desc'
+  };
+}
+
+async function fetchLeadersBySort(lg, spec, limit) {
+  const s = leaderSpec(spec);
   const url = 'https://site.web.api.espn.com/apis/common/v3/sports/' + lg.sport + '/' + lg.slug +
     '/statistics/byathlete?region=us&lang=en&contentorigin=espn&isqualified=true&page=1&limit=' +
-    encodeURIComponent(limit) + '&sort=' + encodeURIComponent(sortKey + ':desc');
+    encodeURIComponent(limit) + '&sort=' + encodeURIComponent(s.sort);
   const data = await fetchJson(url, 10000);
-  const group = String(sortKey).split('.')[0];
+  const group = s.group;
+  /* The response lists each category's stat names in the same order as the
+     athlete values, so the sorted stat is located by name. */
+  const names = {};
+  (data.categories || []).forEach(function (c) {
+    if (c && c.name) names[c.name] = c.names || [];
+  });
+  const at = Math.max(0, (names[group] || []).indexOf(s.stat));
   const athletes = data.athletes || [];
   const out = [];
 
   athletes.forEach(function (row) {
     const a = row.athlete || {};
     const cats = row.categories || [];
-    /* The sorted category carries the stat at index 0 with its league rank. */
     let cat = cats.filter(function (c) { return c.name === group; })[0];
     if (!cat) {
       cat = cats.filter(function (c) {
         return c && Array.isArray(c.values) && c.values.length && c.values[0] != null;
       })[0];
     }
-    if (!cat || !Array.isArray(cat.values) || cat.values[0] == null) return;
+    if (!cat || !Array.isArray(cat.values)) return;
+    const value = cat.values[at] != null ? cat.values[at] : cat.values[0];
+    if (value == null) return;
 
     const team = (a.teams && a.teams[0]) || {};
-    const teamName = a.teamShortName || team.abbreviation || '';
-    const rankRaw = (cat.ranks && cat.ranks[0]) || '';
+    /* The athlete record's teamShortName can lag a trade (a Raider still
+       listed under his old club), so the current teams entry wins. */
+    const teamName = team.abbreviation || a.teamShortName || '';
+    const rankRaw = ((cat.ranks && (cat.ranks[at] != null ? cat.ranks[at] : cat.ranks[0])) || '');
     out.push({
       id: String(a.id || ''),
       name: a.displayName || '',
@@ -1520,7 +1877,7 @@ async function fetchLeadersBySort(lg, sortKey, limit) {
       teamLogo: (team.logos && team.logos[0] && team.logos[0].href) || null,
       pos: (a.position && a.position.abbreviation) || '',
       jersey: String(a.jersey || ''),
-      value: Math.round(cat.values[0] * 100) / 100,
+      value: Math.round(value * 100) / 100,
       rank: rankRaw === '-' ? null : Number(rankRaw) || null
     });
   });
@@ -1533,7 +1890,10 @@ async function apiLeaders(query) {
   if (!lg) throw httpError(400, 'unknown league');
   const concept = String(query.stat || 'points');
   const limit = Math.min(50, Math.max(5, Number(query.limit) || 25));
-  const candidates = STAT_CONCEPTS[concept] || STAT_CONCEPTS.points;
+  const table = lg.sport === 'football' ? FOOTBALL_CONCEPTS
+    : lg.sport === 'hockey' ? HOCKEY_CONCEPTS
+    : STAT_CONCEPTS;
+  const candidates = table[concept] || table.points || STAT_CONCEPTS.points;
 
   const key = 'leaders:' + lg.id + ':' + concept + ':' + limit;
   return cached(key, 120000, async function () {
@@ -1601,6 +1961,35 @@ function send(req, res, status, body, type, cacheFor) {
   res.end(buf);
 }
 
+/* Slip posts are small JSON bodies. Cap them so a bad client cannot stream an
+   unbounded request into memory. */
+function readJsonBody(req, limit) {
+  return new Promise(function (resolve, reject) {
+    const max = limit || 64 * 1024;
+    let size = 0;
+    const chunks = [];
+    req.on('data', function (chunk) {
+      size += chunk.length;
+      if (size > max) {
+        reject(httpError(413, 'request body too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', function () {
+      if (!chunks.length) return resolve({});
+      try {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        resolve(body && typeof body === 'object' && !Array.isArray(body) ? body : {});
+      } catch (e) {
+        reject(httpError(400, 'body must be JSON'));
+      }
+    });
+    req.on('error', function (err) { reject(err); });
+  });
+}
+
 /* Folders that are development material, never part of the published site:
    reference/ holds the screenshots the app is matched against. */
 const PRIVATE_DIRS = ['/reference/'];
@@ -1608,6 +1997,12 @@ const PRIVATE_DIRS = ['/reference/'];
 function serveStatic(req, res, pathname) {
   let rel = decodeURIComponent(pathname);
   if (rel === '/' || rel === '') rel = '/index.html';
+  /* Never serve hidden files or folders: this tree is the server root, so a
+     dotfile such as .env / .env.local would otherwise be downloadable. */
+  if (rel.split('/').some(function (segment) { return segment.charAt(0) === '.'; })) {
+    send(req, res, 404, 'Not found', 'text/plain; charset=utf-8');
+    return;
+  }
   if (PRIVATE_DIRS.some(function (d) { return rel.indexOf(d) === 0; })) {
     send(req, res, 404, 'Not found', 'text/plain; charset=utf-8');
     return;
@@ -1621,15 +2016,554 @@ function serveStatic(req, res, pathname) {
     }
     const ext = path.extname(file).toLowerCase();
     const type = MIME[ext] || 'application/octet-stream';
-    const cacheFor = ext === '.html' ? 'no-cache' : 'public, max-age=300';
+    const cacheFor = ext === '.html' || rel === '/service-worker.js' || ext === '.webmanifest'
+      ? 'no-cache' : 'public, max-age=300';
     res.writeHead(200, { 'content-type': type, 'cache-control': cacheFor, 'content-length': st.size });
     fs.createReadStream(file).pipe(res);
   });
 }
 
+/* --------------------------------------------------------------- UFC hub */
+const UFC_SITE = 'https://site.api.espn.com/apis/site/v2/sports/mma/ufc';
+const UFC_CORE = 'https://sports.core.api.espn.com/v2/sports/mma/leagues/ufc';
+
+function ufcId(value) {
+  const id = String(value || '');
+  if (!/^\d{1,16}$/.test(id)) throw httpError(400, 'invalid UFC identifier');
+  return id;
+}
+
+/* ESPN stopped refreshing its MMA rankings years ago, so the hub reads the
+   official UFC media rankings instead. Wikipedia's "UFC rankings" article
+   republishes that exact board (sourced from ufc.com after every card) and is
+   the current list that can be read without an API key; the release date the
+   article prints travels with the data so the app can show how fresh it is. */
+const UFC_RANKINGS_URL = 'https://en.wikipedia.org/w/api.php?action=parse&page=UFC_rankings&format=json&prop=text&formatversion=2&redirects=1';
+const UFC_SEARCH_URL = 'https://site.api.espn.com/apis/search/v2?query=';
+
+function ufcText(html) {
+  return String(html || '')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;|&#160;/g, ' ')
+    .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+    .replace(/&#(\d+);/g, function (_, d) { return String.fromCharCode(Number(d)); })
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function ufcSlug(text) {
+  return String(text || '').toLowerCase()
+    .replace(/['’]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+/* One division table: the first cell is the rank (C for the champion), the
+   fighter is the first linked cell after the flag, and the record is the first
+   score-shaped cell after the name. */
+function ufcRankRows(tableHtml) {
+  const rows = String(tableHtml || '').split(/<tr\b[^>]*>/i).slice(1);
+  const out = [];
+  rows.forEach(function (row) {
+    const cells = [];
+    const cellRe = /<t([hd])\b[^>]*>([\s\S]*?)<\/t\1>/gi;
+    let cell;
+    while ((cell = cellRe.exec(row))) cells.push(cell[2]);
+    if (!cells.length) return;
+    const rankHtml = cells[0];
+    const rankText = ufcText(rankHtml);
+    const champion = /^c$/i.test(rankText) || /champion/i.test(rankHtml);
+    const rank = champion ? 0 : num(rankText);
+    if (rank == null) return;
+    let name = '';
+    let record = '';
+    for (let i = 1; i < cells.length; i++) {
+      const text = ufcText(cells[i]);
+      if (!text) continue;
+      if (!name) {
+        const link = /<a\b[^>]*href="\/wiki\/[^"]*"[^>]*>([\s\S]*?)<\/a>/i.exec(cells[i]);
+        if (link) { name = ufcText(link[1]); continue; }
+      }
+      if (name && !record && /^\d+\s*[–-]\s*\d+/.test(text)) record = text;
+    }
+    if (!name) return;
+    out.push({ id: '', name: name, rank: rank, record: record, headshot: null, champion: champion });
+  });
+  return out;
+}
+
+function ufcRankSections(html, from, to) {
+  const slice = html.slice(from, to);
+  const heads = [];
+  const headRe = /<h3\b[^>]*>([\s\S]*?)<\/h3>/gi;
+  let head;
+  while ((head = headRe.exec(slice))) heads.push({ at: head.index, end: headRe.lastIndex, label: ufcText(head[1]) });
+  const out = [];
+  heads.forEach(function (h, i) {
+    /* Pound-for-pound lists are not weight classes, so they stay out of the
+       weight-class grid. */
+    if (!h.label || /pound-for-pound/i.test(h.label)) return;
+    const segment = slice.slice(h.end, i + 1 < heads.length ? heads[i + 1].at : slice.length);
+    const table = /<table\b[\s\S]*?<\/table>/i.exec(segment);
+    if (!table) return;
+    const fighters = ufcRankRows(table[0]);
+    if (!fighters.length) return;
+    out.push({ id: ufcSlug(h.label), name: h.label, fighters: fighters });
+  });
+  return out;
+}
+
+async function apiUfcRankings() {
+  return cached('ufc:rankings', 1800000, async function () {
+    const data = await fetchJson(UFC_RANKINGS_URL, 15000);
+    const html = data && data.parse && data.parse.text;
+    if (!html) throw new Error('UFC rankings unavailable');
+    const menAt = html.search(/id="Men(?:'|&#39;)s_media_rankings"/);
+    const womenAt = html.search(/id="Women(?:'|&#39;)s_media_rankings"/);
+    const seeAt = html.search(/id="See_also"/);
+    if (menAt < 0) throw new Error('UFC rankings unavailable');
+    const menEnd = womenAt > menAt ? womenAt : (seeAt > menAt ? seeAt : html.length);
+    const divisions = ufcRankSections(html, menAt, menEnd).concat(
+      womenAt > 0 ? ufcRankSections(html, womenAt, seeAt > womenAt ? seeAt : html.length) : []
+    );
+    if (!divisions.length) throw new Error('UFC rankings unavailable');
+    const released = /Rankings released on ([A-Z][a-z]+ \d{1,2}, \d{4})/.exec(html.slice(menAt, menEnd));
+    return {
+      source: 'UFC media rankings',
+      updated: released ? released[1] : '',
+      fetchedAt: Date.now(),
+      divisions: divisions
+    };
+  }, { noStale: true });
+}
+
+/* Rankings carry no ESPN athlete id, and the fighter page is keyed by one, so a
+   fighter opened by name is resolved through ESPN's search once and remembered
+   for a day. The numeric id comes from the result's uid or athlete link. */
+async function ufcAthlete(name) {
+  const clean = String(name || '').trim().slice(0, 80);
+  if (!clean) return null;
+  return cached('ufc:athlete:' + clean.toLowerCase(), 86400000, async function () {
+    const data = await fetchJson(UFC_SEARCH_URL + encodeURIComponent(clean) + '&limit=10&region=us&lang=en', 9000);
+    const hits = [];
+    (function walk(node) {
+      if (!node || typeof node !== 'object') return;
+      if (Array.isArray(node)) { node.forEach(walk); return; }
+      if (node.type === 'player' && node.sport === 'mma' && node.displayName) hits.push(node);
+      Object.keys(node).forEach(function (k) { if (node[k] && typeof node[k] === 'object') walk(node[k]); });
+    })(data);
+    const hit = hits.filter(function (h) { return h.displayName.toLowerCase() === clean.toLowerCase(); })[0] || hits[0];
+    if (!hit) return null;
+    const fromUid = /~a:(\d{1,16})/.exec(hit.uid || '');
+    const fromLink = /\/id\/(\d{1,16})/.exec((hit.link && hit.link.web) || '');
+    const id = (fromUid && fromUid[1]) || (fromLink && fromLink[1]) || '';
+    if (!id) return null;
+    return { id: id, headshot: (hit.image && hit.image.default) || null };
+  });
+}
+
+function ufcCard(event) {
+  const venue = (event.venues && event.venues[0]) || (event.competitions && event.competitions[0] && event.competitions[0].venue) || {};
+  return {
+    id: String(event.id), name: event.name || 'UFC event', date: event.date || null,
+    venue: venue.fullName || '', city: (venue.address && venue.address.city) || '',
+    fights: (event.competitions || []).map(function (c) {
+      return {
+        id: String(c.id), eventId: String(event.id), date: c.date || event.date,
+        division: (c.type && (c.type.text || c.type.abbreviation)) || '',
+        state: (c.status && c.status.type && c.status.type.state) || '',
+        fighters: (c.competitors || []).map(function (p) {
+          return { id: String(p.id || ''), name: (p.athlete && (p.athlete.displayName || p.athlete.fullName)) || 'TBA',
+            record: (p.records && p.records[0] && p.records[0].summary) || '' };
+        })
+      };
+    })
+  };
+}
+
+async function apiUfcEvents() {
+  return cached('ufc:upcoming', 300000, async function () {
+    const now = new Date();
+    const end = new Date(now.getTime() + 183 * 86400000);
+    const payload = await fetchJson(UFC_SITE + '/scoreboard?dates=' + yyyymmdd(now) + '-' + yyyymmdd(end) + '&limit=100', 12000);
+    if (!Array.isArray(payload.events)) throw new Error('UFC schedule unavailable');
+    return { source: 'ESPN', fetchedAt: Date.now(), through: end.toISOString(), events: payload.events.filter(function (event) {
+      return !event.status || !event.status.type || event.status.type.state !== 'post';
+    }).map(ufcCard).sort(function (a, b) { return new Date(a.date) - new Date(b.date); }) };
+  }, { noStale: true });
+}
+
+async function apiUfcFighter(query) {
+  let id = String(query.id || '');
+  if (!id && query.name) {
+    const hit = await ufcAthlete(query.name);
+    if (!hit) throw httpError(404, 'fighter not found');
+    id = hit.id;
+  }
+  id = ufcId(id);
+  return cached('ufc:fighter:' + id, 300000, async function () {
+    const url = 'https://site.web.api.espn.com/apis/common/v3/sports/mma/ufc/athletes/' + id;
+    const data = await fetchJson(url, 12000);
+    if (!data.athlete || !Array.isArray(data.events) || !data.eventsMap) throw new Error('UFC fighter history unavailable');
+    const a = data.athlete;
+    const history = data.events.filter(function (uid) { return /~l:3321~/.test(uid); }).map(function (uid) {
+      const f = data.eventsMap[uid];
+      const match = uid.match(/~e:(\d+)~c:(\d+)/);
+      if (!f || !match) return null;
+      return { eventId: match[1], id: match[2], event: f.name || 'UFC event', date: f.gameDate,
+        opponent: (f.opponent && f.opponent.displayName) || 'Opponent unavailable',
+        result: f.gameResult || '', method: (f.status && f.status.result && f.status.result.displayName) || '',
+        round: (f.status && f.status.period) || null };
+    }).filter(Boolean);
+    let upcoming = null;
+    let scheduleError = false;
+    try {
+      const schedule = await apiUfcEvents();
+      upcoming = schedule.events.flatMap(function (event) {
+        return event.fights.filter(function (fight) {
+          return fight.state !== 'post' && fight.fighters.some(function (fighter) { return fighter.id === id; });
+        }).map(function (fight) { return { event: event.name, eventId: event.id, fight: fight }; });
+      }).sort(function (x, y) { return new Date(x.fight.date) - new Date(y.fight.date); })[0] || null;
+    } catch (e) { scheduleError = true; }
+    return { id: id, name: a.displayName || '', nickname: a.nickname || '',
+      headshot: (a.headshot && a.headshot.href) || null,
+      record: (a.statsSummary && a.statsSummary.statistics && a.statsSummary.statistics[0] && a.statsSummary.statistics[0].displayValue) || '',
+      division: (a.weightClass && a.weightClass.text) || '', upcoming: upcoming, scheduleError: scheduleError, history: history };
+  }, { noStale: true });
+}
+
+async function apiUfcFight(query) {
+  const eventId = ufcId(query.event), id = ufcId(query.id);
+  const base = UFC_CORE + '/events/' + eventId;
+  return cached('ufc:fight:' + eventId + ':' + id, 60000, async function () {
+    const results = await Promise.all([fetchJson(base, 12000), fetchJson(base + '/competitions/' + id, 12000)]);
+    const event = results[0], competition = results[1];
+    const status = await fetchJson(base + '/competitions/' + id + '/status', 9000).catch(function () { return null; });
+    const fighters = await Promise.all((competition.competitors || []).map(async function (p) {
+      const fighterId = ufcId(p.id);
+      const details = await Promise.all([
+        fetchJson('https://sports.core.api.espn.com/v2/sports/mma/athletes/' + fighterId, 9000).catch(function () { return null; }),
+        fetchJson(base + '/competitions/' + id + '/competitors/' + fighterId + '/statistics', 9000).catch(function () { return null; })
+      ]);
+      const categories = details[1] && details[1].splits && details[1].splits.categories || [];
+      const stats = [];
+      categories.forEach(function (category) { (category.stats || []).forEach(function (stat) {
+        if (stat.name && stat.displayValue != null) stats.push({ key: stat.name, label: stat.displayName || stat.name, value: stat.displayValue });
+      }); });
+      return { id: fighterId, name: (details[0] && details[0].displayName) || 'Fighter ' + fighterId,
+        winner: !!p.winner, stats: stats };
+    }));
+    return { id: id, eventId: eventId, event: event.name || 'UFC event', date: competition.date || event.date,
+      division: (competition.type && (competition.type.text || competition.type.abbreviation)) || '',
+      venue: (competition.venue && competition.venue.fullName) || '',
+      round: status && status.period || null, clock: status && status.displayClock || '',
+      status: (status && status.type && status.type.description) || '',
+      method: (status && status.result && status.result.displayName) || '', fighters: fighters };
+  }, { noStale: true });
+}
+
+/* Player props use a separate, short-lived availability check. Absence from
+   an injury report is not confirmation that a player will be in the lineup. */
+async function apiPropAvailability(query) {
+  const lg = BY_ID[query.league];
+  if (!lg || ['nba', 'nfl', 'nhl', 'mlb'].indexOf(lg.id) === -1) {
+    throw httpError(503, 'Reliable availability reports are not supported for this league; props are withheld.');
+  }
+  const ids = String(query.ids || '').split(',').filter(Boolean);
+  if (!ids.length || ids.length > 20 || ids.some(function (id) { return !/^\d{1,16}$/.test(id); })) {
+    throw httpError(400, 'Provide up to 20 valid athlete IDs.');
+  }
+  const gameId = String(query.game || '');
+  if (!/^\d{1,16}$/.test(gameId)) throw httpError(400, 'A valid game ID is required.');
+  const base = 'https://site.api.espn.com/apis/site/v2/sports/' + lg.sport + '/' + lg.slug;
+  const fetches = [fetchJson(base + '/injuries', 10000)];
+  if (gameId) fetches.push(fetchJson(base + '/summary?event=' + gameId, 10000));
+  const upstream = await Promise.all(fetches);
+  const report = upstream[0];
+  if (report.status !== 'success' || !Array.isArray(report.injuries) || !report.injuries.length || !report.timestamp ||
+      !isFinite(Date.parse(report.timestamp)) || Date.now() - Date.parse(report.timestamp) > 15 * 60 * 1000 ||
+      Date.parse(report.timestamp) - Date.now() > 5 * 60 * 1000 || !report.injuries.some(function (team) {
+        return Array.isArray(team.injuries) && team.injuries.some(function (inj) {
+          const age = Date.now() - Date.parse(inj.date);
+          return isFinite(age) && age >= -5 * 60 * 1000 && age < 30 * 86400000;
+        });
+      })) {
+    throw httpError(503, 'Availability report is missing or stale; props are withheld.');
+  }
+  const unavailable = {};
+  function flagged(status) {
+    const value = String(status || '').trim();
+    return !!value && !/^(active|available)$/i.test(value);
+  }
+  report.injuries.forEach(function (team) {
+    if (!Array.isArray(team.injuries)) throw httpError(503, 'Availability report is incomplete; props are withheld.');
+    team.injuries.forEach(function (inj) {
+      if (!inj.status) throw httpError(503, 'An injury status is missing; props are withheld.');
+      if (!flagged(inj.status)) return;
+      const athlete = inj.athlete || {};
+      const link = (athlete.links || []).map(function (l) { return l.href || ''; }).find(function (url) { return /\/id\/\d+/.test(url); }) || '';
+      const match = link.match(/\/id\/(\d+)/);
+      const athleteId = String(athlete.id || (match && match[1]) || '');
+      if (!athleteId) throw httpError(503, 'An injury report entry could not be identified; props are withheld.');
+      unavailable[athleteId] = inj.status;
+    });
+  });
+  let game = null;
+  if (gameId) {
+    const data = upstream[1];
+    const competition = data.header && data.header.competitions && data.header.competitions[0];
+    if (!competition || String((data.header && data.header.id) || '') !== gameId) throw httpError(503, 'Game availability could not be verified.');
+    const status = competition.status && competition.status.type;
+    if (!status || (status.state !== 'pre' && status.state !== 'in') || /postpon|cancel|suspend|delay/i.test(status.name || status.description || '')) throw httpError(503, 'Props are unavailable for completed or unscheduled games.');
+    game = { id: gameId, teamIds: (competition.competitors || []).map(function (c) { return String(c.id || (c.team && c.team.id) || ''); }) };
+    if (game.teamIds.length !== 2 || game.teamIds.some(function (id) { return !id; })) throw httpError(503, 'Game teams could not be verified.');
+    normInjuries(data).forEach(function (inj) {
+      if (flagged(inj.status)) {
+        if (!inj.id) throw httpError(503, 'A game injury could not be identified; props are withheld.');
+        unavailable[inj.id] = inj.status;
+      }
+    });
+    normBoxPlayers(data).forEach(function (team) { team.groups.forEach(function (group) { group.athletes.forEach(function (p) {
+      if (p.id && p.dnp) unavailable[p.id] = p.note || 'Did not play';
+    }); }); });
+  }
+  const athletes = await pool(ids, 6, async function (id) {
+    const profile = await fetchJson('https://site.web.api.espn.com/apis/common/v3/sports/' + lg.sport + '/' + lg.slug + '/athletes/' + id, 10000);
+    const a = profile.athlete;
+    if (!a || String(a.id) !== id) return null;
+    const teamId = String(a.team && a.team.id || '');
+    let reason = unavailable[id] || '';
+    if (a.active === false || (a.status && flagged(a.status.type || a.status.name))) reason = reason || 'Inactive';
+    (a.injuries || []).forEach(function (inj) { if (flagged(inj.status)) reason = reason || inj.status; });
+    if (game && (!teamId || game.teamIds.indexOf(teamId) === -1)) reason = reason || 'Not on a game roster';
+    return { id: id, eligible: !reason, reason: reason, teamId: teamId };
+  });
+  return { checkedAt: Date.now(), reportAt: report.timestamp, players: ids.map(function (id, i) {
+    return athletes[i] || { id: id, eligible: false, reason: 'Player availability could not be verified' };
+  }) };
+}
+
+/* ------------------------------------------------------------ Boxing hub */
+const BOXING_DIVISIONS = [
+  ['hea','Heavyweight'], ['bri','Bridgerweight'], ['cru','Cruiserweight'], ['lhea','Light heavyweight'],
+  ['smid','Super middleweight'], ['mid','Middleweight'], ['swel','Super welterweight'], ['wel','Welterweight'],
+  ['slig','Super lightweight'], ['lig','Lightweight'], ['sfea','Super featherweight'], ['fea','Featherweight'],
+  ['sban','Super bantamweight'], ['ban','Bantamweight'], ['sfly','Super flyweight'], ['fly','Flyweight'],
+  ['lfly','Light flyweight'], ['min','Minimumweight']
+];
+const BOXING_WOMEN = BOXING_DIVISIONS.filter(function (d) { return d[0] !== 'bri' && d[0] !== 'cru'; }).map(function (d) {
+  return ['w_' + d[0], "Women's " + d[1]];
+}).concat([['w_atom', "Women's Atomweight"]]);
+const BOXING_CLASSES = BOXING_DIVISIONS.concat(BOXING_WOMEN).map(function (d) { return { id: d[0], name: d[1] }; });
+
+async function boxingFetch(path) {
+  const key = process.env.BOXERBOOK_API_KEY;
+  if (!key) throw httpError(503, 'Boxing data requires BOXERBOOK_API_KEY on the server.');
+  const response = await fetch('https://boxerbook.com/v1' + path, {
+    headers: { accept: 'application/json', authorization: 'Bearer ' + key },
+    signal: AbortSignal.timeout(12000)
+  });
+  if (!response.ok) {
+    if (response.status === 401) throw httpError(503, 'Boxing API key is invalid or unavailable.');
+    if (response.status === 429) throw httpError(503, 'Boxing data rate limit reached; please try again later.');
+    throw httpError(502, 'Boxing feed unavailable (HTTP ' + response.status + ').');
+  }
+  return response.json();
+}
+
+/* Boxerbook carries no fighter images, so portraits come from Wikipedia.
+   Up to 20 names are resolved in ONE batched query (not one request each,
+   which tripped the upstream rate limit), and each name is memoised for the
+   life of the process. A name with no page, no image, or a description that
+   is not clearly a boxer simply gets no photo — never a mismatched one. */
+const WIKI_API = 'https://en.wikipedia.org/w/api.php';
+const wikiPhotoMemo = new Map();
+
+function cleanBoxerName(name) {
+  return String(name || '').replace(/\s+/g, ' ').trim();
+}
+
+function isBoxerPage(page) {
+  return !!(page && page.thumbnail && page.thumbnail.source &&
+    /^https:\/\/(upload|thumb)\.wikimedia\.org\//.test(page.thumbnail.source) &&
+    /box(er|ing)|pugilist|fighter/i.test(page.description || ''));
+}
+
+function wikiKey(value) {
+  return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[.'\u2019]/g, '').toLowerCase().replace(/[^a-z0-9 ]/g, '').trim();
+}
+function wikiTokens(value) {
+  return wikiKey(value).split(/\s+/).filter(Boolean);
+}
+function withoutSuffix(value) {
+  return value.replace(/\s+(jr|sr|ii|iii|iv)\.?$/i, '').trim();
+}
+/* Alternative page titles worth trying: the bare name, without a suffix, without
+   diacritics, and first+last / first+middle forms used for longer names. */
+function titleVariants(name) {
+  const base = withoutSuffix(name);
+  const ascii = base.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const words = ascii.split(/\s+/).filter(Boolean);
+  const out = [base, ascii];
+  if (words.length > 2) {
+    const first = words[0], second = words[1], last = words[words.length - 1];
+    out.push(first + ' ' + last, first + ' ' + second);
+  }
+  /* Wikipedia disambiguates common names with a parenthetical role. */
+  out.slice().forEach(function (v) { out.push(v + ' (boxer)'); });
+  return out.filter(function (v, i, all) { return v && all.indexOf(v) === i; });
+}
+/* A variant only counts when every word on the page title appears in the name
+   we asked for, so "Andy Cruz" is accepted for "Andy Cruz Gómez" while a
+   different boxer sharing one word is not. */
+function variantBelongsTo(pageTitle, requested) {
+  const want = wikiTokens(withoutSuffix(requested)).filter(function (t) { return !/^(jr|sr|ii|iii|iv)$/.test(t); });
+  const got = wikiTokens(String(pageTitle).replace(/\([^)]*\)/g, ' '));
+  if (got.length < 2 || !got.length) return false;
+  return got.every(function (t) { return want.indexOf(t) !== -1; });
+}
+
+async function wikiPages(titles) {
+  const url = WIKI_API + '?action=query&format=json&redirects=1&prop=pageimages%7Cdescription' +
+    '&piprop=thumbnail&pithumbsize=240&titles=' + encodeURIComponent(titles.join('|'));
+  const data = await fetchJson(url, 12000);
+  if (!data.query) throw httpError(502, 'Fighter photo lookup unavailable.');
+  const alias = {};
+  (data.query.normalized || []).forEach(function (x) { alias[x.from] = x.to; });
+  (data.query.redirects || []).forEach(function (x) { alias[x.from] = x.to; });
+  const byTitle = {};
+  Object.keys(data.query.pages || {}).forEach(function (id) {
+    const page = data.query.pages[id];
+    if (page && page.title) byTitle[page.title] = page;
+  });
+  return { alias: alias, byTitle: byTitle };
+}
+
+async function wikipediaBoxerPhotos(names) {
+  const photos = {};
+  const pending = [];
+  names.forEach(function (name) {
+    const key = cleanBoxerName(name).toLowerCase();
+    if (!key || /^tba$/i.test(key)) return;
+    if (wikiPhotoMemo.has(key)) {
+      const hit = wikiPhotoMemo.get(key);
+      if (hit) photos[name] = hit;
+      return;
+    }
+    if (pending.length < 20) pending.push(name);
+  });
+  if (!pending.length) return photos;
+
+  const first = await wikiPages(pending);
+  const unresolved = [];
+  pending.forEach(function (name) {
+    let title = name;
+    for (let hops = 0; first.alias[title] && hops < 4; hops++) title = first.alias[title];
+    const page = first.byTitle[title] || first.byTitle[name];
+    if (isBoxerPage(page)) {
+      const photo = {
+        url: page.thumbnail.source,
+        page: 'https://en.wikipedia.org/wiki/' + encodeURIComponent(page.title.replace(/ /g, '_')),
+        title: page.title
+      };
+      wikiPhotoMemo.set(name.toLowerCase(), photo);
+      photos[name] = photo;
+    } else {
+      unresolved.push(name);
+    }
+  });
+  if (!unresolved.length) return photos;
+
+  /* One guarded second pass using name variants, batched into one query. */
+  const variants = [];
+  const wanted = {};
+  unresolved.forEach(function (name) {
+    titleVariants(name).forEach(function (v) {
+      const key = wikiKey(v);
+      if (!key || wanted[key] || variants.length >= 45) return;
+      wanted[key] = name;
+      variants.push(v);
+    });
+  });
+  if (!variants.length) return photos;
+
+  const second = await wikiPages(variants);
+  unresolved.forEach(function (name) {
+    let chosen = null;
+    variants.forEach(function (v) {
+      if (chosen || wanted[wikiKey(v)] !== name) return;
+      let title = v;
+      for (let hops = 0; second.alias[title] && hops < 4; hops++) title = second.alias[title];
+      const page = second.byTitle[title] || second.byTitle[v];
+      if (isBoxerPage(page) && variantBelongsTo(page.title, name)) chosen = page;
+    });
+    const photo = chosen ? {
+      url: chosen.thumbnail.source,
+      page: 'https://en.wikipedia.org/wiki/' + encodeURIComponent(chosen.title.replace(/ /g, '_')),
+      title: chosen.title
+    } : null;
+    wikiPhotoMemo.set(name.toLowerCase(), photo);
+    if (photo) photos[name] = photo;
+  });
+  return photos;
+}
+
+async function apiBoxingPhotos(query) {
+  const names = String(query.names || '').split('|').map(cleanBoxerName).filter(Boolean).slice(0, 20);
+  if (!names.length) return { source: 'Wikipedia', photos: {} };
+  return { source: 'Wikipedia', photos: await wikipediaBoxerPhotos(names) };
+}
+
+async function apiBoxingRankings(query) {
+  const division = String(query.division || '');
+  if (!BOXING_CLASSES.some(function (d) { return d.id === division; })) throw httpError(400, 'unknown boxing division');
+  return cached('boxing:rankings:' + division, 300000, async function () {
+    return boxingFetch('/rankings/' + encodeURIComponent(division) + '?publisher=boxerbook');
+  }, { noStale: true });
+}
+
+async function apiBoxingSchedule() {
+  return cached('boxing:schedule', 300000, async function () {
+    return boxingFetch('/schedule?when=30d');
+  }, { noStale: true });
+}
+
+async function apiBoxingFighter(query) {
+  const id = ufcId(query.id);
+  const offset = Number(query.offset || 0);
+  if (!Number.isInteger(offset) || offset < 0 || offset > 1000) throw httpError(400, 'invalid history offset');
+  return cached('boxing:fighter:' + id + ':' + offset, 300000, async function () {
+    const data = await Promise.all([
+      boxingFetch('/boxers/' + id),
+      boxingFetch('/boxers/' + id + '/bouts?limit=50&offset=' + offset)
+    ]);
+    return { fighter: data[0], history: data[1] };
+  }, { noStale: true });
+}
+
+async function apiBoxingFight(query) {
+  const id = ufcId(query.id);
+  return cached('boxing:fight:' + id, 60000, async function () {
+    return boxingFetch('/bouts/' + id);
+  }, { noStale: true });
+}
+
 /* ------------------------------------------------------------------- router */
 
 const ROUTES = {
+  '/api/prop-availability': apiPropAvailability,
+  '/api/boxing/divisions': async function () { return { divisions: BOXING_CLASSES }; },
+  '/api/boxing/photos': apiBoxingPhotos,
+  '/api/boxing/rankings': apiBoxingRankings,
+  '/api/boxing/schedule': apiBoxingSchedule,
+  '/api/boxing/fighter': apiBoxingFighter,
+  '/api/boxing/fight': apiBoxingFight,
+  '/api/ufc/rankings': apiUfcRankings,
+  '/api/ufc/events': apiUfcEvents,
+  '/api/ufc/fighter': apiUfcFighter,
+  '/api/ufc/fight': apiUfcFight,
   '/api/leagues': async function () { return { leagues: LEAGUES }; },
   '/api/board': apiBoard,
   '/api/game': apiGame,
@@ -1654,6 +2588,36 @@ const server = http.createServer(async function (req, res) {
 
   if (pathname === '/api/health') {
     send(req, res, 200, { ok: true, uptime: process.uptime(), cache: cache.size });
+    return;
+  }
+
+  if (pathname === '/api/slips' || pathname.indexOf('/api/slips/') === 0) {
+    try {
+      if (pathname === '/api/slips' && (req.method === 'GET' || req.method === 'HEAD')) {
+        send(req, res, 200, { slips: slipsStore.list() });
+        return;
+      }
+      if (req.method !== 'POST') {
+        send(req, res, 405, { error: 'method not allowed' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (pathname === '/api/slips/parse') {
+        send(req, res, 200, slipsStore.preview(body));
+        return;
+      }
+      if (pathname === '/api/slips/tail') {
+        send(req, res, 200, slipsStore.tail(body.id));
+        return;
+      }
+      if (pathname === '/api/slips') {
+        send(req, res, 201, { slip: slipsStore.create(body) });
+        return;
+      }
+      send(req, res, 404, { error: 'unknown endpoint' });
+    } catch (err) {
+      send(req, res, err.status || 400, { error: err.message || 'bad slip' });
+    }
     return;
   }
 

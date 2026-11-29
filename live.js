@@ -10,9 +10,37 @@ var DK = (function () {
       var q = [];
       if (leagues && leagues.length) q.push('leagues=' + encodeURIComponent(leagues.join(',')));
       if (date) q.push('date=' + encodeURIComponent(date));
+      else {
+        /* Send the viewer's calendar date rather than relying on ESPN's
+           default scoreboard, which can still show yesterday's results. */
+        var now = new Date();
+        var today = '' + now.getFullYear() + String(now.getMonth() + 1).padStart(2, '0') + String(now.getDate()).padStart(2, '0');
+        q.push('today=' + today);
+      }
+      var timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      if (timezone) q.push('timezone=' + encodeURIComponent(timezone));
       /* A picked date fans out to every league, and a Saturday college slate is
          a very large payload, so this route gets a longer leash than the rest. */
       return get('/api/board' + (q.length ? '?' + q.join('&') : ''), date ? 30000 : 20000);
+    },
+    propAvailability: function (league, ids, gameId) {
+      return get('/api/prop-availability?league=' + encodeURIComponent(league) + '&ids=' + encodeURIComponent(ids.join(',')) +
+        (gameId ? '&game=' + encodeURIComponent(gameId) : ''), 50000);
+    },
+    boxingDivisions: function () { return get('/api/boxing/divisions'); },
+    boxingRankings: function (division) { return get('/api/boxing/rankings?division=' + encodeURIComponent(division), 18000); },
+    boxingSchedule: function () { return get('/api/boxing/schedule', 18000); },
+    boxingPhotos: function (names) {
+      return get('/api/boxing/photos?names=' + encodeURIComponent(names.join('|')), 30000);
+    },
+    boxingFighter: function (id, offset) { return get('/api/boxing/fighter?id=' + encodeURIComponent(id) + '&offset=' + encodeURIComponent(offset || 0), 18000); },
+    boxingFight: function (id) { return get('/api/boxing/fight?id=' + encodeURIComponent(id), 18000); },
+    ufcRankings: function () { return get('/api/ufc/rankings', 18000); },
+    ufcEvents: function () { return get('/api/ufc/events', 18000); },
+    ufcFighter: function (id) { return get('/api/ufc/fighter?id=' + encodeURIComponent(id), 22000); },
+    ufcFighterByName: function (name) { return get('/api/ufc/fighter?name=' + encodeURIComponent(name), 22000); },
+    ufcFight: function (event, id) {
+      return get('/api/ufc/fight?event=' + encodeURIComponent(event) + '&id=' + encodeURIComponent(id), 22000);
     },
     game: function (league, id) {
       return get('/api/game?league=' + encodeURIComponent(league) + '&id=' + encodeURIComponent(id));
@@ -33,9 +61,15 @@ var DK = (function () {
       return get('/api/leaders?league=' + encodeURIComponent(league) +
         '&stat=' + encodeURIComponent(stat) + (limit ? '&limit=' + limit : ''), 22000);
     },
+    /* A team sheet prices every completed game of the season, so it is given
+       more than the default while those closing lines load for the first time. */
     team: function (league, id, light) {
-      return get('/api/team?league=' + encodeURIComponent(league) + '&id=' + encodeURIComponent(id) + (light ? '&light=1' : ''));
-    }
+      return get('/api/team?league=' + encodeURIComponent(league) + '&id=' + encodeURIComponent(id) + (light ? '&light=1' : ''), 24000);
+    },
+    slips: function () { return get('/api/slips'); },
+    parseSlip: function (payload) { return post('/api/slips/parse', payload); },
+    postSlip: function (payload) { return post('/api/slips', payload); },
+    tailSlip: function (id) { return post('/api/slips/tail', { id: id }); }
   };
 
   /* `timeout` must be longer than the server's own budget for that route, or
@@ -47,6 +81,26 @@ var DK = (function () {
     var ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     var timer = setTimeout(function () { if (ctl) ctl.abort(); }, limit);
     return fetch(url, { signal: ctl ? ctl.signal : undefined, headers: { accept: 'application/json' } })
+      .then(function (r) {
+        if (!r.ok) return r.json().catch(function () { return {}; }).then(function (b) {
+          throw new Error((b && b.error) || ('HTTP ' + r.status));
+        });
+        return r.json();
+      })
+      .then(function (data) { clearTimeout(timer); return data; })
+      .catch(function (err) { clearTimeout(timer); throw err; });
+  }
+
+  function post(url, payload, timeout) {
+    var limit = timeout || 14000;
+    var ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var timer = setTimeout(function () { if (ctl) ctl.abort(); }, limit);
+    return fetch(url, {
+      method: 'POST',
+      signal: ctl ? ctl.signal : undefined,
+      headers: { accept: 'application/json', 'content-type': 'application/json' },
+      body: JSON.stringify(payload || {})
+    })
       .then(function (r) {
         if (!r.ok) return r.json().catch(function () { return {}; }).then(function (b) {
           throw new Error((b && b.error) || ('HTTP ' + r.status));

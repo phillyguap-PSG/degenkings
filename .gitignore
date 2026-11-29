@@ -18,3 +18,6 @@ out/
 # of the app. Kept out of git so they never bloat the repo history.
 # (.dockerignore already keeps them out of the deployed image.)
 reference/
+
+# Server-side community slip store (runtime data, not source)
+.slips.store.json

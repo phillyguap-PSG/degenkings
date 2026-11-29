@@ -1,2 +1,10 @@
 # Development material, not part of the deployed app.
 reference/
+
+# Local environment and credentials — never bake these into an image.
+.env
+.env.*
+*.pem
+
+# Runtime slip store
+.slips.store.json

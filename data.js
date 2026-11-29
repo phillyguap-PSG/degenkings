@@ -8,6 +8,7 @@ var BOOKS = [
   { id: 'fd', short: 'FD', name: 'FanDuel', color: '#25e07d', url: 'https://www.fanduel.com/sportsbook' },
   { id: 'mgm', short: 'MGM', name: 'BetMGM', color: '#ffc53d', url: 'https://sports.betmgm.com' },
   { id: 'czr', short: 'CZR', name: 'Caesars', color: '#8b6bff', url: 'https://www.caesars.com/sportsbook' },
+  { id: 'novig', short: 'NV', name: 'Novig', color: '#b06bff', url: 'https://novig.com' },
   { id: 'pin', short: 'PIN', name: 'Pinnacle', color: '#4da3ff', url: 'https://www.pinnacle.com' }
 ];
 

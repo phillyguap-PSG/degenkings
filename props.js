@@ -190,6 +190,8 @@ var PROPS = (function () {
         grade: gradeLetter(score),
         tone: gradeTone(score),
         player: ctx.name || '',
+        playerId: ctx.id || '',
+        gameId: ctx.gameId || '',
         number: ctx.number || '',
         team: ctx.team || '',
         opponent: ctx.opponent || '',

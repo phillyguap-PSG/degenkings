@@ -13,7 +13,9 @@ RUN node --check server.js \
  && node --check live.js \
  && node --check props.js \
  && node --check app.js \
- && node --check data.js
+ && node --check data.js \
+ && node --check pwa.js \
+ && node --check service-worker.js
 
 EXPOSE 8080
 
