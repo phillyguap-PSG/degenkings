@@ -590,6 +590,73 @@
       '</div>';
   }
 
+  /* ------------------------------------------------------- playing conditions */
+
+  /* A roof is the whole story indoors: saying so takes wind, rain and cold out
+     of the read, where a blank card left the reader guessing whether conditions
+     were a factor. Outdoor games carry the reading next to the venue instead. */
+  function conditionsOf(ev, alt) {
+    var w = (ev && ev.weather) || (alt && alt.weather) || null;
+    var indoor = ev && ev.indoor != null ? ev.indoor : (alt && alt.indoor != null ? alt.indoor : null);
+    if (indoor !== true && indoor !== false && !w) return null;
+    return { indoor: indoor === true, weather: w };
+  }
+
+  function tempLabel(t) { return t + '\u00B0F'; }
+
+  function windLabel(w) {
+    if (w.wind == null) return '';
+    return 'wind ' + w.wind + ' mph' + (w.gust != null && w.gust > w.wind ? ' (gusts ' + w.gust + ')' : '');
+  }
+
+  function conditionDetail(w) {
+    var bits = [tempLabel(w.temp)];
+    if (w.condition) bits.push(w.condition);
+    if (w.precip != null) bits.push(w.precip + '% precip');
+    var wind = windLabel(w);
+    if (wind) bits.push(wind);
+    return bits.join(' \u00B7 ');
+  }
+
+  /* Compact chip for a board card. */
+  function weatherChip(ev) {
+    var c = conditionsOf(ev);
+    if (!c) return '';
+    if (c.indoor) return '<span class="wx wx-in">DOME \u00B7 INDOOR</span>';
+    if (!c.weather) return '<span class="wx wx-out">OUTDOOR</span>';
+    return '<span class="wx wx-out" title="' + esc(conditionDetail(c.weather)) + '">OUTDOOR \u00B7 ' +
+      esc(tempLabel(c.weather.temp) + (c.weather.condition ? ' \u00B7 ' + c.weather.condition : '')) + '</span>';
+  }
+
+  /* Full read on the game sheet: what the sky is doing over the venue, or the
+     plain statement that the roof takes the weather out of it. */
+  function conditionsCard(base, ev) {
+    var c = conditionsOf(base, ev);
+    if (!c) return '';
+    var w = c.weather;
+    var head = c.indoor
+      ? 'DOME \u00B7 INDOOR'
+      : w ? 'OUTDOOR \u00B7 ' + tempLabel(w.temp) + (w.condition ? ' \u00B7 ' + w.condition : '') : 'OUTDOOR';
+    var sub;
+    if (c.indoor) {
+      sub = 'Fixed or retractable roof: wind, rain and temperature are not in play.';
+    } else if (w) {
+      var bits = [];
+      if (w.precip != null) bits.push(w.precip + '% chance of precipitation');
+      var wind = windLabel(w);
+      if (wind) bits.push(wind);
+      sub = (w.forecast ? 'Forecast at game time' : 'Reading at the venue') +
+        (bits.length ? ' \u00B7 ' + bits.join(' \u00B7 ') : '');
+    } else {
+      sub = 'Open-air venue. The feed has not posted a weather reading for this game yet.';
+    }
+    return '<div class="wx-card' + (c.indoor ? ' wx-card-in' : '') + '">' +
+        '<span class="wxk">PLAYING CONDITIONS</span>' +
+        '<b>' + esc(head) + '</b>' +
+        '<span class="wxs">' + esc(sub) + '</span>' +
+      '</div>';
+  }
+
   /* ------------------------------------------------------------- game card */
   function gameCard(ev) {
     var L = lgOf(ev.league);
@@ -599,6 +666,7 @@
     var lastP = series.length ? series[series.length - 1] : 50;
     var awayP = Math.round((100 - lastP) * 10) / 10;
     var homeP = Math.round(lastP * 10) / 10;
+    var wx = weatherChip(ev);
 
     return '<article class="gcard' + (live ? ' gcard-live' : '') + '" data-action="open-game" data-game="' + esc(ev.id) +
         '" data-league="' + esc(ev.league) + '" data-gtab="stats"' +
@@ -614,8 +682,9 @@
         teamRow(ev.away, ev.home.score, live || final, ev.league) +
         teamRow(ev.home, ev.away.score, live || final, ev.league) +
       '</div></div>' +
-      (ev.broadcast || ev.note || ev.venue
+      (wx || ev.broadcast || ev.note || ev.venue
         ? '<div class="gc-meta">' +
+            wx +
             (ev.broadcast ? '<span class="tagline">' + esc(ev.broadcast) + '</span>' : '') +
             (ev.note ? '<span class="tagline">' + esc(ev.note) + '</span>' : '') +
             (ev.venue ? '<span class="tagline">' + esc(ev.venue) + '</span>' : '') +
@@ -701,20 +770,40 @@
     state.today.open = null;
     render();
 
-    /* One retry: a busy day (a full Saturday slate) can exceed the upstream
-       budget once and come back empty. Retrying turns that into a slow load
-       instead of a day that appears to have no games. */
+    /* A busy day (a full Saturday slate) can miss the upstream budget once, and
+       an upstream feed can simply not answer. Either way the response can come
+       back with no games, and showing that as an empty day is what made a whole
+       slate look cancelled. A day is refetched while it is still empty and some
+       feed is known to have failed, inside a fixed window so the wait stays
+       bounded; a genuinely empty day is still reported as empty. */
+    var started = Date.now();
+    var RETRY_WINDOW = 26000;
+    var canRetry = function (triesLeft) {
+      return triesLeft > 0 && Date.now() - started < RETRY_WINDOW;
+    };
+    var failedLeagues = function (data) {
+      var byLeague = (data && data.byLeague) || {};
+      return Object.keys(byLeague).filter(function (id) {
+        var b = byLeague[id];
+        return b && (b.offset === 'error' || b.offset === 'slow');
+      }).length;
+    };
     var attempt = function (triesLeft) {
       return DK.refreshBoard(wanted).catch(function (err) {
-        if (triesLeft > 0) {
+        if (canRetry(triesLeft)) {
           return new Promise(function (res) { setTimeout(res, 700); })
             .then(function () { return attempt(triesLeft - 1); });
         }
         throw err;
+      }).then(function (data) {
+        var empty = !data || !data.counts || !data.counts.total;
+        if (!empty || !failedLeagues(data) || !canRetry(triesLeft)) return data;
+        return new Promise(function (res) { setTimeout(res, 900); })
+          .then(function () { return attempt(triesLeft - 1); });
       });
     };
 
-    attempt(1).then(function () {
+    attempt(2).then(function () {
       if (state.today.date !== wanted) return;   /* the user moved on */
       state.today.loading = false;
       softRender();
@@ -850,6 +939,23 @@
       var pickedBoard = picked && DK.store.byLeague[picked];
       if (!err && pickedBoard && (pickedBoard.offset === 'error' || pickedBoard.offset === 'slow')) {
         err = lgOf(picked).name + ' feed unavailable. Please try again.';
+      }
+      /* The all-leagues view has no single feed to blame, so a day where every
+         feed failed used to read as "no games". Report the missing feeds
+         instead: an unanswered schedule is not an empty one. */
+      if (!err) {
+        var scope = Object.keys(DK.store.byLeague).filter(function (id) {
+          return !picked || id === picked;
+        });
+        var down = scope.filter(function (id) {
+          var b = DK.store.byLeague[id];
+          return b && (b.offset === 'error' || b.offset === 'slow');
+        });
+        if (down.length) {
+          err = down.length === scope.length
+            ? 'None of the ' + down.length + ' schedule feeds answered.'
+            : down.length + ' of ' + scope.length + ' schedule feeds did not answer.';
+        }
       }
 
       /* A failed day request must never read as "this day has no games": say
@@ -3109,7 +3215,7 @@
           '" data-sub="' + esc(L.name + ' · graded from real game logs') + '">VIEW PROPS</button>' +
       '</div>';
 
-    var content = head + lineCard + wpCard + propsCard +
+    var content = head + conditionsCard(base, ev) + lineCard + wpCard + propsCard +
       '<div class="box-head"><span class="bk">ESPN BOX SCORE</span>' +
         '<button class="br" data-action="game-retry">REFRESH</button></div>' +
       '<div class="boxtabs">' + GAME_TABS.map(function (t) {

@@ -220,6 +220,9 @@ input,select{font:inherit;color:inherit}
 .team-score.lose{color:var(--muted)}
 .gc-meta{display:flex;flex-wrap:wrap;gap:6px;padding:0 12px 10px}
 .tagline{font-size:10px;font-weight:800;letter-spacing:.05em;color:var(--muted);background:rgba(255,255,255,.045);border:1px solid var(--line);border-radius:6px;padding:3px 6px}
+.wx{display:inline-flex;align-items:center;gap:5px;font-size:9.5px;font-weight:900;letter-spacing:.06em;text-transform:uppercase;border-radius:6px;padding:3px 6px;border:1px solid var(--line-2)}
+.wx-in{color:var(--muted);background:rgba(255,255,255,.05);border-color:var(--line)}
+.wx-out{color:var(--cyan);background:rgba(34,225,255,.10);border-color:rgba(34,225,255,.28)}
 .gc-lines{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding:0 12px 11px}
 .line-box{background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:9px;padding:6px 7px}
 .line-k{font-size:9px;font-weight:900;letter-spacing:.08em;color:var(--muted-2);text-transform:uppercase}
@@ -1554,6 +1557,16 @@ body{
   font-size:10px;font-weight:800;color:#c3d0e4;padding:5px 9px;border-radius:8px;
   background:rgba(255,255,255,.05);border:1px solid var(--line-2);
 }
+
+.wx-card{
+  margin:14px 16px 0;padding:11px 13px;border-radius:13px;
+  border:1px solid rgba(34,225,255,.26);background:rgba(34,225,255,.06);
+}
+.wx-card-in{border-color:var(--line);background:rgba(255,255,255,.04)}
+.wx-card .wxk{display:block;font-size:9.5px;font-weight:900;letter-spacing:.11em;color:var(--muted);text-transform:uppercase}
+.wx-card b{display:block;font-size:13.5px;font-weight:900;margin-top:3px;color:var(--txt)}
+.wx-card-in b{color:#b9c7dd}
+.wx-card .wxs{display:block;font-size:11px;color:var(--muted);margin-top:3px;line-height:1.45}
 
 .line-card{
   margin:16px 16px 0;padding:14px;border-radius:16px;

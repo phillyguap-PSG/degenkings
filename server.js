@@ -18,12 +18,12 @@ const ROOT = __dirname;
 
 const LEAGUES = [
   { id: 'nba', sport: 'basketball', slug: 'nba', name: 'NBA', label: 'NBA Basketball', color: '#ffc53d', icon: 'NBA' },
-  { id: 'nfl', sport: 'football', slug: 'nfl', name: 'NFL', label: 'NFL Football', color: '#22e1ff', icon: 'NFL' },
-  { id: 'cfb', sport: 'football', slug: 'college-football', name: 'CFB', label: 'College Football', color: '#8b6bff', icon: 'CFB' },
+  { id: 'nfl', sport: 'football', slug: 'nfl', name: 'NFL', label: 'NFL Football', color: '#22e1ff', icon: 'NFL', wx: true },
+  { id: 'cfb', sport: 'football', slug: 'college-football', name: 'CFB', label: 'College Football', color: '#8b6bff', icon: 'CFB', wx: true },
   { id: 'nhl', sport: 'hockey', slug: 'nhl', name: 'NHL', label: 'NHL Hockey', color: '#ff3d9a', icon: 'NHL' },
   { id: 'cbb', sport: 'basketball', slug: 'mens-college-basketball', name: 'CBB', label: 'College Hoops', color: '#25e07d', icon: 'CBB' },
-  { id: 'mlb', sport: 'baseball', slug: 'mlb', name: 'MLB', label: 'MLB Baseball', color: '#4da3ff', icon: 'MLB' },
-  { id: 'soccer', sport: 'soccer', slug: 'eng.1', name: 'Soccer', label: 'Premier League', color: '#7cf2a0', icon: 'SOC' },
+  { id: 'mlb', sport: 'baseball', slug: 'mlb', name: 'MLB', label: 'MLB Baseball', color: '#4da3ff', icon: 'MLB', wx: true },
+  { id: 'soccer', sport: 'soccer', slug: 'eng.1', name: 'Soccer', label: 'Premier League', color: '#7cf2a0', icon: 'SOC', wx: true, openAir: true },
   { id: 'ufc', sport: 'mma', slug: 'ufc', name: 'UFC', label: 'UFC / MMA', color: '#ff4d63', icon: 'UFC' }
 ];
 
@@ -102,7 +102,7 @@ function cached(key, ttl, fn, options) {
   return entry.pending;
 }
 
-async function fetchJson(url, timeout) {
+async function fetchOnce(url, timeout) {
   const res = await fetch(url, {
     headers: {
       'user-agent': UA,
@@ -116,6 +116,32 @@ async function fetchJson(url, timeout) {
   const text = await res.text();
   if (text.charAt(0) !== '{' && text.charAt(0) !== '[') throw new Error('upstream returned non-JSON');
   return JSON.parse(text);
+}
+
+/* ESPN's edge intermittently refuses site.api.espn.com from some hosts (403
+   "Access Denied", an HTML error page rather than a sports payload) while the
+   identical response is served by its web-API mirror. Every upstream read goes
+   through fetchJson, so retrying the mirror here keeps a blocked front door
+   from being reported to users as "no games" on every league at once. Normal
+   answers such as a 400 or 404 are left alone; the mirror would repeat them. */
+const ESPN_MIRROR_HOST = 'site.web.api.espn.com';
+
+function edgeRefused(err) {
+  const msg = String((err && err.message) || '');
+  if (/upstream (403|429|451|5\d\d)\b/.test(msg)) return true;
+  if (msg.indexOf('upstream returned non-JSON') >= 0) return true;
+  return !!(err && (err.name === 'TimeoutError' || err.name === 'AbortError'));
+}
+
+async function fetchJson(url, timeout) {
+  try {
+    return await fetchOnce(url, timeout);
+  } catch (err) {
+    const mirror = String(url).split('//site.api.espn.com/').join('//' + ESPN_MIRROR_HOST + '/');
+    if (mirror === url || !edgeRefused(err)) throw err;
+    console.log('[fetch] front door refused (' + String((err && err.message) || err) + '), retrying mirror');
+    return await fetchOnce(mirror, timeout);
+  }
 }
 
 /* Deep search: ESPN nests win probability and the predictor in different
@@ -621,8 +647,91 @@ function statusOf(comp, ev) {
   };
 }
 
+/* -------------------------------------------------------- weather and roof */
+
+/* Football and baseball are played under a roof and under the sky, so a card
+   that says nothing leaves the reader unable to tell whether wind, rain or cold
+   are part of the game. Basketball, college hoops, UFC and the NHL never ask:
+   those venues are all sealed. Premier League grounds are open-air even though
+   ESPN omits the roof flag for soccer, so that league's flag is filled in. */
+const WX_TTL = 20 * 60 * 1000;
+
+/* ESPN passes AccuWeather condition ids through, and sends a word in
+   displayValue for most readings; the word is preferred where present. */
+const WX_CODES = {
+  1: 'Sunny', 2: 'Mostly sunny', 3: 'Partly cloudy', 4: 'Partly cloudy', 5: 'Hazy sun',
+  6: 'Mostly cloudy', 7: 'Cloudy', 8: 'Overcast', 11: 'Fog',
+  12: 'Showers', 13: 'Mostly cloudy', 14: 'Partly cloudy', 15: 'Thunderstorms',
+  16: 'Scattered storms', 17: 'Scattered storms', 18: 'Rain', 19: 'Flurries',
+  20: 'Mostly cloudy', 21: 'Partly sunny', 22: 'Snow', 23: 'Windy', 24: 'Windy',
+  25: 'Sleet', 26: 'Freezing rain', 29: 'Rain and snow', 30: 'Cold', 31: 'Clear',
+  32: 'Clear', 33: 'Clear', 34: 'Clear', 35: 'Partly cloudy', 36: 'Partly cloudy',
+  37: 'Hazy', 38: 'Hazy', 39: 'Showers', 40: 'Rain', 41: 'Showers', 42: 'Rain',
+  43: 'Snow', 44: 'Snow'
+};
+
+function normWeather(w) {
+  if (!w) return null;
+  const temp = num(w.temperature);
+  if (temp == null) return null;
+  /* displayValue holds the sky when ESPN knows it and the bare temperature when
+     it only has a reading, so conditionId is the fallback. */
+  const shown = String(w.displayValue || '');
+  const raw = /[a-z]/i.test(shown) ? shown : String(w.conditionId || '');
+  const condition = /[a-z]/i.test(raw)
+    ? raw.replace(/^[a-z]/, function (c) { return c.toUpperCase(); })
+    : (WX_CODES[num(raw)] || '');
+  return {
+    temp: Math.round(temp),
+    condition: condition,
+    precip: num(w.precipitation),
+    wind: num(w.windSpeed),
+    gust: num(w.gust),
+    forecast: /forecast/i.test(String(w.type || '')),
+    updated: w.lastUpdated || null
+  };
+}
+
+/* true = fixed or closed roof, false = open air, null = the feed did not say. */
+function indoorFor(lg, comp) {
+  if (!lg || !lg.wx) return null;
+  const venue = (comp && comp.venue) || {};
+  if (typeof venue.indoor === 'boolean') return venue.indoor;
+  return lg.openAir ? false : null;
+}
+
+/* The scoreboard says whether a venue has a roof but never carries a reading.
+   ESPN's per-event core feed does: a light (~13 KB) payload forecasting the
+   game-hour conditions, so only a game actually played outdoors pays for a
+   call. The result is wrapped so a game with no reading is cached as well
+   instead of being asked for again on every poll. */
+function weatherFor(lg, id) {
+  return cached('wx:' + lg.id + ':' + id, WX_TTL, async function () {
+    const url = 'https://sports.core.api.espn.com/v2/sports/' + lg.sport + '/leagues/' + lg.slug +
+      '/events/' + encodeURIComponent(id);
+    const data = await fetchJson(url, 6000);
+    return { weather: normWeather(data && data.weather) };
+  }, { noStale: true }).catch(function () { return { weather: null }; });
+}
+
+/* A game sheet opened from a past schedule has no board card to borrow the roof
+   flag from, and the summary's venue omits it, so the venue record is read
+   once per game and kept for hours. */
+function roofFor(lg, id) {
+  return cached('roof:' + lg.id + ':' + id, 6 * 60 * 60 * 1000, async function () {
+    const base = 'https://sports.core.api.espn.com/v2/sports/' + lg.sport + '/leagues/' + lg.slug +
+      '/events/' + encodeURIComponent(id);
+    const event = await fetchJson(base, 6000);
+    const ref = event && event.venues && event.venues[0] && event.venues[0].$ref;
+    if (!ref) return { indoor: null };
+    const venue = await fetchJson(String(ref).replace(/^http:/, 'https:'), 6000);
+    return { indoor: typeof venue.indoor === 'boolean' ? venue.indoor : null };
+  }, { noStale: true }).catch(function () { return { indoor: null }; });
+}
+
 function normEvent(ev, leagueId) {
   const comp = (ev.competitions || [])[0] || {};
+  const league = BY_ID[leagueId];
   const competitors = comp.competitors || [];
   const home = competitors.filter(function (c) { return c.homeAway === 'home'; })[0] || competitors[0] || {};
   const away = competitors.filter(function (c) { return c.homeAway === 'away'; })[0] || competitors[1] || {};
@@ -656,6 +765,9 @@ function normEvent(ev, leagueId) {
     shortName: ev.shortName || (away.abbr + ' @ ' + home.abbr),
     venue: (comp.venue && comp.venue.fullName) || '',
     city: (comp.venue && comp.venue.address && comp.venue.address.city) || '',
+    venueId: String((comp.venue && comp.venue.id) || ''),
+    indoor: indoorFor(league, comp),
+    weather: league && league.wx ? normWeather(comp.weather) : null,
     broadcast: broadcast,
     note: (comp.notes && comp.notes[0] && comp.notes[0].headline) || '',
     status: status,
@@ -855,14 +967,21 @@ async function leagueBoard(lg, day, today, timezone) {
        needed when the viewer's local date differs from ESPN's schedule date. */
     const start = new Date(Date.UTC(Number(target.slice(0, 4)), Number(target.slice(4, 6)) - 1, Number(target.slice(6, 8))));
     const dates = [-1, 0, 1].map(function (n) { return yyyymmdd(new Date(start.getTime() + n * 86400000)); });
-    const payloads = await Promise.all(dates.map(function (date) {
-      return fetchJson(scoreboardUrl(lg, date), day ? 19000 : 8000);
+    /* Only the selected day's own request is essential. The neighbours exist to
+       catch games that start on this date in the viewer's time zone, so a failed
+       neighbour must not blank a league that does have games: that turned one
+       flaky upstream call into "no games on this day" for the whole board. */
+    const payloads = await Promise.all(dates.map(function (date, i) {
+      return fetchJson(scoreboardUrl(lg, date), day ? 19000 : 8000).catch(function (err) {
+        if (i === 1) throw err;
+        return null;
+      });
     }));
     const formatter = new Intl.DateTimeFormat('en-US', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' });
     const seen = new Set();
     const events = [];
     payloads.forEach(function (payload) {
-      (payload.events || []).forEach(function (event) {
+      ((payload && payload.events) || []).forEach(function (event) {
         const when = new Date(event.date || ((event.competitions || [])[0] || {}).date);
         if (!isFinite(when.getTime())) return;
         const parts = {};
@@ -912,7 +1031,10 @@ async function apiBoard(query) {
   const budget = day ? 20000 : 9000;
   const results = await Promise.all(list.map(function (lg) {
     return withDeadline(
-      leagueBoard(lg, day, today, timezone).catch(function () {
+      leagueBoard(lg, day, today, timezone).catch(function (err) {
+        /* A silent empty day is what made a failed feed look like a cancelled
+           slate, so the log names the league and the day that did not answer. */
+        console.warn('[board] ' + lg.id + ' ' + (day || 'today') + ' failed: ' + ((err && err.message) || err));
         return { league: lg.id, date: day, offset: 'error', week: null, events: [] };
       }),
       budget,
@@ -1026,6 +1148,40 @@ async function apiBoard(query) {
     }
   });
 
+  /* Conditions for games played outside. The short budget is deliberate: a
+     reading that misses lands in the weather cache and shows up on the next
+     poll, so the whole board is never held up waiting for a forecast. Finals
+     are skipped because the feed keeps no reading for them and the result is
+     already in. */
+  const wxWanted = events.filter(function (e) {
+    const lg = BY_ID[e.league];
+    /* Only the leagues where the sky is part of the game: a sealed venue's
+       reading would be a chip on a basketball card nobody can use, and asking
+       for it spends a request per game on every mixed board. */
+    return !!(lg && lg.wx) && e.indoor !== true && !e.weather && e.status && e.status.state !== 'final';
+    /* A full Saturday slate runs past fifty games, so the cap sits above that:
+       the cap is a bound on the work, not a guess at the slate size. */
+  }).slice(0, day ? 60 : 24);
+  if (wxWanted.length) {
+    const wxAt = Date.now();
+    const wx = await withDeadline(
+      pool(wxWanted, 6, function (ev) {
+        return weatherFor(BY_ID[ev.league], ev.id).then(function (r) {
+          return { id: ev.id, weather: r && r.weather };
+        });
+      }),
+      day ? 5000 : 2500,
+      []
+    );
+    const byId = {};
+    (wx || []).forEach(function (r) { if (r && r.weather) byId[r.id] = r.weather; });
+    events.forEach(function (e) { if (!e.weather && byId[e.id]) e.weather = byId[e.id]; });
+    /* Says what the conditions phase cost on this board, so a slow slate can be
+       told apart from a slow upstream feed. */
+    console.log('[wx] ' + Object.keys(byId).length + '/' + wxWanted.length +
+      ' readings in ' + (Date.now() - wxAt) + 'ms');
+  }
+
   const rank = { live: 0, up: 1, final: 2 };
   events.sort(function (a, b) {
     if (rank[a.status.state] !== rank[b.status.state]) return rank[a.status.state] - rank[b.status.state];
@@ -1097,13 +1253,33 @@ async function apiGame(query) {
       pick.forEach(function (o) { o.liveLine = liveLine; });
     }
 
+    /* The sheet wants the conditions at the game itself. The summary keeps the
+       kickoff temperature even after the game is over, which the scoreboard
+       never does; the core feed fills in when the summary has no reading. */
+    let indoor = indoorFor(lg, comp);
+    if (indoor == null && lg.wx && !lg.openAir) {
+      indoor = (await roofFor(lg, id)).indoor;
+    }
+    /* The forecast feed carries the wind and the "forecast" flag; the summary's
+       reading is the game-time fallback once the forecast is gone (a finished
+       game keeps what the weather was, not what it will be). */
+    let wx = null;
+    if (lg.wx && indoor !== true) wx = (await weatherFor(lg, id)).weather;
+    if (lg.wx && !wx && indoor !== true) {
+      wx = normWeather(data.gameInfo && data.gameInfo.weather) || normWeather(comp.weather);
+    }
+
     return {
       id: id,
       league: lg.id,
       fetchedAt: Date.now(),
       status: status,
-      venue: (comp.venue && comp.venue.fullName) || '',
-      city: (comp.venue && comp.venue.address && comp.venue.address.city) || '',
+      venue: (comp.venue && comp.venue.fullName) ||
+        (data.gameInfo && data.gameInfo.venue && data.gameInfo.venue.fullName) || '',
+      city: (comp.venue && comp.venue.address && comp.venue.address.city) ||
+        (data.gameInfo && data.gameInfo.venue && data.gameInfo.venue.address && data.gameInfo.venue.address.city) || '',
+      indoor: indoor,
+      weather: wx,
       broadcast: (comp.broadcasts && comp.broadcasts[0] && (comp.broadcasts[0].names || []).join(', ')) || '',
       away: awayTeam,
       home: homeTeam,

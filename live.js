@@ -120,7 +120,8 @@ var DK = (function () {
     byLeague: {},
     events: [],
     week: null,        // { number, label } when the sport uses weeks
-    date: null,        // YYYYMMDD when a specific day is being shown
+    date: null,        // YYYYMMDD carried by the board that is on screen
+    wanted: null,      // YYYYMMDD the viewer picked (null = the rolling today board)
     counts: { live: 0, up: 0, final: 0, total: 0 },
     games: {},        // gameId -> full game detail
     gameAt: {},       // gameId -> fetchedAt
@@ -156,8 +157,15 @@ var DK = (function () {
      moved to the new day while the games stayed on the old one, and the next
      tap skipped that day completely. */
   function refreshBoard(date) {
+    /* The day the viewer is asking for, recorded when the request is queued so
+       the poll below follows their step instead of the last day that answered. */
+    store.wanted = date || null;
     var run = function () {
       return API.board(LEAGUE_IDS, date).then(function (data) {
+        /* A slow answer for a day the viewer already left must not replace the
+           day on screen: that is how the label came to say one day while the
+           games underneath belonged to another. */
+        if ((store.wanted || null) !== (date || null)) return data;
         store.board = data;
         store.boardAt = Date.now();
         store.boardError = null;
@@ -170,6 +178,9 @@ var DK = (function () {
         emit('board');
         return data;
       }).catch(function (err) {
+        /* A failure for a day the viewer already left must not blank the day
+           they are actually on. */
+        if ((store.wanted || null) !== (date || null)) throw err;
         store.boardError = err.message || 'feed unavailable';
         /* When a specific day was asked for, the previous day's games must not
            stay on screen under the new date — that reads as "this day has the
@@ -195,7 +206,7 @@ var DK = (function () {
     stopPolling();
     if (!store.live) return;
     boardTimer = setInterval(function () {
-      refreshBoard(store.date).catch(function () {});
+      refreshBoard(store.wanted).catch(function () {});
       // keep any open game detail fresh too
       Object.keys(store.games).forEach(function (id) {
         var g = store.games[id];
