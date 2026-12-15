@@ -4378,6 +4378,47 @@
     }, 15000);
   }
 
+  /* One button that adds a graded prop to the bet slip. side is over or under;
+     a real DraftKings price is used when the book posts that side, otherwise
+     the model line falls back to the assumed -110 and says so. */
+  function propAddBtn(p, side, label) {
+    var isUnder = side === 'under';
+    var dk = p.dk;
+    var real = !!(dk && (isUnder ? dk.under != null : dk.over != null));
+    var price = real ? (isUnder ? dk.under : dk.over) : -110;
+    var priceText = real
+      ? (isUnder ? (dk.underText || oddsLine(price)) : (dk.overText || oddsLine(price)))
+      : '-110 assumed';
+    return '<button class="prop-add-btn" type="button" data-action="prop-quick-add" data-side="' + side + '" ' +
+      'data-player="' + esc(p.player) + '" data-id="' + esc(p.playerId) + '" data-game="' + esc(p.gameId) + '" data-label="' + esc(p.label) + '">' +
+      '<span>' + esc(label) + '</span>' +
+      (real
+        ? '<b' + (isUnder ? ' data-dk-under' : ' data-dk-over') + '>' + esc(priceText) + '</b>'
+        : '<b class="pp-assumed">' + esc(priceText) + '</b>') +
+    '</button>';
+  }
+
+  /* The leg a graded prop becomes on the slip. A DraftKings-priced prop keeps
+     its real DraftKings price and stays on DraftKings only. */
+  function propLeg(p, side) {
+    var isUnder = side === 'under';
+    var dk = p.dk;
+    var real = !!(dk && (isUnder ? dk.under != null : dk.over != null));
+    var price = real ? (isUnder ? dk.under : dk.over) : -110;
+    var leg = {
+      key: 'prop:' + p.gameId + ':' + p.playerId + ':' + p.label + (isUnder ? ':under' : ''),
+      game: p.team + (p.opponent ? ' vs ' + p.opponent : ''),
+      market: p.player + (isUnder ? ' under ' : ' over ') + p.lineText + ' ' + p.name + (real ? ' (DraftKings)' : ' (model line)'),
+      odds: price,
+      dec: toDecimal(price),
+      showOdds: true,
+      kind: 'prop',
+      estimated: !real
+    };
+    if (real) leg.onlyBook = 'dk';
+    return leg;
+  }
+
   /* The scoreboard: one row per prop, the four things that matter. */
   function propRow(p) {
     return '<div class="prop-card ' + esc(p.tone) + '" role="button" tabindex="0" ' +
@@ -4393,11 +4434,17 @@
           (p.lineSource === 'DraftKings' ? '<em class="prop-src">DK</em>' : '') + '</span>' +
       '</div>' +
       (p.dk
-        ? '<div class="prop-price" data-dk="' + esc(p.playerId + '|' + p.label) + '">' +
-            '<span class="pp-o">OVER <b data-dk-over>' + esc(p.dk.overText || '') + '</b></span>' +
-            '<span class="pp-u">UNDER <b data-dk-under>' + esc(p.dk.underText || '') + '</b></span>' +
-            '<span class="pp-src">DRAFTKINGS</span></div>'
-        : '') +
+        ? '<div class="prop-bet" data-dk="' + esc(p.playerId + '|' + p.label) + '">' +
+            '<div class="prop-bet-btns">' +
+              propAddBtn(p, 'over', 'OVER') +
+              propAddBtn(p, 'under', 'UNDER') +
+            '</div>' +
+            '<div class="prop-bet-src">DRAFTKINGS · TAP A PRICE TO ADD</div>' +
+          '</div>'
+        : '<div class="prop-bet">' +
+            '<div class="prop-bet-btns">' + propAddBtn(p, 'over', '＋ ADD TO SLIP') + '</div>' +
+            '<div class="prop-bet-src">MODEL LINE · NOT A SPORTSBOOK QUOTE</div>' +
+          '</div>') +
       '<div class="prop-facts">' +
         '<div class="pf"><span class="pf-k">PROJ</span><b>' + p.projection + '</b></div>' +
         '<div class="pf"><span class="pf-k">HIT</span><b>' + p.hit5 + '/' + p.of5 + '</b></div>' +
@@ -4412,6 +4459,39 @@
       }).join('') + '</div>' +
       '<div class="prop-read">' + esc(PROPS.read(p)) + '</div>' +
     '</div>';
+  }
+
+  /* Check availability once, then add the prop to the slip. Used by the
+     OVER/UNDER and ADD buttons on every graded prop card. */
+  function addPropLeg(pd, side, btn) {
+    var propSheet = state.sheet;
+    if (!pd || !propSheet || propSheet.type !== 'props' || propSheet.addPending) return;
+    propSheet.addPending = true;
+    if (btn) btn.disabled = true;
+    toast('Checking player availability…');
+    DK.API.propAvailability(pd.league, [pd.playerId], pd.gameId).then(function (result) {
+      if (state.sheet !== propSheet) return;
+      if (!result.players[0] || !result.players[0].eligible) {
+        propSheet.list = propSheet.list.filter(function (item) { return item.playerId !== pd.playerId || item.gameId !== pd.gameId; });
+        renderProps();
+        toast('Prop withheld: ' + ((result.players[0] && result.players[0].reason) || 'availability unknown'));
+        return;
+      }
+      var leg = propLeg(pd, side);
+      if (state.slip.legs.some(function (l) { return l.key === leg.key; })) { toast('Already on the slip'); return; }
+      state.slip.legs.push(leg);
+      openSlipDrawer();
+      var real = !leg.estimated;
+      toast(leg.market + (real
+        ? ' added at ' + (side === 'under' ? (pd.dk.underText || oddsLine(leg.odds)) : (pd.dk.overText || oddsLine(leg.odds))) + ' · DraftKings price'
+        : ' added · assumed -110, not a sportsbook quote'));
+      render();
+    }).catch(function (err) {
+      if (state.sheet === propSheet) toast('Availability check failed: ' + (err.message || 'try again'));
+    }).finally(function () {
+      propSheet.addPending = false;
+      if (btn && btn.isConnected) btn.disabled = false;
+    });
   }
 
   function renderProps() {
@@ -4552,9 +4632,18 @@
       '</div>' +
       '<div class="prop-read" style="margin:14px 16px 0">' + esc(PROPS.read(p)) + '</div>' +
       '<div class="wrap" style="margin-top:14px;display:flex;gap:8px">' +
-        '<button class="btn primary" style="flex:1" data-action="prop-add-leg">CHECK AVAILABILITY &amp; ADD</button>' +
-        '<button class="btn" style="flex:1" data-action="close-sheet">DONE</button>' +
+        (p.dk
+          ? '<button class="btn primary" style="flex:1" type="button" data-action="prop-quick-add" data-side="over" ' +
+              'data-player="' + esc(p.player) + '" data-id="' + esc(p.playerId) + '" data-game="' + esc(p.gameId) + '" data-label="' + esc(p.label) + '">' +
+              'ADD OVER ' + esc(p.dk.overText || '') + '</button>' +
+            '<button class="btn primary" style="flex:1" type="button" data-action="prop-quick-add" data-side="under" ' +
+              'data-player="' + esc(p.player) + '" data-id="' + esc(p.playerId) + '" data-game="' + esc(p.gameId) + '" data-label="' + esc(p.label) + '">' +
+              'ADD UNDER ' + esc(p.dk.underText || '') + '</button>'
+          : '<button class="btn primary" style="flex:1" type="button" data-action="prop-quick-add" data-side="over" ' +
+              'data-player="' + esc(p.player) + '" data-id="' + esc(p.playerId) + '" data-game="' + esc(p.gameId) + '" data-label="' + esc(p.label) + '">' +
+              'CHECK AVAILABILITY &amp; ADD</button>') +
       '</div>' +
+      '<div class="wrap" style="margin-top:8px"><button class="btn wide" type="button" data-action="close-sheet">DONE</button></div>' +
       '<div class="wrap" style="margin-top:10px"><p class="muted" style="font-size:10px;line-height:1.5">' +
         'The line shown is the player\'s own median over these games, not a sportsbook number. Adding to the slip assumes -110 odds; this is not a sportsbook quote. Availability can change; check official lineups.</p></div>';
     if (p.dk) {
@@ -10561,46 +10650,16 @@
             ' Availability is not confirmed; check official lineups.</p></div>' + allBody));
         }
         break;
-      case 'prop-add-leg': {
-        var pd = state.propDetail;
-        var propSheet = state.sheet;
-        if (!pd || !propSheet || propSheet.type !== 'props' || propSheet.addPending) break;
-        propSheet.addPending = true;
-        el.disabled = true;
-        toast('Checking player availability…');
-        DK.API.propAvailability(pd.league, [pd.playerId], pd.gameId).then(function (result) {
-          if (state.sheet !== propSheet || state.propDetail !== pd) return;
-          if (!result.players[0] || !result.players[0].eligible) {
-            propSheet.list = propSheet.list.filter(function (item) { return item.playerId !== pd.playerId || item.gameId !== pd.gameId; });
-            renderProps();
-            toast('Prop withheld: ' + ((result.players[0] && result.players[0].reason) || 'availability unknown'));
-            return;
-          }
-          /* A real DraftKings price is used as the leg price; only a model
-             line falls back to the assumed -110 and says so. */
-          var price = pd.dk && pd.dk.over != null ? pd.dk.over : -110;
-          var leg = {
-            key: 'prop:' + pd.gameId + ':' + pd.playerId + ':' + pd.label,
-            game: pd.team + (pd.opponent ? ' vs ' + pd.opponent : ''),
-            market: pd.player + ' over ' + pd.lineText + ' ' + pd.name + (pd.dk ? ' (DraftKings)' : ' (model line)'),
-            odds: price,
-            dec: toDecimal(price),
-            showOdds: true,
-            estimated: !pd.dk
-          };
-          if (state.slip.legs.some(function (l) { return l.key === leg.key; })) { toast('Already on the slip'); return; }
-          state.slip.legs.push(leg);
-          openSlipDrawer();
-          toast(leg.market + (pd.dk
-            ? ' added at ' + (pd.dk.overText || price) + ' · DraftKings price'
-            : ' added · assumed -110, not a sportsbook quote'));
-          renderProps();
-          var body = sheetEl.querySelector('.sheet-body');
-          if (body) body.scrollTop = propsScrollY;
-          render();
-        }).catch(function (err) {
-          if (state.sheet === propSheet) toast('Availability check failed: ' + (err.message || 'try again'));
-        }).finally(function () { propSheet.addPending = false; el.disabled = false; });
+      case 'prop-quick-add': {
+        var qs = state.sheet;
+        if (!qs || qs.type !== 'props' || !qs.list) break;
+        var qp = null;
+        for (var qi = 0; qi < qs.list.length; qi++) {
+          var qx = qs.list[qi];
+          if (qx.playerId === el.dataset.id && qx.gameId === el.dataset.game && qx.label === el.dataset.label) { qp = qx; break; }
+        }
+        if (!qp) { toast('That prop is no longer on the board'); break; }
+        addPropLeg(qp, el.dataset.side === 'under' ? 'under' : 'over', el);
         break;
       }
       case 'stats-cat-pick':

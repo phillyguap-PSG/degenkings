@@ -2151,6 +2151,22 @@ body{
   margin-left:auto;font-size:8px;letter-spacing:.1em;color:var(--muted-2);
 }
 
+/* add-to-slip buttons on each graded prop card */
+.prop-bet{margin-top:8px;display:flex;flex-direction:column;gap:5px}
+.prop-bet-btns{display:flex;gap:6px}
+.prop-add-btn{
+  flex:1;min-width:0;height:38px;padding:0 10px;border-radius:10px;
+  display:flex;align-items:center;justify-content:center;gap:6px;
+  background:rgba(126,242,192,.08);border:1px solid rgba(126,242,192,.30);
+  color:#eef4ff;font-weight:900;cursor:pointer;
+}
+.prop-add-btn span{font-size:9px;letter-spacing:.07em;color:var(--muted-2)}
+.prop-add-btn b{font-size:13px;font-weight:900;font-variant-numeric:tabular-nums}
+.prop-add-btn b.pp-assumed{font-size:10px;color:var(--muted)}
+.prop-add-btn:active{transform:scale(.985);background:rgba(126,242,192,.16)}
+.prop-add-btn:disabled{opacity:.55}
+.prop-bet-src{font-size:8px;font-weight:900;letter-spacing:.08em;color:var(--muted-2);text-align:right}
+
 .prop-facts{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:10px}
 .prop-facts .pf{
   padding:6px 4px;border-radius:9px;text-align:center;
