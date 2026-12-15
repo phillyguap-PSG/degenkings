@@ -180,10 +180,9 @@ input,select{font:inherit;color:inherit}
   background:linear-gradient(90deg,rgba(15,26,38,.96),rgba(20,24,32,.96) 50%,rgba(26,15,30,.96));
 }
 .ticker::-webkit-scrollbar{display:none;width:0;height:0}
-/* app.js scrolls the strip with scrollLeft at a fixed slow pace. A CSS
-   transform marquee over thousands of pixels became one huge layer on a
-   phone, where the text went soft and the speed grew with the game count. */
-.ticker-track{display:flex;gap:26px;white-space:nowrap;flex:none}
+/* The strip never scrolls by itself. It is a still horizontal swipe strip,
+   so nothing on the screen is moving between updates. */
+.ticker-track{display:flex;gap:26px;white-space:nowrap;flex:none;padding-right:14px}
 .ticker-track span{font-size:11px;font-weight:700;letter-spacing:.05em;color:#cfdcf2;display:inline-flex;align-items:center;gap:6px}
 .ticker-track b{color:var(--gold);font-weight:900}
 .ticker-track i{color:var(--cyan);font-style:normal}
@@ -258,8 +257,7 @@ input,select{font:inherit;color:inherit}
 .gc-league{display:flex;align-items:center;gap:6px;font-size:10.5px;font-weight:900;letter-spacing:.08em;color:var(--muted)}
 .gc-league .lg-ic{width:16px;height:16px;border-radius:5px;display:grid;place-items:center;font-size:8px;font-weight:900;color:#070a12;background:var(--cyan)}
 .gc-status{display:flex;align-items:center;gap:5px;font-size:10.5px;font-weight:900;letter-spacing:.06em}
-.live-dot{width:6px;height:6px;border-radius:50%;background:var(--red);box-shadow:0 0 8px var(--red);animation:pulse 1.4s infinite}
-@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+.live-dot{width:6px;height:6px;border-radius:50%;background:var(--red);box-shadow:0 0 8px var(--red)}
 .gc-body{display:grid;grid-template-columns:1fr auto;gap:10px;padding:0 12px 10px}
 .team-row{display:flex;align-items:center;gap:8px;padding:4px 0}
 .team-logo{width:26px;height:26px;border-radius:8px;display:grid;place-items:center;font-size:10px;font-weight:900;color:#070a12;flex:none}
@@ -636,7 +634,7 @@ input,select{font:inherit;color:inherit}
 }
 .sync-chip{display:inline-flex;align-items:center;gap:5px;font-size:9px;font-weight:900;letter-spacing:.1em;color:var(--muted-2)}
 .sync-chip i{width:6px;height:6px;border-radius:50%;background:var(--muted-2)}
-.sync-chip i.on{background:var(--green);box-shadow:0 0 8px var(--green);animation:pulse 1.8s infinite}
+.sync-chip i.on{background:var(--green);box-shadow:0 0 8px var(--green)}
 .sync-src{font-size:9px;font-weight:800;letter-spacing:.05em;color:var(--muted-2)}
 
 /* ---------- update bar ---------- */
@@ -651,7 +649,7 @@ input,select{font:inherit;color:inherit}
 }
 .live-chip i{width:6px;height:6px;border-radius:50%;background:currentColor}
 .live-chip.on{background:rgba(255,77,99,.16);color:#ff8a97;border-color:rgba(255,77,99,.4)}
-.live-chip.on i{background:var(--red);box-shadow:0 0 8px var(--red);animation:pulse 1.4s infinite}
+.live-chip.on i{background:var(--red);box-shadow:0 0 8px var(--red)}
 .update-txt{flex:1;font-size:10px;font-weight:800;letter-spacing:.03em;color:var(--muted);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 /* ---------- banners / skeletons ---------- */
@@ -664,9 +662,7 @@ input,select{font:inherit;color:inherit}
 .skeleton-row span{
   height:52px;border-radius:12px;
   background:linear-gradient(90deg,rgba(255,255,255,.04),rgba(255,255,255,.09),rgba(255,255,255,.04));
-  background-size:200% 100%;animation:shimmer 1.3s linear infinite;
 }
-@keyframes shimmer{from{background-position:200% 0}to{background-position:-200% 0}}
 
 /* ---------- logos ---------- */
 .team-logo-img{width:26px;height:26px;object-fit:contain;flex:none}
@@ -3367,4 +3363,14 @@ button.fx-hist:active{background:rgba(255,255,255,.05)}
 @media (max-width:350px){
   .fx-div-grid{grid-template-columns:1fr}
   .fx-tape-row{grid-template-columns:minmax(0,1fr) 78px minmax(0,1fr)}
+}
+
+/* Phone zoom guard. A double tap must not zoom the page, and iPhone Safari
+   magnifies the whole page when a text field under 16px gets focus and can
+   leave it magnified, which looks soft and pans too fast. Form text is 16px
+   on iPhone so the page stays at its real size. */
+html{touch-action:manipulation}
+@supports (-webkit-touch-callout: none){
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not([type="submit"]),
+  textarea, select{font-size:16px !important}
 }

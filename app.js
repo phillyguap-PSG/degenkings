@@ -94,7 +94,6 @@
     tickets: [],
     sheet: null,
     probHistory: {},
-    lastSeries: {},
     newsIndex: {},
     trends: {}
   };
@@ -263,44 +262,20 @@
     return true;
   }
 
+  /* A chart draws one settled frame, never a tween. The line used to sweep
+     for 700ms on live polls, so the screen never sat still. The canvas keeps
+     the numbers and pixel size it last drew: an unchanged poll leaves it
+     alone, while a resize or pixel-density change still draws it sharp. */
   function setSeries(canvas, values, opts) {
     if (!canvas) return;
-    var key = canvas.dataset.id + ':' + (canvas.dataset.chart || 'card');
     var target = resample(values.length ? values : [50, 50], 60);
-    var prev = state.lastSeries[key];
-    /* A poll that repeats the same numbers draws once and stops. Restarting
-       the 700ms sweep every poll kept the whole card repainting. */
-    if (prev && sameSeries(prev, target)) {
-      if (!canvas.__raf) drawChart(canvas, target, opts || {});
-      return;
-    }
-    /* A live poll draws one settled frame instead of a 700ms sweep: the
-       clock changes every 2.5s, so the sweep restarted again and again and
-       every card chart was moving almost all the time. A first draw has no
-       old shape to move from, so it also just draws once. */
-    if (!prev || (opts && opts.instant)) {
-      if (canvas.__raf) { cancelAnimationFrame(canvas.__raf); canvas.__raf = null; }
-      canvas.__anim = null;
-      state.lastSeries[key] = target;
-      drawChart(canvas, target, opts || {});
-      return;
-    }
-    var from = resample(prev || target, 60);
-    state.lastSeries[key] = target;
-    canvas.__anim = { from: from, to: target, t0: (window.performance || Date).now(), dur: 700 };
-    if (canvas.__raf) cancelAnimationFrame(canvas.__raf);
-    var step = function () {
-      var now = (window.performance || Date).now();
-      var a = canvas.__anim;
-      if (!a) return;
-      var p = Math.min(1, (now - a.t0) / a.dur);
-      var ease = 1 - Math.pow(1 - p, 3);
-      var blended = a.to.map(function (v, i) { return a.from[i] + (v - a.from[i]) * ease; });
-      drawChart(canvas, blended, opts || {});
-      if (p < 1) canvas.__raf = requestAnimationFrame(step);
-      else canvas.__raf = null;
-    };
-    step();
+    var w = canvas.clientWidth || 300;
+    var h = canvas.clientHeight || 64;
+    var dpr = Math.min(3, window.devicePixelRatio || 1);
+    var drawn = canvas.__drawn;
+    if (drawn && drawn.w === w && drawn.h === h && drawn.dpr === dpr && sameSeries(drawn.series, target)) return;
+    canvas.__drawn = { series: target, w: w, h: h, dpr: dpr };
+    drawChart(canvas, target, opts || {});
   }
 
   function drawChart(canvas, values, opts) {
@@ -459,9 +434,7 @@
     state.probHistory[ev.id] = arr.slice(-60);
   }
 
-  var quietCharts = false;
-
-  function mountCharts(root, instant) {
+  function mountCharts(root) {
     var nodes = (root || document).querySelectorAll('canvas[data-id]');
     Array.prototype.forEach.call(nodes, function (c) {
       var id = c.dataset.id;
@@ -469,7 +442,7 @@
       var series = (g && g.winProb && g.winProb.length > 2)
         ? g.winProb.map(function (p) { return p.h; })
         : probSeriesFor(id);
-      setSeries(c, series, { big: c.dataset.chart === 'big', instant: !!(instant || quietCharts) });
+      setSeries(c, series, { big: c.dataset.chart === 'big' });
     });
   }
 
@@ -4788,7 +4761,7 @@
     if (!sameSheet) {
       if (hadSheet) morphHtml(sheetEl, sheetHTML);
       else sheetEl.innerHTML = sheetHTML;
-      mountCharts(sheetEl, quietCharts);
+      mountCharts(sheetEl);
     }
     sheetRoot.classList.add('open');
     sheetRoot.setAttribute('aria-hidden', 'false');
@@ -10099,7 +10072,7 @@
     updateSync();
     renderTicker();
     renderSlipDrawer();
-    if (!sameView) mountCharts(mainEl, quietCharts);
+    if (!sameView) mountCharts(mainEl);
     prefetchForTab();
   }
 
@@ -10108,9 +10081,7 @@
     var id = active && active.id;
     var pos = null;
     try { pos = active && active.selectionStart; } catch (e) {}
-    var y = window.scrollY;
     render();
-    window.scrollTo(0, y);
     if (id) {
       var el = document.getElementById(id);
       if (el) {
@@ -11363,64 +11334,12 @@
      Rebuilding it only when its text changes keeps the scroll from restarting
      on every 5-second poll. */
   /* The strip is keyed by the games it shows. When only a score or a clock
-     changes, each item gets new words and the slide keeps its place, so the
-     ticker does not jump back to the start on every poll. */
+     changes, each item gets new words and keeps its place, so the ticker
+     never jumps back to the start on a poll. */
   var tickerIds = null;
   var tickerEmpty = null;
 
-  /* The strip scrolls on scrollLeft at a fixed slow pace. A CSS transform
-     marquee over thousands of pixels became one huge layer on a phone,
-     where the text went soft and the speed grew with the game count. */
-  var tickerRaf = 0;
-  var tickerLastT = 0;
-  var tickerHalf = 0;
-  var tickerPos = 0; /* kept as a float: scrollLeft rounds to a whole pixel */
-  var tickerHoldUntil = 0;
-  var TICKER_SPEED = 22; /* px per second, whatever the number of games */
-
   function tickerBox() { return document.querySelector('.ticker'); }
-  function tickerStill() {
-    return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  }
-  function tickerScrolls(track) {
-    return !!(track && !track.classList.contains('is-static') && track.children.length > 1);
-  }
-  function stopTickerScroll() {
-    if (tickerRaf) cancelAnimationFrame(tickerRaf);
-    tickerRaf = 0;
-    tickerLastT = 0;
-  }
-  function tickerStep(now) {
-    var box = tickerBox();
-    var track = document.getElementById('tickerTrack');
-    if (!box || !track || document.hidden || tickerStill() || !tickerScrolls(track)) {
-      tickerRaf = 0;
-      tickerLastT = 0;
-      return;
-    }
-    if (!tickerLastT) tickerLastT = now;
-    var dt = Math.min(80, Math.max(0, now - tickerLastT));
-    tickerLastT = now;
-    var held = Date.now() < tickerHoldUntil || box.contains(document.activeElement) ||
-      !!(box.matches && box.matches(':hover'));
-    if (!held) {
-      if (!tickerHalf) tickerHalf = track.scrollWidth / 2;
-      if (tickerHalf > box.clientWidth + 4) {
-        /* A swipe by the reader moves scrollLeft away from our float; follow it. */
-        if (Math.abs(box.scrollLeft - tickerPos) > 2) tickerPos = box.scrollLeft;
-        tickerPos += TICKER_SPEED * dt / 1000;
-        if (tickerPos >= tickerHalf) tickerPos -= tickerHalf;
-        box.scrollLeft = tickerPos;
-      }
-    }
-    tickerRaf = requestAnimationFrame(tickerStep);
-  }
-  function startTickerScroll() {
-    var track = document.getElementById('tickerTrack');
-    if (tickerRaf || tickerStill() || !tickerScrolls(track) || !window.requestAnimationFrame) return;
-    tickerLastT = 0;
-    tickerRaf = requestAnimationFrame(tickerStep);
-  }
 
   function tickerText(ev) {
     var live = ev.status.state === 'live';
@@ -11441,6 +11360,8 @@
       tickerText(ev) + '</button>';
   }
 
+  /* The strip never scrolls by itself. It stays still like the rest of the
+     screen and the reader can swipe it sideways for the other games. */
   function renderTicker() {
     var track = document.getElementById('tickerTrack');
     if (!track) return;
@@ -11454,57 +11375,29 @@
       if (empty === tickerEmpty) return;
       tickerEmpty = empty;
       tickerIds = null;
-      tickerHalf = 0;
-      tickerPos = 0;
-      stopTickerScroll();
       track.innerHTML = empty;
-      track.classList.toggle('is-static', true);
       return;
     }
     tickerEmpty = null;
-    var html = items.join('');
     var ids = list.map(function (e) { return e.id; }).join('|');
-    var dup = html.length > 420;
     if (ids === tickerIds) {
       var kids = track.children;
-      if (kids.length === (dup ? items.length * 2 : items.length)) {
-        var moved = false;
+      if (kids.length === items.length) {
         for (var i = 0; i < kids.length; i++) {
-          var ev = list[i % items.length];
+          var ev = list[i];
           var text = tickerText(ev);
           var cls = 'tick-item' + (ev.status.state === 'live' ? ' is-live' : '');
-          if (kids[i].__tickText !== text) { kids[i].__tickText = text; kids[i].innerHTML = text; moved = true; }
+          if (kids[i].__tickText !== text) { kids[i].__tickText = text; kids[i].innerHTML = text; }
           if (kids[i].className !== cls) kids[i].className = cls;
         }
-        if (moved) tickerHalf = 0;
-        startTickerScroll();
         return;
       }
     }
     tickerIds = ids;
-    tickerHalf = 0;
-    tickerPos = 0;
     var tbox = tickerBox();
     if (tbox) tbox.scrollLeft = 0;
-    track.innerHTML = html + (dup ? html : '');
-    track.classList.toggle('is-static', !dup);
-    startTickerScroll();
+    track.innerHTML = items.join('');
   }
-
-  /* A finger on the strip takes over: hold the slow scroll for a few seconds
-     so the reader can swipe it, then carry on from where they left it. */
-  (function initTickerMotion() {
-    var box = tickerBox();
-    if (!box) return;
-    var hold = function () { tickerHoldUntil = Date.now() + 4000; };
-    box.addEventListener('touchstart', hold, { passive: true });
-    box.addEventListener('pointerdown', hold);
-    box.addEventListener('wheel', hold, { passive: true });
-    window.addEventListener('resize', function () { tickerHalf = 0; });
-    document.addEventListener('visibilitychange', function () {
-      if (document.hidden) stopTickerScroll(); else startTickerScroll();
-    });
-  })();
 
   /* The board opens on the live games. When the day has none, the page moves
      to the next matchups, then to the finals, so nobody lands on an empty
@@ -11533,13 +11426,11 @@
       settleTodayStatus();
       DK.store.events.forEach(recordProb);
       pruneSavedSlips();
-      /* A board poll updates the numbers in place and draws each chart as one
-         settled frame, so the live board and an open live game page stay
-         still between polls. */
-      quietCharts = true;
+      /* A board poll patches only the numbers that moved and leaves every
+         unchanged chart alone, so the live board and an open live game page
+         have nothing moving or redrawing needlessly between polls. */
       if (state.sheet && state.sheet.type === 'game') renderGameSheet(true);
       softRender();
-      quietCharts = false;
       return;
     }
     if (evt === 'game' && payload) {
