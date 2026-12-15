@@ -1091,18 +1091,23 @@ input,select{font:inherit;color:inherit}
 }
 .mk i{font-style:normal;font-size:9px;font-weight:800;color:var(--muted);font-variant-numeric:tabular-nums}
 .mk.on{
-  background:linear-gradient(140deg,rgba(34,225,255,.24),rgba(126,242,192,.16));
-  border-color:#22e1ff;color:#fff;
-  outline:2px solid rgba(126,242,192,.9);outline-offset:1px;
-  box-shadow:0 0 0 1px #22e1ff,0 0 14px rgba(34,225,255,.55),inset 0 0 14px rgba(126,242,192,.2);
+  background:linear-gradient(140deg,rgba(34,225,255,.18),rgba(126,242,192,.1));
+  border-color:transparent;color:#fff;overflow:hidden;isolation:isolate;
+  box-shadow:0 0 14px rgba(34,225,255,.5);
+}
+.mk.on::before{
+  content:"";position:absolute;left:50%;top:50%;width:230%;aspect-ratio:1;z-index:-2;
+  background:conic-gradient(#22e1ff,#7ef2c0,#ffd24a,#ff4fa3,#22e1ff);
+  transform:translate(-50%,-50%) rotate(0deg);
+  animation:mkNeonSpin 3.6s linear infinite;
+}
+.mk.on::after{
+  content:"";position:absolute;inset:2px;border-radius:7px;z-index:-1;
+  background:linear-gradient(140deg,#0e2234,#0b1926);
 }
 .mk.on i{color:#fff;text-shadow:0 0 8px rgba(126,242,192,.7)}
-.mk.on::after{
-  content:"\2713";position:absolute;top:-2px;right:-2px;min-width:14px;height:14px;padding:0 2px;
-  border-radius:0 8px 0 8px;background:linear-gradient(135deg,#22e1ff,#7ef2c0);color:#04131c;
-  font-size:9px;font-weight:900;line-height:14px;text-align:center;box-shadow:0 0 8px rgba(34,225,255,.65);
-}
 .mk.on:focus-visible{outline:2px solid #ffd24a;outline-offset:2px}
+@keyframes mkNeonSpin{from{transform:translate(-50%,-50%) rotate(0deg)}to{transform:translate(-50%,-50%) rotate(360deg)}}
 
 .xfer-sum{display:flex;gap:8px;padding:0 14px;margin-top:10px}
 .xfer-sum>div{
@@ -3391,7 +3396,7 @@ button.fx-hist:active{background:rgba(255,255,255,.05)}
 .saved-confirm-btns{display:flex;gap:6px;margin-top:7px}
 .saved-confirm-btns .btn{flex:1;min-height:34px;font-size:9.5px;padding:0 8px}
 .mk-tap{margin:7px 0 0;font-size:9px;font-weight:800;letter-spacing:.03em;color:var(--muted-2);text-align:center;text-transform:uppercase}
-@media (prefers-reduced-motion:reduce){.slip-drawer{transition:none}}
+@media (prefers-reduced-motion:reduce){.slip-drawer{transition:none}.mk.on::before{animation:none}}
 
 @media (max-width:350px){
   .fx-div-grid{grid-template-columns:1fr}
