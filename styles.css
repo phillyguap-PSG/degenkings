@@ -3318,7 +3318,7 @@ button.fx-hist:active{background:rgba(255,255,255,.05)}
 .hub-view-tabs .pill{flex:1;justify-content:center}
 .hub-mk-info{display:flex;flex-direction:column;gap:1px;min-width:0}
 .hub-mk-count{font-size:9px;font-weight:800;color:var(--muted-2);letter-spacing:.02em}
-.hub-mk-acts{display:flex;gap:6px;flex:none}
+.hub-mk-acts{display:flex;gap:6px;flex:none;flex-wrap:wrap;justify-content:flex-end}
 .hub-mk-acts .btn.sm{min-height:32px;padding:0 9px;font-size:9px}
 .hub-prop-odds .dk-sel{justify-content:space-between;text-align:left;padding:7px 8px;font-size:9.5px}
 .hub-fut-list{display:flex;flex-direction:column;gap:9px;margin-top:10px}
@@ -3342,6 +3342,11 @@ button.fx-hist:active{background:rgba(255,255,255,.05)}
 .dk-mk-title{font-size:12px;font-weight:900;color:#fff;line-height:1.25}
 .dk-mk-sub{font-size:9.5px;font-weight:800;color:var(--muted);margin-top:2px}
 .dk-more{margin-top:4px}
+.dk-player{border:1px solid rgba(111,227,245,.18);border-radius:14px;background:linear-gradient(160deg,rgba(255,210,74,.055),rgba(126,242,192,.03));padding:10px;display:flex;flex-direction:column;gap:8px}
+.dk-player-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.dk-player-head b{font-size:14px;font-weight:900;color:#fff}
+.dk-player-head em{font-style:normal;font-size:9.5px;font-weight:800;color:var(--muted);margin-left:6px}
+.dk-player-n{font-size:8.5px;font-weight:900;color:var(--muted-2);flex:none}
 .saved-sheet{display:flex;flex-direction:column;gap:6px;padding:0 14px}
 .saved-list{display:flex;flex-direction:column;gap:10px;margin-top:6px}
 .saved-slip{position:relative;overflow:hidden;border:1px solid rgba(255,210,74,.24);border-radius:15px;padding:12px 11px 11px;background:radial-gradient(260px 130px at 100% 0%,rgba(255,79,163,.12),transparent 66%),radial-gradient(240px 140px at 0% 100%,rgba(126,242,192,.12),transparent 66%),linear-gradient(155deg,var(--panel-2),var(--bg-2));box-shadow:0 8px 22px rgba(0,0,0,.28),0 0 20px rgba(255,210,74,.07),inset 0 0 0 1px rgba(255,255,255,.02)}

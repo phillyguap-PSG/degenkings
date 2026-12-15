@@ -2345,6 +2345,7 @@
      the user's preferred book to finish the bet.
      ================================================================== */
   var HUB_FUTURE_LEAGUES = ['nba', 'nhl', 'nfl', 'mlb', 'cbb', 'cfb'];
+  var HUB_PROP_LEAGUES = { nba: 1, nfl: 1, nhl: 1, mlb: 1, soccer: 1, cfb: 1, cbb: 1 };
   var HUB_CATS = [['all', 'ALL'], ['props', 'PLAYER PROPS'], ['milestones', 'MILESTONES'], ['specials', 'PLAYER SPECIALS'], ['team', 'TEAM PROPS'], ['game', 'GAME SPECIALS']];
   var hubPropTimer = null;
 
@@ -2418,7 +2419,7 @@
   }
   function dkLegText(ev, g, sel) {
     if (g.category === 'props') {
-      return hubAthleteName(ev.id, g.entityId) + ' ' + (sel.label || '') + ' ' + (g.lineText || '') + ' ' + g.type;
+      return hubAthleteName(ev.id, g.entityId) + ' ' + g.type + ' ' + (sel.label || '') + (g.lineText ? ' ' + g.lineText : '');
     }
     if (g.category === 'milestones' && g.entityType === 'athlete') {
       return hubAthleteName(ev.id, g.entityId) + ' ' + (sel.label || '') + ' ' + dkMarketLabel(g.type, 'milestones');
@@ -2855,7 +2856,9 @@
     if (!list.length) {
       return '<div class="hub-prop-list"><p class="hub-mk-off" style="margin:0 0 8px;text-align:left">No two-way player props posted for this game. Open ALL BETS for ' +
         esc(String(meta.offerCount || 0)) + ' DraftKings markets.</p>' +
-        '<button class="btn sm primary" data-action="slip-hub-all" data-game="' + esc(gid) + '" data-league="' + esc(ev.league) + '">VIEW ALL BETS</button></div>';
+        '<div class="hub-mk-acts" style="justify-content:flex-start">' +
+          '<button class="btn sm primary" data-action="slip-hub-all" data-game="' + esc(gid) + '" data-league="' + esc(ev.league) + '">VIEW ALL BETS</button>' +
+        '</div></div>';
     }
     list.sort(function (a, b) {
       var an = hubAthleteName(gid, a.entityId), bn = hubAthleteName(gid, b.entityId);
@@ -2878,8 +2881,13 @@
         '</div>';
       }).join('') +
       '<div class="hub-props-row" style="border-top:0;padding-top:2px;margin-top:2px">' +
-        '<span class="hub-prop-src">Showing ' + shown.length + ' of ' + list.length + ' player prop markets' + (when ? ' · priced ' + esc(when) : '') + '</span>' +
-        '<button class="btn sm primary" data-action="slip-hub-all" data-game="' + esc(gid) + '" data-league="' + esc(ev.league) + '">ALL BETS</button>' +
+        '<span class="hub-prop-src">Showing ' + shown.length + ' of ' + list.length + ' two-way player prop markets' + (when ? ' · priced ' + esc(when) : '') + '</span>' +
+        '<div class="hub-mk-acts">' +
+          '<button class="btn sm" data-action="open-props" data-league="' + esc(ev.league) + '" data-game="' + esc(gid) +
+            '" data-title="' + esc(ev.away.abbr + ' at ' + ev.home.abbr + ' props') +
+            '" data-sub="' + esc(lgOf(ev.league).name + ' · DraftKings player props') + '">ALL PLAYER PROPS</button>' +
+          '<button class="btn sm primary" data-action="slip-hub-all" data-game="' + esc(gid) + '" data-league="' + esc(ev.league) + '">ALL BETS</button>' +
+        '</div>' +
       '</div>' +
     '</div>';
   }
@@ -4099,32 +4107,42 @@
     return propsPending[key];
   }
 
-  /* One bundle of real DraftKings prices for the games on this sheet. A game
-     with no posted props is not an error; its cards are simply left out. */
+  /* One bundle of real DraftKings prices for every game on this sheet. The
+     full card (full=1) carries every two-way player line, alternate line,
+     milestone and player special, so the sheet lists them all. The same
+     groups go into the Slip Hub store so every added leg refreshes live. */
   function dkPrices(league, ids) {
     if (!ids || !ids.length) return Promise.resolve(null);
     return Promise.all(ids.map(function (id) {
-      return DK.API.dkProps(league, id).then(function (d) { return { id: id, data: d }; }, function () { return null; });
+      return DK.API.dkProps(league, id, true).then(function (d) { return { id: id, data: d }; }, function () { return null; });
     })).then(function (results) {
-      var markets = {}, count = 0, updated = '', games = [];
+      var groups = {}, offers = 0, updated = '', games = [];
+      var hub = state.slipHub;
       results.forEach(function (r) {
         if (!r || !r.data) return;
-        games.push(r.id);
-        count += (r.data.markets || []).length;
+        var gid = String(r.id);
+        games.push(gid);
+        var all = Array.isArray(r.data.all) ? r.data.all : [];
+        groups[gid] = all;
+        var gameOffers = 0;
+        all.forEach(function (g) { gameOffers += (g.selections || []).length; });
+        offers += gameOffers;
         if (String(r.data.updated || '') > updated) updated = String(r.data.updated || '');
-        (r.data.markets || []).forEach(function (m) {
-          var k = String(r.id) + ':' + String(m.id);
-          (markets[k] = markets[k] || []).push(m);
-        });
+        hub.markets[gid] = all;
+        hub.updated[gid] = r.data.updated || '';
+        hub.marketMeta[gid] = {
+          groupCount: all.length, offerCount: gameOffers, empty: !!r.data.empty,
+          truncated: !!r.data.truncated, at: Date.now()
+        };
       });
       var s = state.sheet;
       if (s && s.type === 'props') {
         s.dkUpdated = updated;
-        s.dkCount = count;
-        /* A failed read must not stop the poll for a book that had prices. */
+        s.dkCount = offers;
+        /* A failed read must not stop the poll for a game that had prices. */
         if (games.length) s.dkGames = games;
       }
-      return count ? { at: Date.now(), updated: updated, markets: markets, count: count } : null;
+      return offers ? { at: Date.now(), updated: updated, groups: groups, count: offers } : null;
     });
   }
 
@@ -4155,6 +4173,7 @@
 
   function openProps(opts) {
     opts = opts || {};
+    state.propDetail = null;
     state.sheet = {
       type: 'props',
       scope: opts.scope || 'matchup',
@@ -4162,10 +4181,13 @@
       gameId: opts.gameId || null,
       teamId: opts.teamId || null,
       teamAbbr: opts.teamAbbr || '',
-      title: opts.title || 'Graded props',
+      title: opts.title || 'Player props',
       sub: opts.sub || '',
       players: opts.players || null,
       list: null,
+      cat: 'all',
+      q: '',
+      limit: 10,
       loading: true,
       error: null
     };
@@ -4234,54 +4256,54 @@
   function loadProps() {
     var s = state.sheet;
     if (!s || s.type !== 'props') return;
-    var work;
+    var hub = state.slipHub;
+    var ids;
     if (s.scope === 'player' && s.players && s.players.length) {
       var p = s.players[0];
       var game = propGameForTeam(s.league, p.teamId, p.team);
-      work = game ? dkPrices(s.league, [game.id]).then(function (prices) {
-        return gradeAvailable(s, [p], game.id, prices);
-      }) : Promise.reject(new Error('No current game found for this player; props are withheld.'));
+      if (!game) { s.loading = false; s.error = 'No current game found for this player.'; renderProps(); return; }
+      ids = [String(game.id)];
     } else if (s.scope === 'team' && s.teamId) {
       var teamGame = propGameForTeam(s.league, s.teamId, s.teamAbbr);
-      work = teamGame ? DK.API.team(s.league, s.teamId, true).then(function (d) {
-        if (d.rosterError) throw new Error('Roster unavailable: ' + d.rosterError);
-        var candidates = (d.roster || []).filter(function (r) { return r.id && !r.injury; }).map(function (r) {
-          return { id: r.id, name: r.name, team: s.teamAbbr, number: r.jersey };
-        });
-        return dkPrices(s.league, [teamGame.id]).then(function (prices) {
-          return gradeAvailable(s, candidates, teamGame.id, prices);
-        });
-      }) : Promise.reject(new Error('No current game found for this team; props are withheld.'));
+      if (!teamGame) { s.loading = false; s.error = 'No current game found for this team.'; renderProps(); return; }
+      ids = [String(teamGame.id)];
     } else if (s.scope === 'matchup' && s.gameId) {
-      work = DK.refreshGame(s.league, s.gameId).then(function (g) {
-        return gamePropCandidates(g, s.league).then(function (players) {
-          return dkPrices(s.league, [s.gameId]).then(function (prices) {
-            return gradeAvailable(s, players, s.gameId, prices);
-          });
-        });
-      });
+      ids = [String(s.gameId)];
     } else if (s.scope === 'board') {
       var events = DK.eventsFor(s.league).filter(function (e) { return e.status.state !== 'final'; }).slice(0, 3);
-      work = events.length ? dkPrices(s.league, events.map(function (e) { return e.id; })).then(function (prices) {
-        return Promise.all(events.map(function (e) {
-          return DK.refreshGame(s.league, e.id).then(function (g) {
-            return gamePropCandidates(g, s.league).then(function (players) { return gradeAvailable(s, players, e.id, prices); });
+      if (!events.length) { s.loading = false; s.error = 'No current games found.'; renderProps(); return; }
+      ids = events.map(function (e) { return String(e.id); });
+    } else {
+      s.loading = false; s.error = 'Nothing to show here yet.'; renderProps(); return;
+    }
+    dkPrices(s.league, ids).then(function () {
+      /* Resolve every athlete from both rosters so each card has a name and
+         team tag, including players who have not played yet. */
+      return Promise.all(ids.map(function (id) {
+        var ev = DK.findEvent(id);
+        var req = ev ? Promise.resolve(ev) : DK.refreshGame(s.league, id).catch(function () { return null; });
+        return req.then(function (base) {
+          if (!base) return null;
+          return hubNamesForGame(s.league, base, null, {}).then(function (names) {
+            if (s.scope === 'player' && s.players && s.players[0]) {
+              var sp = s.players[0];
+              var cur = names[String(sp.id)] || {};
+              if (!cur.name && sp.name) names[String(sp.id)] = { id: sp.id, name: sp.name, team: sp.team || cur.team || '', number: sp.number || cur.number || '' };
+            }
+            hub.names[id] = names;
           });
-        }));
-      }).then(function (groups) { return [].concat.apply([], groups); }) : Promise.reject(new Error('No current games found; props are withheld.'));
-    } else work = Promise.reject(new Error('Nothing to grade here yet.'));
-    work.then(function (lists) {
+        });
+      }));
+    }).then(function () {
       if (state.sheet !== s) return;
-      var flat = [];
-      lists.forEach(function (list) { flat = flat.concat(list || []); });
-      s.list = PROPS.rank(flat);
       s.loading = false;
+      s.error = null;
       renderProps();
       startDkPoll(s);
     }).catch(function (err) {
       if (state.sheet !== s) return;
       s.loading = false;
-      s.error = err.message || 'Availability or props unavailable';
+      s.error = err.message || 'DraftKings player props are unavailable right now.';
       renderProps();
     });
   }
@@ -4326,11 +4348,7 @@
   }
 
   function renderPropsKeepScroll() {
-    var body = sheetEl.querySelector('.sheet-body');
-    var y = body ? body.scrollTop : 0;
-    renderProps();
-    var nb = sheetEl.querySelector('.sheet-body');
-    if (nb) nb.scrollTop = y;
+    renderProps(true);
   }
 
   function startDkPoll(s) {
@@ -4339,30 +4357,8 @@
     dkTimer = setInterval(function () {
       if (state.sheet !== s) { stopDkPoll(); return; }
       dkPrices(s.league, s.dkGames).then(function (prices) {
-        if (state.sheet !== s || s.type !== 'props' || !s.list) return;
-        if (!prices) return;
-        var moved = false, dropped = false, kept = [];
-        s.list.forEach(function (p) {
-          var m = dkMarketsFor(prices, p.gameId, p.playerId)[p.label];
-          if (!m || m.over == null || m.under == null) { dropped = true; return; }
-          if (m.line !== p.line) { PROPS.retarget(p, m.line); moved = true; }
-          p.dk = m;
-          kept.push(p);
-        });
-        if (dropped) {
-          s.list = kept;
-          if (state.propDetail && kept.indexOf(state.propDetail) === -1) {
-            state.propDetail = null;
-            renderProps();
-            return;
-          }
-        }
-        if (moved) {
-          if (state.propDetail && sheetEl.querySelector('.pd-head')) { renderPropDetail(); return; }
-          renderPropsKeepScroll();
-          return;
-        }
-        patchDkPrices(s);
+        if (state.sheet !== s || s.type !== 'props' || !prices) return;
+        renderProps(true);
       }).catch(function () {});
     }, 15000);
   }
@@ -4479,58 +4475,232 @@
     });
   }
 
-  function renderProps() {
+  /* Group every DraftKings player market in the feed by player. Two-way over/
+     under lines keep the feed order but alternate lines of one stat sit
+     together; milestone thresholds (20+, 225+, ...) are sorted low to high;
+     one-sided player specials hang off the athlete on the selection. */
+  function propMarketOrder(list) {
+    var first = {};
+    list.forEach(function (g, i) { if (first[g.type] == null) first[g.type] = i; });
+    return list.slice().sort(function (a, b) {
+      if (a.type !== b.type) return (first[a.type] - first[b.type]);
+      var al = a.line != null && isFinite(Number(a.line)) ? Number(a.line) : Infinity;
+      var bl = b.line != null && isFinite(Number(b.line)) ? Number(b.line) : Infinity;
+      return al - bl;
+    });
+  }
+
+  function dkPlayerCards(s) {
+    var hub = state.slipHub;
+    var cards = [], byKey = {};
+    (s.dkGames || []).forEach(function (gid, gi) {
+      var groups = (hub.markets && hub.markets[gid]) || [];
+      var ev = DK.findEvent(gid) || { id: gid, league: s.league, away: {}, home: {} };
+      var names = (hub.names && hub.names[gid]) || {};
+      function add(pid, kind, g, sel) {
+        if (!pid) return;
+        pid = String(pid);
+        if (s.scope === 'player' && s.players && s.players[0] && pid !== String(s.players[0].id)) return;
+        var who = names[pid] || {};
+        if (s.scope === 'team' && s.teamAbbr) {
+          if (String(who.team || '').toUpperCase() !== String(s.teamAbbr).toUpperCase()) return;
+        }
+        var key = gid + ':' + pid;
+        var card = byKey[key];
+        if (!card) {
+          card = byKey[key] = {
+            key: key, gid: gid, seq: gi, ev: ev, pid: pid,
+            name: who.name || ('Athlete ' + pid), team: who.team || '',
+            number: who.number || who.jersey || '', ou: [], ms: [], sp: []
+          };
+          cards.push(card);
+        }
+        if (kind === 'ou') card.ou.push(g);
+        else if (kind === 'ms') card.ms.push(g);
+        else card.sp.push({ g: g, sel: sel });
+      }
+      groups.forEach(function (g) {
+        if (g.category === 'props' && g.format === 'ou' && g.entityType === 'athlete' && g.entityId) {
+          add(g.entityId, 'ou', g, null);
+        } else if (g.category === 'milestones' && g.entityType === 'athlete' && g.entityId) {
+          add(g.entityId, 'ms', g, null);
+        } else if ((g.category === 'specials' || g.format === 'single') && g.entityType === 'athlete') {
+          (g.selections || []).forEach(function (sel) {
+            add(sel.entityId || g.entityId, 'sp', g, sel);
+          });
+        }
+      });
+    });
+    cards.sort(function (a, b) {
+      if (a.seq !== b.seq) return a.seq - b.seq;
+      var ev = a.ev || {};
+      var sa = (ev.away && String(ev.away.abbr) === String(a.team)) ? 0 : ((ev.home && String(ev.home.abbr) === String(a.team)) ? 1 : 2);
+      var sb = (ev.away && String(ev.away.abbr) === String(b.team)) ? 0 : ((ev.home && String(ev.home.abbr) === String(b.team)) ? 1 : 2);
+      if (sa !== sb) return sa - sb;
+      return a.name.localeCompare(b.name);
+    });
+    return cards;
+  }
+
+  function renderProps(keepScroll) {
     var s = state.sheet;
     if (!s || s.type !== 'props') return;
     var body = '';
+    var cards = [];
+    var counts = { all: 0, ou: 0, ms: 0, sp: 0 };
+
+    if (!s.loading && !s.error) {
+      cards = dkPlayerCards(s);
+      cards.forEach(function (c) {
+        c.ou.forEach(function (g) { counts.ou += (g.selections || []).length; });
+        c.ms.forEach(function (g) { counts.ms += (g.selections || []).length; });
+        counts.sp += c.sp.length;
+      });
+      counts.all = counts.ou + counts.ms + counts.sp;
+    }
 
     if (s.loading) {
       body = '<div class="skeleton-row"><span></span><span></span><span></span></div>' +
         '<div class="wrap" style="margin-top:10px"><p class="muted" style="font-size:11px">' +
-        'Reading game logs and grading every market…</p></div>';
+        'Loading every DraftKings player market for this game…</p></div>';
     } else if (s.error) {
       body = '<div class="banner" style="margin:12px 14px">' + esc(s.error) +
         ' <button class="btn sm" data-action="props-retry">RETRY</button></div>';
-    } else if (!s.list || !s.list.length) {
-      body = '<div class="empty">No eligible DraftKings props for this ' + esc(s.scope) + '.<br>' +
-        '<span style="font-size:11px">A prop needs a posted DraftKings price and at least three games of data. Players with reported availability concerns are excluded.</span></div>';
     } else {
-      var best = s.list.slice(0, 12);
-      /* A real count of strong grades, not a threshold that sits at zero. */
-      var strong = s.list.filter(function (p) {
-        return p.score >= 64;
+      var q = String(s.q || '').trim().toLowerCase();
+      var cat = s.cat || 'all';
+      var chips = '<div class="chip-row dk-cats">' + [
+        ['all', 'ALL', counts.all], ['ou', 'OVER / UNDER', counts.ou],
+        ['ms', 'ALTERNATES & MILESTONES', counts.ms], ['sp', 'PLAYER SPECIALS', counts.sp]
+      ].map(function (c) {
+        return '<button class="pill' + (cat === c[0] ? ' active' : '') + '" data-action="prop-cat" data-v="' + c[0] + '">' +
+          esc(c[1]) + (c[2] ? ' ' + c[2] : '') + '</button>';
+      }).join('') + '</div>';
+
+      var outCards = [];
+      cards.forEach(function (card) {
+        var nameHay = (card.name + ' ' + card.team + ' ' + card.number).toLowerCase();
+        var nameHit = !q || nameHay.indexOf(q) >= 0;
+        var rows = [];
+        function rowMatches(hay) { return !q || nameHit || hay.indexOf(q) >= 0; }
+        var bets = 0;
+        if (cat === 'all' || cat === 'ou') {
+          propMarketOrder(card.ou).forEach(function (g) {
+            var lineTxt = g.lineText ? String(g.lineText) : (g.line != null ? String(g.line) : '');
+            var title = dkMarketLabel(g.type, g.category) || g.type;
+            var sels = (g.selections || []).filter(function (sel) {
+              return sel && sel.odds != null && isFinite(Number(sel.odds)) && Number(sel.odds) !== 0;
+            });
+            if (!sels.length) return;
+            var hay = (title + ' ' + g.type + ' ' + lineTxt + ' over under').toLowerCase();
+            if (!rowMatches(hay)) return;
+            rows.push('<div class="dk-mk">' +
+              '<div class="dk-mk-head"><div><div class="dk-mk-title">' + esc(title) +
+                (lineTxt ? ' · ' + esc(lineTxt) : '') + '</div>' +
+                '<div class="dk-mk-sub">Over / Under</div></div></div>' +
+              '<div class="dk-mk-sels">' + sels.map(function (sel) {
+                return dkOfferBtn(card.ev, g, sel, (sel.label || '') + (lineTxt ? ' ' + lineTxt : ''));
+              }).join('') + '</div></div>');
+            bets += sels.length;
+          });
+        }
+        if (cat === 'all' || cat === 'ms') {
+          card.ms.forEach(function (g) {
+            var title = dkMarketLabel(g.type, 'milestones') || g.type;
+            var fullTitle = /milestone/i.test(title) ? title : title + ' Milestones';
+            var sels = (g.selections || []).filter(function (sel) {
+              return sel && sel.odds != null && isFinite(Number(sel.odds)) && Number(sel.odds) !== 0;
+            }).slice().sort(function (a, b) {
+              var al = a.line != null && isFinite(Number(a.line)) ? Number(a.line) : Infinity;
+              var bl = b.line != null && isFinite(Number(b.line)) ? Number(b.line) : Infinity;
+              return al - bl;
+            });
+            if (!sels.length) return;
+            var hay = (fullTitle + ' ' + g.type + ' milestone alternate ' + sels.map(function (x) { return x.label || x.lineText || ''; }).join(' ')).toLowerCase();
+            if (!rowMatches(hay)) return;
+            rows.push('<div class="dk-mk">' +
+              '<div class="dk-mk-head"><div><div class="dk-mk-title">' + esc(fullTitle) + '</div>' +
+                '<div class="dk-mk-sub">Alternate lines · ' + sels.length + ' threshold' + (sels.length === 1 ? '' : 's') + ' · tap one to add</div></div></div>' +
+              '<div class="dk-mk-sels" style="grid-template-columns:repeat(3,minmax(0,1fr))">' + sels.map(function (sel) {
+                return dkOfferBtn(card.ev, g, sel, sel.label || sel.lineText || '');
+              }).join('') + '</div></div>');
+            bets += sels.length;
+          });
+        }
+        if (cat === 'all' || cat === 'sp') {
+          card.sp.forEach(function (it) {
+            var g = it.g, sel = it.sel;
+            if (!sel || sel.odds == null || !isFinite(Number(sel.odds)) || Number(sel.odds) === 0) return;
+            var title = g.type || 'Player special';
+            var hay = (title + ' special yes').toLowerCase();
+            if (!rowMatches(hay)) return;
+            rows.push('<div class="dk-mk">' +
+              '<div class="dk-mk-head"><div><div class="dk-mk-title">' + esc(title) + '</div>' +
+                '<div class="dk-mk-sub">Player special</div></div></div>' +
+              '<div class="dk-mk-sels" style="grid-template-columns:1fr">' +
+                dkOfferBtn(card.ev, g, sel, 'YES') + '</div></div>');
+            bets += 1;
+          });
+        }
+        if (!rows.length) return;
+        outCards.push({ card: card, rows: rows, bets: bets });
       });
-      body =
-        '<div class="wrap" style="padding-bottom:6px">' +
-          '<p class="muted" style="font-size:11px;line-height:1.5;margin:0">' +
-          'Every number is computed from the player\'s last ' + (s.list[0].of10 || 10) +
-          ' real games. ' +
-          'Lines and prices are DraftKings quotes from ESPN\'s odds feed. Props without a DraftKings price are not shown. ' +
-          'Players with reported availability concerns are excluded, but an unlisted player is not confirmed to play. Check official lineups and your sportsbook before betting.</p>' +
-          (s.dkCount
-            ? '<p class="muted" style="font-size:10px;margin:7px 0 0"><span data-dk-stamp>' + esc(dkStamp(s)) +
-              '</span> · prices refresh every 15s</p>'
-            : '') +
-        '</div>' +
-        '<div class="prop-kpis">' +
-          '<div class="pk"><span>GRADED</span><b>' + s.list.length + '</b></div>' +
-          '<div class="pk"><span>B+ OR BETTER</span><b style="color:var(--mint)">' + strong.length + '</b></div>' +
-          '<div class="pk"><span>BEST</span><b style="color:var(--gold)">' + esc(s.list[0].grade) + '</b></div>' +
-        '</div>' +
-        '<div class="lb-head"><span class="t">TOP GRADED PROPS</span>' +
-          '<span class="s">BEST FIRST</span></div>' +
-        best.map(propRow).join('') +
-        (s.list.length > best.length
-          ? '<div class="wrap" style="margin-top:6px"><button class="btn wide" data-action="props-all">' +
-            'SHOW ALL ' + s.list.length + ' GRADED PROPS</button></div>'
-          : '') +
-        '<div class="wrap" style="margin-top:12px"><p class="muted" style="font-size:10px;line-height:1.5">' +
-          'Grades weigh hit rate, the gap between projection and line, consistency, and how the player ' +
-          'has done against this opponent. "NEW" means the log has no prior game against them, so no ' +
-          'matchup grade is claimed.</p></div>';
+
+      var limitN = s.limit || 10;
+      var shown = outCards.slice(0, limitN);
+      var content;
+      if (!cards.length) {
+        content = '<div class="empty">No DraftKings player props are posted for this game right now.<br>' +
+          '<span style="font-size:11px">ESPN has no DraftKings player prop, alternate or milestone markets for this game yet. Check again closer to game time.</span></div>';
+      } else if (!outCards.length) {
+        content = '<div class="empty">No DraftKings player props match that filter.</div>';
+      } else {
+        content = shown.map(function (x) {
+          var card = x.card;
+          return '<div class="dk-player">' +
+            '<div class="dk-player-head"><div><b>' + esc(card.name) + '</b>' +
+              ((card.number || card.team) ? '<em>' + esc(playerTag(card.number, card.team)) + '</em>' : '') + '</div>' +
+              '<span class="dk-player-n">' + x.bets + ' BET' + (x.bets === 1 ? '' : 'S') + '</span></div>' +
+            x.rows.join('') +
+          '</div>';
+        }).join('') +
+        (outCards.length > shown.length
+          ? '<button class="btn wide dk-more" type="button" data-action="props-more">SHOW MORE PLAYERS (' + (outCards.length - shown.length) + ' LEFT)</button>'
+          : '');
+      }
+      body = '<p class="hub-note" style="margin:0 0 2px">' +
+          'Every DraftKings player market in the ESPN feed for this game: over/under lines, alternate lines, milestones like 20+ points or 225+ passing yards, and player specials. Tap any price to add it to your slip at the live DraftKings price. DegenKings takes no wagers.</p>' +
+        '<input id="propSearch" class="dk-search" type="search" placeholder="Search player or market" value="' + esc(s.q || '') + '" autocomplete="off" aria-label="Search DraftKings player props" />' +
+        chips +
+        '<div class="hub-prop-src" style="margin:0 0 2px">' + cards.length + ' player' + (cards.length === 1 ? '' : 's') +
+          ' · ' + counts.all + ' DraftKings player bets' +
+          (s.dkUpdated ? ' · priced ' + esc(hubStamp(s.dkUpdated)) : '') + ' · refreshes every 15s</div>' +
+        content;
     }
 
-    openSheet(shell(esc(s.title), esc(s.sub || lgOf(s.league).name + ' · graded props'), body));
+    var html = shell(esc(s.title), esc(s.sub || lgOf(s.league).name + ' · DraftKings player props'),
+      '<div class="dk-sheet" data-props-sheet>' + body + '</div>');
+    if (!sheetEl.querySelector('[data-props-sheet]')) {
+      openSheet(html);
+      return;
+    }
+    if (sheetEl.__sig === html) return;
+    var prevBody = sheetEl.querySelector('.sheet-body');
+    var y = prevBody ? prevBody.scrollTop : 0;
+    var active = document.activeElement;
+    var typing = active && active.id === 'propSearch';
+    var caret = typing && typeof active.selectionStart === 'number' ? active.selectionStart : null;
+    sheetEl.__sig = html;
+    sheetEl.innerHTML = html;
+    var nb = sheetEl.querySelector('.sheet-body');
+    if (nb) nb.scrollTop = keepScroll ? y : 0;
+    if (typing) {
+      var inp = document.getElementById('propSearch');
+      if (inp) {
+        inp.focus();
+        if (caret != null) { try { inp.setSelectionRange(caret, caret); } catch (e) {} }
+      }
+    }
   }
 
   /* One prop in full: the game-by-game bars and the exact maths. */
@@ -4785,16 +4955,17 @@
     var wpCard = isLive ? liveProbCard(s, base, ev, g) : preGameCard(base, ev, g, o, L);
     if (isLive && !wpCard) wpCard = '';
 
-    /* Graded props for this matchup: the headline action on the sheet. */
+    /* DraftKings player props for this matchup: every main line, alternate
+       line, milestone and player special, all at live DraftKings prices. */
     var propsCard = '<div class="props-cta">' +
         '<div class="pc-left">' +
-          '<div class="pc-k">GRADED PROPS</div>' +
-          '<div class="pc-t">What is worth a look in this game</div>' +
-          '<div class="pc-s">Matchup grade, projection, hit rate and a plain read on every market.</div>' +
+          '<div class="pc-k">DRAFTKINGS PLAYER PROPS</div>' +
+          '<div class="pc-t">Every player line, alternate and milestone</div>' +
+          '<div class="pc-s">Over/under, alternate lines and milestones like 20+ points or 225+ passing yards, at live DraftKings prices.</div>' +
         '</div>' +
         '<button class="btn primary pc-go" data-action="open-props" data-game="' + esc(s.id) +
           '" data-title="' + esc(away.abbr + ' at ' + home.abbr + ' props') +
-          '" data-sub="' + esc(L.name + ' · graded from real game logs') + '">VIEW PROPS</button>' +
+          '" data-sub="' + esc(L.name + ' · DraftKings player props') + '">VIEW PROPS</button>' +
       '</div>';
 
     /* The compare entry, the conditions, the line, the probability and the
@@ -5181,7 +5352,7 @@
         out += '<div class="wrap" style="display:flex;gap:8px;margin-top:8px">' +
           '<button class="btn wide" type="button" data-action="open-props" data-game="' + esc(ev.id) +
             '" data-title="' + esc(ev.away.abbr + ' at ' + ev.home.abbr + ' props') +
-            '" data-sub="' + esc(lgOf(ev.league).name + ' · graded from real game logs') + '">PLAYER PROPS</button></div>';
+            '" data-sub="' + esc(lgOf(ev.league).name + ' · DraftKings player props') + '">PLAYER PROPS</button></div>';
       }
     }
     out += state.slip.legs.length
@@ -10580,9 +10751,9 @@
       case 'open-props':
         openProps({
           scope: el.dataset.game ? 'matchup' : 'board',
-          league: (state.sheet && state.sheet.league) || state.stats.league,
+          league: el.dataset.league || (state.sheet && state.sheet.league) || state.stats.league,
           gameId: el.dataset.game || (state.sheet && state.sheet.type === 'game' ? state.sheet.id : null),
-          title: el.dataset.title || 'Graded props',
+          title: el.dataset.title || 'Player props',
           sub: el.dataset.sub || ''
         });
         break;
@@ -10613,6 +10784,19 @@
         break;
       case 'open-prop':
         openPropDetail(el.dataset.player, el.dataset.label, el.dataset.id, el.dataset.game);
+        break;
+      case 'prop-cat':
+        if (state.sheet && state.sheet.type === 'props') {
+          state.sheet.cat = el.dataset.v || 'all';
+          state.sheet.limit = 10;
+          renderProps(true);
+        }
+        break;
+      case 'props-more':
+        if (state.sheet && state.sheet.type === 'props') {
+          state.sheet.limit = (state.sheet.limit || 10) + 10;
+          renderProps(true);
+        }
         break;
       case 'props-retry':
         if (state.sheet && state.sheet.type === 'props') {
@@ -11000,6 +11184,7 @@
         }
         render();
         if (state.sheet && state.sheet.type === 'dkmarkets') renderDkMarketsSheet(true);
+        if (state.sheet && state.sheet.type === 'props') renderProps(true);
         break;
       }
       case 'slip-dk-future-add': {
@@ -11329,6 +11514,11 @@
       state.sheet.q = e.target.value;
       state.sheet.limit = 30;
       renderDkMarketsSheet(true);
+    }
+    if (e.target && e.target.id === 'propSearch' && state.sheet && state.sheet.type === 'props') {
+      state.sheet.q = e.target.value;
+      state.sheet.limit = 10;
+      renderProps(true);
     }
   });
 
