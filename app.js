@@ -2281,7 +2281,8 @@
          real price is left out and the market says so instead. */
       if (!isFinite(p) || p === 0) return '';
       return '<button class="mk' + (inSlip[key] ? ' on' : '') + '" type="button" data-action="slip-add" data-game="' + esc(ev.id) +
-        '" data-kind="' + kind + '" data-side="' + side + '">' + esc(label) + '<i>' + esc(oddsLine(p)) + '</i></button>';
+        '" data-kind="' + kind + '" data-side="' + side + '" aria-pressed="' + (inSlip[key] ? 'true' : 'false') + '">' +
+        esc(label) + '<i>' + esc(oddsLine(p)) + '</i></button>';
     }
     var btns = '';
     if (o.awayML != null) btns += btn('ml', 'away', ev.away.abbr + ' ML', o.awayML);
@@ -3181,6 +3182,16 @@
     state.slipDrawer.confirm = false;
   }
 
+  /* An open add-to-slip sheet redraws right away so a tapped button shows or
+     drops its neon selected state as soon as the active slip changes. */
+  function refreshAddSheets() {
+    var s = state.sheet;
+    if (!s) return;
+    if (s.type === 'game') renderGameSheet(true);
+    else if (s.type === 'props') renderProps(true);
+    else if (s.type === 'dkmarkets') renderDkMarketsSheet(true);
+  }
+
   /* Current price for one slip leg: live market price for main lines, live
      DraftKings price for a Slip Hub prop, or null when no live price is
      loaded for it. */
@@ -3462,6 +3473,7 @@
     openSlipDrawer();
     hubTick();
     render();
+    refreshAddSheets();
     toast('Saved slip loaded · ' + copy.length + (copy.length === 1 ? ' leg' : ' legs'));
   }
   function openSavedSlips() {
@@ -11183,8 +11195,7 @@
           toast('Added · DraftKings ' + (dkMs.text || oddsLine(dkOdds)));
         }
         render();
-        if (state.sheet && state.sheet.type === 'dkmarkets') renderDkMarketsSheet(true);
-        if (state.sheet && state.sheet.type === 'props') renderProps(true);
+        refreshAddSheets();
         break;
       }
       case 'slip-dk-future-add': {
@@ -11309,6 +11320,7 @@
           state.slip.legs.splice(at, 1);
         }
         render();
+        refreshAddSheets();
         break;
       }
       case 'slip-save-later':
@@ -11385,6 +11397,7 @@
       case 'slip-remove':
         state.slip.legs = state.slip.legs.filter(function (l) { return l.key !== el.dataset.key; });
         render();
+        refreshAddSheets();
         break;
       case 'slip-clear':
         state.slipDrawer.open = true;
@@ -11415,6 +11428,7 @@
         state.slipDrawer.open = false;
         state.slipDrawer.confirm = false;
         render();
+        refreshAddSheets();
         toast('Bet slip cleared');
         break;
       case 'slip-goto-hub':
