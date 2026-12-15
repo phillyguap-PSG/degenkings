@@ -274,6 +274,17 @@
       if (!canvas.__raf) drawChart(canvas, target, opts || {});
       return;
     }
+    /* A live poll draws one settled frame instead of a 700ms sweep: the
+       clock changes every 2.5s, so the sweep restarted again and again and
+       every card chart was moving almost all the time. A first draw has no
+       old shape to move from, so it also just draws once. */
+    if (!prev || (opts && opts.instant)) {
+      if (canvas.__raf) { cancelAnimationFrame(canvas.__raf); canvas.__raf = null; }
+      canvas.__anim = null;
+      state.lastSeries[key] = target;
+      drawChart(canvas, target, opts || {});
+      return;
+    }
     var from = resample(prev || target, 60);
     state.lastSeries[key] = target;
     canvas.__anim = { from: from, to: target, t0: (window.performance || Date).now(), dur: 700 };
@@ -448,7 +459,9 @@
     state.probHistory[ev.id] = arr.slice(-60);
   }
 
-  function mountCharts(root) {
+  var quietCharts = false;
+
+  function mountCharts(root, instant) {
     var nodes = (root || document).querySelectorAll('canvas[data-id]');
     Array.prototype.forEach.call(nodes, function (c) {
       var id = c.dataset.id;
@@ -456,7 +469,7 @@
       var series = (g && g.winProb && g.winProb.length > 2)
         ? g.winProb.map(function (p) { return p.h; })
         : probSeriesFor(id);
-      setSeries(c, series, { big: c.dataset.chart === 'big' });
+      setSeries(c, series, { big: c.dataset.chart === 'big', instant: !!(instant || quietCharts) });
     });
   }
 
@@ -4767,10 +4780,15 @@
        rebuild re-decoded every logo and restarted the charts, which read as
        a flicker on a slow screen. */
     var sameSheet = keepScroll && sheetEl.__sig === sheetHTML;
+    /* An open sheet gets its new clock, score or price patched into the
+       existing nodes; replacing the whole sheet re-decoded its logos and
+       re-created its chart every 2.5s. A fresh open still writes the HTML. */
+    var hadSheet = keepScroll && sheetEl.__sig != null && sheetEl.children.length > 0;
     sheetEl.__sig = sheetHTML;
     if (!sameSheet) {
-      sheetEl.innerHTML = sheetHTML;
-      mountCharts(sheetEl);
+      if (hadSheet) morphHtml(sheetEl, sheetHTML);
+      else sheetEl.innerHTML = sheetHTML;
+      mountCharts(sheetEl, quietCharts);
     }
     sheetRoot.classList.add('open');
     sheetRoot.setAttribute('aria-hidden', 'false');
@@ -9979,16 +9997,94 @@
   };
 
   var lastViewHtml = null;
+  var lastViewTab = null;
+
+  /* A poll usually changes only a clock, a score or a price. Replacing the
+     whole HTML for that threw away every logo and canvas on the page, which
+     re-decoded and redrew them every 2.5s. morphHtml() patches the existing
+     DOM in place, so everything that did not change keeps its node. */
+  function morphAttrs(cur, next) {
+    var i, attr;
+    for (i = cur.attributes.length - 1; i >= 0; i--) {
+      attr = cur.attributes[i];
+      /* A canvas bitmap size lives in these two attributes and is set by the
+         chart code, not by the markup. Never clear it. */
+      if (cur.tagName === 'CANVAS' && (attr.name === 'width' || attr.name === 'height')) continue;
+      if (!next.hasAttribute(attr.name)) cur.removeAttribute(attr.name);
+    }
+    for (i = 0; i < next.attributes.length; i++) {
+      attr = next.attributes[i];
+      if (cur.getAttribute(attr.name) !== attr.value) cur.setAttribute(attr.name, attr.value);
+    }
+  }
+
+  function morphEl(cur, next) {
+    var tag = cur.tagName;
+    morphAttrs(cur, next);
+    if (tag === 'CANVAS') return;
+    if (tag === 'INPUT') {
+      var want = next.getAttribute('value') || '';
+      if (cur !== document.activeElement && cur.value !== want) cur.value = want;
+      return;
+    }
+    if (tag === 'TEXTAREA') {
+      var tv = next.textContent || '';
+      if (cur !== document.activeElement && cur.value !== tv) cur.value = tv;
+      return;
+    }
+    if (tag === 'SELECT') {
+      morphChildren(cur, next);
+      if (cur !== document.activeElement && cur.value !== next.value) cur.value = next.value;
+      return;
+    }
+    morphChildren(cur, next);
+  }
+
+  function morphChildren(cur, next) {
+    var c = cur.firstChild;
+    var n = next.firstChild;
+    while (n) {
+      var nNext = n.nextSibling;
+      if (!c) {
+        cur.appendChild(document.importNode(n, true));
+      } else if (c.nodeType !== n.nodeType || (c.nodeType === 1 && c.tagName.toUpperCase() !== n.tagName.toUpperCase())) {
+        var fresh = document.importNode(n, true);
+        cur.replaceChild(fresh, c);
+        c = fresh;
+      } else if (n.nodeType === 1) {
+        morphEl(c, n);
+      } else if (n.nodeType === 3 && c.nodeValue !== n.nodeValue) {
+        c.nodeValue = n.nodeValue;
+      }
+      c = c ? c.nextSibling : null;
+      n = nNext;
+    }
+    while (c) {
+      var cNext = c.nextSibling;
+      cur.removeChild(c);
+      c = cNext;
+    }
+  }
+
+  function morphHtml(container, html) {
+    var tpl = document.createElement('template');
+    if (!tpl.content) { container.innerHTML = html; return; }
+    tpl.innerHTML = html;
+    morphChildren(container, tpl.content);
+  }
 
   function render() {
     var viewHtml = (VIEWS[state.tab] || viewToday)();
     /* The 2.5s poll calls this even when the day on screen did not move.
-       Replacing identical HTML threw away every node and image, so the page
-       blinked every poll; only new HTML is written. */
+       Identical HTML is not written at all. New HTML for the same tab is
+       patched into the existing nodes, so logos and charts stay in place. */
     var sameView = viewHtml === lastViewHtml;
+    var sameTab = lastViewTab === state.tab && lastViewHtml !== null;
+    lastViewTab = state.tab;
     if (!sameView) {
       lastViewHtml = viewHtml;
-      mainEl.innerHTML = viewHtml;
+      if (sameTab) morphHtml(mainEl, viewHtml);
+      else mainEl.innerHTML = viewHtml;
     }
     Array.prototype.forEach.call(tabbarEl.querySelectorAll('.tab'), function (b) {
       b.classList.toggle('active', b.dataset.tab === state.tab);
@@ -10003,7 +10099,7 @@
     updateSync();
     renderTicker();
     renderSlipDrawer();
-    if (!sameView) mountCharts(mainEl);
+    if (!sameView) mountCharts(mainEl, quietCharts);
     prefetchForTab();
   }
 
@@ -11437,8 +11533,13 @@
       settleTodayStatus();
       DK.store.events.forEach(recordProb);
       pruneSavedSlips();
+      /* A board poll updates the numbers in place and draws each chart as one
+         settled frame, so the live board and an open live game page stay
+         still between polls. */
+      quietCharts = true;
       if (state.sheet && state.sheet.type === 'game') renderGameSheet(true);
       softRender();
+      quietCharts = false;
       return;
     }
     if (evt === 'game' && payload) {
