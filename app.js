@@ -39,6 +39,7 @@
         var legs = [];
         sp.legs.forEach(function (l) {
           if (!l || typeof l !== 'object' || l.key == null || l.market == null) return;
+          if (l.estimated) return; /* old model-line legs are no longer shown */
           var odds = Number(l.odds);
           if (!isFinite(odds) || odds === 0) return;
           var c = {};
@@ -464,89 +465,42 @@
       (sub ? '<div class="line-odd">' + sub + '</div>' : '') + '</div>';
   }
 
-  /* If the server could not derive a live line (upstream odds gap), build a
-     plain one from the score and the clock rather than showing the closing
-     number under a LIVE badge. This is labelled as a model line, never as a
-     book quote. */
-  function fallbackLiveLine(ev, o) {
-    if (!ev || !ev.status || ev.status.state !== 'live') return null;
-    var hs = ev.home && ev.home.score, as = ev.away && ev.away.score;
-    if (hs == null || as == null) return null;
-    var margin = Number(hs) - Number(as);
-    if (!isFinite(margin)) return null;
-
-    var periods = ev.league === 'nba' || ev.league === 'cbb' ? 4
-      : ev.league === 'nfl' || ev.league === 'cfb' ? 4
-        : ev.league === 'nhl' ? 3 : ev.league === 'mlb' ? 9 : 2;
-    var p = Number(ev.status.period) || 1;
-    var frac = Math.min(1, Math.max(0.02, (p - 1) / periods + 0.12));
-    var scored = Number(hs) + Number(as);
-    var base = (o && o.open && o.open.total != null) ? Number(o.open.total)
-      : (o && o.total != null) ? Number(o.total)
-        : (ev.league === 'nba' || ev.league === 'cbb' ? 225
-          : ev.league === 'nfl' || ev.league === 'cfb' ? 45
-            : ev.league === 'nhl' ? 6 : ev.league === 'mlb' ? 8.5 : 2.5);
-    var pace = scored / frac;
-    var w = Math.min(0.92, 0.35 + frac * 1.3);
-    var total = Math.round((pace * w + base * (1 - w)) * 2) / 2;
-    if (total < scored + 0.5) total = scored + 0.5;
-
-    var homeSpread = -Math.round(margin * 2) / 2;
-    if (margin > 0 && homeSpread > 0) homeSpread = -0.5;
-    if (margin < 0 && homeSpread < 0) homeSpread = 0.5;
-
-    return {
-      awaySpread: homeSpread === 0 ? 0 : -homeSpread,
-      homeSpread: homeSpread,
-      total: total,
-      awayML: null,
-      homeML: null,
-      model: true
-    };
-  }
-
+  /* All main lines and prices are DraftKings feed numbers. No model line is
+     derived here: the spread, total and moneyline show the book quote. */
   function oddsRow(ev) {
     var o = ev.odds;
-    if (!o) return '<div class="odds-none">No line posted for this game yet.</div>';
+    if (!o) return '<div class="odds-none">No DraftKings line posted for this game yet.</div>';
     var openA = o.open && o.open.awaySpread;
-
-    /* A live game's "now" line is the derived live line, not the book's
-       closing number — the feed's current block does not tick during play. */
+    var openT = o.open && o.open.total;
     var isLive = ev.status.state === 'live';
-    var ll = (isLive && o.liveLine) ? o.liveLine : (isLive ? fallbackLiveLine(ev, o) : null);
-    var nowAway = ll ? ll.awaySpread : o.awaySpread;
-    var nowHome = ll ? ll.homeSpread : o.homeSpread;
-    var nowTotal = ll ? ll.total : o.total;
-    /* A live game's price moves with the line, so use the live moneyline when
-       the model has one instead of repeating the pre-game number. */
-    var nowAwayML = (ll && ll.awayML != null) ? ll.awayML : o.awayML;
-    var nowHomeML = (ll && ll.homeML != null) ? ll.homeML : o.homeML;
-
-    var moved = openA != null && nowAway != null && openA !== nowAway;
-    var totalMoved = o.open && o.open.total != null && nowTotal != null && o.open.total !== nowTotal;
-    var liveTag = isLive
-      ? '<span class="badge b-mag">LIVE LINE</span>'
-      : '<span class="badge b-cyan">' + (ev.status.state === 'final' ? 'CLOSING' : 'PRE-GAME') + '</span>';
-
-    return '<div class="odds-head"><span class="odds-src">' + esc(o.provider || 'ESPN') + '</span>' + liveTag +
-        (moved || totalMoved ? '<span class="badge b-gold">MOVED</span>' : '') +
-        (ll ? '<span class="badge b-green">UPDATES</span>' : '') + '</div>' +
+    var isFinal = ev.status.state === 'final';
+    var moved = openA != null && o.awaySpread != null && openA !== o.awaySpread;
+    var totalMoved = openT != null && o.total != null && openT !== o.total;
+    var liveTag = '<span class="badge ' + (isLive ? 'b-mag' : 'b-cyan') + '">' +
+      (isLive ? 'LIVE ODDS' : isFinal ? 'CLOSING' : 'PRE-GAME') + '</span>';
+    var spreadV = linkTeam(ev.away.id, ev.away.abbr, ev.league) + ' ' + oddsLine(o.awaySpread) +
+      ' / ' + linkTeam(ev.home.id, ev.home.abbr, ev.league) + ' ' + oddsLine(o.homeSpread);
+    var spreadSub = oddsLine(o.awaySpreadOdds) + ' / ' + oddsLine(o.homeSpreadOdds);
+    var totalV = o.total != null ? 'O/U ' + o.total : '—';
+    var totalSub = 'Over ' + oddsLine(o.overOdds) + ' / Under ' + oddsLine(o.underOdds);
+    return '<div class="odds-head"><span class="odds-src">' + esc(o.provider || 'Draft Kings') + '</span>' + liveTag +
+        (moved || totalMoved ? '<span class="badge b-gold">MOVED</span>' : '') + '</div>' +
       '<div class="gc-lines">' +
-        marketBox('Spread ' + linkTeam(ev.away.id, ev.away.abbr, ev.league), oddsLine(nowAway), oddsLine(o.awaySpreadOdds),
-          moved ? (Math.abs(nowAway) > Math.abs(openA) ? 'var(--red)' : 'var(--green)') : '') +
-        marketBox('Total', nowTotal != null ? 'O/U ' + nowTotal : '—', oddsLine(o.overOdds),
-          totalMoved ? (nowTotal > o.open.total ? 'var(--red)' : 'var(--green)') : '') +
-        marketBox('Moneyline', oddsLine(nowAwayML) + ' / ' + oddsLine(nowHomeML),
+        marketBox('Spread', spreadV, spreadSub,
+          moved ? (Math.abs(o.awaySpread) > Math.abs(openA) ? 'var(--red)' : 'var(--green)') : '') +
+        marketBox('Total', totalV, totalSub,
+          totalMoved ? (o.total > openT ? 'var(--red)' : 'var(--green)') : '') +
+        marketBox('Moneyline', oddsLine(o.awayML) + ' / ' + oddsLine(o.homeML),
           linkTeam(ev.away.id, ev.away.abbr, ev.league) + ' / ' + linkTeam(ev.home.id, ev.home.abbr, ev.league)) +
       '</div>' +
       '<div class="open-row">' +
         '<span>OPEN</span><b>' + linkTeam(ev.away.id, ev.away.abbr, ev.league) + ' ' + oddsLine(openA) + '</b>' +
-        '<b>' + (o.open && o.open.total != null ? 'O/U ' + o.open.total : '—') + '</b>' +
+        '<b>' + (openT != null ? 'O/U ' + openT : '—') + '</b>' +
         '<b>' + oddsLine(o.open && o.open.awayML) + ' / ' + oddsLine(o.open && o.open.homeML) + '</b>' +
         '<span>' + (isLive ? 'LIVE' : 'NOW') + '</span>' +
-        '<b>' + linkTeam(ev.away.id, ev.away.abbr, ev.league) + ' ' + oddsLine(nowAway) + '</b>' +
-        '<b>' + (nowTotal != null ? 'O/U ' + nowTotal : '—') + '</b>' +
-        '<b>' + oddsLine(nowAwayML) + ' / ' + oddsLine(nowHomeML) + '</b>' +
+        '<b>' + linkTeam(ev.away.id, ev.away.abbr, ev.league) + ' ' + oddsLine(o.awaySpread) + '</b>' +
+        '<b>' + (o.total != null ? 'O/U ' + o.total : '—') + '</b>' +
+        '<b>' + oddsLine(o.awayML) + ' / ' + oddsLine(o.homeML) + '</b>' +
       '</div>';
   }
 
@@ -2290,7 +2244,7 @@
     }
     if (!market) return null;
     var odds = Number(price);
-    if (!isFinite(odds) || odds === 0) odds = -110;
+    if (!isFinite(odds) || odds === 0) return null;
     var team = '';
     var line = null;
     if (kind === 'spread') {
@@ -3042,7 +2996,7 @@
     var top = '<section class="sec"><div class="sec-head"><div><h2 class="sec-title">DEGENKINGS SPORTSBOOK</h2>' +
         '<p class="sec-sub">Every DraftKings market · build a slip · tail it to your book</p></div>' +
         '<button class="sec-link" data-action="open-books">BOOK: ' + esc(bookOf(state.book).short) + '</button></div>' +
-      '<p class="hub-note">Main lines are live market prices. Every DraftKings prop, milestone, special, team and game market and future in the ESPN feed is listed with its real DraftKings price. Other books\' odds are not in this feed. ' +
+      '<p class="hub-note">Main lines, spreads and totals are live DraftKings prices. Every DraftKings prop, milestone, special, team and game market and future in the ESPN feed is listed with its real DraftKings price. Other books\' odds are not in this feed. ' +
         'DegenKings does not take wagers: TAIL copies the legs and opens your preferred book to place the bet.' +
         (at ? ' <span class="hub-updated">Updated ' + esc(DK.relative(at)) + ' · ' +
           (DK.store.live ? 'refreshes every ' + esc(pollText()) + 's' : 'live updates paused') + '</span>' : '') +
@@ -3273,7 +3227,7 @@
   }
   function slipLegSource(l) {
     var k = slipLegKind(l);
-    return k === 'est' ? 'MODEL ESTIMATE' : k === 'future' ? 'DRAFTKINGS FUTURES' : k === 'dk' ? 'DRAFTKINGS' : 'LIVE MARKET';
+    return k === 'est' ? 'MODEL ESTIMATE' : k === 'future' ? 'DRAFTKINGS FUTURES' : 'DRAFTKINGS';
   }
 
   function slipDrawerHTML() {
@@ -3349,8 +3303,8 @@
     var pays = complete ? stake * dec : 0;
     var body = '<div class="sd-list">' + rows + '</div>' +
       (livePriced < legs.length
-        ? '<p class="sd-note">' + (legs.length - livePriced) + ' leg' + (legs.length - livePriced === 1 ? '' : 's') +
-          ' show the posted price: no live price is loaded for ' + (legs.length - livePriced === 1 ? 'it' : 'them') + ' right now.</p>'
+        ? '<p class="sd-note">' + (legs.length - livePriced) + ' leg' + (legs.length - livePriced === 1 ? ' shows' : 's show') +
+          ' the posted price: no live price is loaded for ' + (legs.length - livePriced === 1 ? 'it' : 'them') + ' right now.</p>'
         : '') +
       '<div class="sd-stakes">' +
         SLIP_STAKES.map(function (s) {
@@ -4105,20 +4059,36 @@
 
   function propsFor(league, playerId, name, team, opponent, number, gameId, prices) {
     var key = [league, playerId, team, opponent, gameId].join(':');
+    var markets = dkMarketsFor(prices, gameId, playerId);
     var hit = propsCache[key];
-    /* A rebuilt card picks up a moved line, so the cache is short-lived. */
-    if (hit && Date.now() - hit.at < 30000) return Promise.resolve(hit.list);
+    /* A rebuilt card picks up moved lines and fresh prices from the cache
+       window, so a reopened sheet never shows the older quote. */
+    if (hit && Date.now() - hit.at < 30000) {
+      var kept = [];
+      hit.list.forEach(function (p) {
+        var m = markets[p.label];
+        if (!m || m.over == null || m.under == null) return;
+        if (m.line !== p.line) PROPS.retarget(p, m.line);
+        p.dk = m;
+        kept.push(p);
+      });
+      hit.list = kept;
+      return Promise.resolve(kept);
+    }
     if (propsPending[key]) return propsPending[key];
     propsPending[key] = DK.API.player(league, playerId).then(function (data) {
-      var markets = dkMarketsFor(prices, gameId, playerId);
       var lines = {};
       Object.keys(markets).forEach(function (st) { lines[st] = markets[st].line; });
       var list = PROPS.build(data, {
         id: playerId, gameId: gameId || '', name: name, team: team, opponent: opponent, league: league, number: number || ''
       }, lines);
-      /* The price goes on the card so the sheet can show the quote next to the
-         number it was graded against. */
+      /* Only props with a real DraftKings line and both prices are shown; no
+         model line or assumed price reaches the board. */
       list.forEach(function (p) { if (markets[p.label]) p.dk = markets[p.label]; });
+      list = list.filter(function (p) {
+        return !!(p.dk && p.dk.over != null && p.dk.under != null &&
+          isFinite(Number(p.dk.over)) && isFinite(Number(p.dk.under)));
+      });
       propsCache[key] = { list: list, at: Date.now() };
       delete propsPending[key];
       return list;
@@ -4130,8 +4100,7 @@
   }
 
   /* One bundle of real DraftKings prices for the games on this sheet. A game
-     with no posted props is not an error: those cards keep the model line and
-     the header says so. */
+     with no posted props is not an error; its cards are simply left out. */
   function dkPrices(league, ids) {
     if (!ids || !ids.length) return Promise.resolve(null);
     return Promise.all(ids.map(function (id) {
@@ -4347,6 +4316,13 @@
     }
     var stamp = sheetEl.querySelector('[data-dk-stamp]');
     if (stamp) stamp.textContent = dkStamp(s);
+    var pd = state.propDetail;
+    if (pd && pd.dk) {
+      var ao = sheetEl.querySelector('[data-dk-add-over]');
+      var au = sheetEl.querySelector('[data-dk-add-under]');
+      if (ao) ao.textContent = 'ADD OVER ' + (pd.dk.overText || '');
+      if (au) au.textContent = 'ADD UNDER ' + (pd.dk.underText || '');
+    }
   }
 
   function renderPropsKeepScroll() {
@@ -4365,58 +4341,73 @@
       dkPrices(s.league, s.dkGames).then(function (prices) {
         if (state.sheet !== s || s.type !== 'props' || !s.list) return;
         if (!prices) return;
-        var moved = false;
+        var moved = false, dropped = false, kept = [];
         s.list.forEach(function (p) {
           var m = dkMarketsFor(prices, p.gameId, p.playerId)[p.label];
-          if (!m) return;
+          if (!m || m.over == null || m.under == null) { dropped = true; return; }
           if (m.line !== p.line) { PROPS.retarget(p, m.line); moved = true; }
           p.dk = m;
+          kept.push(p);
         });
-        if (moved) { renderPropsKeepScroll(); return; }
+        if (dropped) {
+          s.list = kept;
+          if (state.propDetail && kept.indexOf(state.propDetail) === -1) {
+            state.propDetail = null;
+            renderProps();
+            return;
+          }
+        }
+        if (moved) {
+          if (state.propDetail && sheetEl.querySelector('.pd-head')) { renderPropDetail(); return; }
+          renderPropsKeepScroll();
+          return;
+        }
         patchDkPrices(s);
       }).catch(function () {});
     }, 15000);
   }
 
-  /* One button that adds a graded prop to the bet slip. side is over or under;
-     a real DraftKings price is used when the book posts that side, otherwise
-     the model line falls back to the assumed -110 and says so. */
+  /* One button that adds a graded prop to the bet slip. Only a real
+     DraftKings price is shown; there is no assumed fallback. */
   function propAddBtn(p, side, label) {
+    if (!p.dk) return '';
     var isUnder = side === 'under';
-    var dk = p.dk;
-    var real = !!(dk && (isUnder ? dk.under != null : dk.over != null));
-    var price = real ? (isUnder ? dk.under : dk.over) : -110;
-    var priceText = real
-      ? (isUnder ? (dk.underText || oddsLine(price)) : (dk.overText || oddsLine(price)))
-      : '-110 assumed';
+    var price = isUnder ? p.dk.under : p.dk.over;
+    if (price == null || !isFinite(Number(price)) || Number(price) === 0) return '';
+    var priceText = isUnder ? (p.dk.underText || oddsLine(price)) : (p.dk.overText || oddsLine(price));
     return '<button class="prop-add-btn" type="button" data-action="prop-quick-add" data-side="' + side + '" ' +
       'data-player="' + esc(p.player) + '" data-id="' + esc(p.playerId) + '" data-game="' + esc(p.gameId) + '" data-label="' + esc(p.label) + '">' +
       '<span>' + esc(label) + '</span>' +
-      (real
-        ? '<b' + (isUnder ? ' data-dk-under' : ' data-dk-over') + '>' + esc(priceText) + '</b>'
-        : '<b class="pp-assumed">' + esc(priceText) + '</b>') +
+      '<b' + (isUnder ? ' data-dk-under' : ' data-dk-over') + '>' + esc(priceText) + '</b>' +
     '</button>';
   }
 
-  /* The leg a graded prop becomes on the slip. A DraftKings-priced prop keeps
-     its real DraftKings price and stays on DraftKings only. */
+  /* The leg a graded prop becomes on the slip. It keeps the real DraftKings
+     price, stays DraftKings-only and carries the identifiers the live price
+     poll uses to update it while it is on the slip. */
   function propLeg(p, side) {
     var isUnder = side === 'under';
     var dk = p.dk;
-    var real = !!(dk && (isUnder ? dk.under != null : dk.over != null));
-    var price = real ? (isUnder ? dk.under : dk.over) : -110;
-    var leg = {
+    if (!dk) return null;
+    var price = isUnder ? dk.under : dk.over;
+    if (price == null || !isFinite(Number(price)) || Number(price) === 0) return null;
+    price = Number(price);
+    return {
       key: 'prop:' + p.gameId + ':' + p.playerId + ':' + p.label + (isUnder ? ':under' : ''),
       game: p.team + (p.opponent ? ' vs ' + p.opponent : ''),
-      market: p.player + (isUnder ? ' under ' : ' over ') + p.lineText + ' ' + p.name + (real ? ' (DraftKings)' : ' (model line)'),
+      market: p.player + (isUnder ? ' under ' : ' over ') + p.lineText + ' ' + p.name + ' (DraftKings)',
       odds: price,
       dec: toDecimal(price),
       showOdds: true,
       kind: 'prop',
-      estimated: !real
+      estimated: false,
+      onlyBook: 'dk',
+      propGame: String(p.gameId),
+      propId: String(p.playerId),
+      propType: dk.type,
+      propLine: dk.line,
+      propSide: side
     };
-    if (real) leg.onlyBook = 'dk';
-    return leg;
   }
 
   /* The scoreboard: one row per prop, the four things that matter. */
@@ -4433,18 +4424,13 @@
         '<span class="prop-line">' + esc(p.lineText) +
           (p.lineSource === 'DraftKings' ? '<em class="prop-src">DK</em>' : '') + '</span>' +
       '</div>' +
-      (p.dk
-        ? '<div class="prop-bet" data-dk="' + esc(p.playerId + '|' + p.label) + '">' +
-            '<div class="prop-bet-btns">' +
-              propAddBtn(p, 'over', 'OVER') +
-              propAddBtn(p, 'under', 'UNDER') +
-            '</div>' +
-            '<div class="prop-bet-src">DRAFTKINGS · TAP A PRICE TO ADD</div>' +
-          '</div>'
-        : '<div class="prop-bet">' +
-            '<div class="prop-bet-btns">' + propAddBtn(p, 'over', '＋ ADD TO SLIP') + '</div>' +
-            '<div class="prop-bet-src">MODEL LINE · NOT A SPORTSBOOK QUOTE</div>' +
-          '</div>') +
+      '<div class="prop-bet" data-dk="' + esc(p.playerId + '|' + p.label) + '">' +
+        '<div class="prop-bet-btns">' +
+          propAddBtn(p, 'over', 'OVER') +
+          propAddBtn(p, 'under', 'UNDER') +
+        '</div>' +
+        '<div class="prop-bet-src">DRAFTKINGS · TAP A PRICE TO ADD</div>' +
+      '</div>' +
       '<div class="prop-facts">' +
         '<div class="pf"><span class="pf-k">PROJ</span><b>' + p.projection + '</b></div>' +
         '<div class="pf"><span class="pf-k">HIT</span><b>' + p.hit5 + '/' + p.of5 + '</b></div>' +
@@ -4478,13 +4464,12 @@
         return;
       }
       var leg = propLeg(pd, side);
+      if (!leg) { toast('DraftKings price is no longer available'); return; }
       if (state.slip.legs.some(function (l) { return l.key === leg.key; })) { toast('Already on the slip'); return; }
       state.slip.legs.push(leg);
       openSlipDrawer();
-      var real = !leg.estimated;
-      toast(leg.market + (real
-        ? ' added at ' + (side === 'under' ? (pd.dk.underText || oddsLine(leg.odds)) : (pd.dk.overText || oddsLine(leg.odds))) + ' · DraftKings price'
-        : ' added · assumed -110, not a sportsbook quote'));
+      hubTick();
+      toast(leg.market + ' added at ' + (side === 'under' ? (pd.dk.underText || oddsLine(leg.odds)) : (pd.dk.overText || oddsLine(leg.odds))) + ' · DraftKings price');
       render();
     }).catch(function (err) {
       if (state.sheet === propSheet) toast('Availability check failed: ' + (err.message || 'try again'));
@@ -4507,8 +4492,8 @@
       body = '<div class="banner" style="margin:12px 14px">' + esc(s.error) +
         ' <button class="btn sm" data-action="props-retry">RETRY</button></div>';
     } else if (!s.list || !s.list.length) {
-      body = '<div class="empty">No eligible graded props for this ' + esc(s.scope) + '.<br>' +
-        '<span style="font-size:11px">Players with reported availability concerns are excluded; a prop also needs at least three games of data.</span></div>';
+      body = '<div class="empty">No eligible DraftKings props for this ' + esc(s.scope) + '.<br>' +
+        '<span style="font-size:11px">A prop needs a posted DraftKings price and at least three games of data. Players with reported availability concerns are excluded.</span></div>';
     } else {
       var best = s.list.slice(0, 12);
       /* A real count of strong grades, not a threshold that sits at zero. */
@@ -4520,9 +4505,7 @@
           '<p class="muted" style="font-size:11px;line-height:1.5;margin:0">' +
           'Every number is computed from the player\'s last ' + (s.list[0].of10 || 10) +
           ' real games. ' +
-          (s.dkCount
-            ? 'Lines and prices come from DraftKings; a card marked DK was graded against the DraftKings number. Where DraftKings posts no price the line is a model estimate. '
-            : 'Lines are model estimates; no DraftKings price is shown for this game. ') +
+          'Lines and prices are DraftKings quotes from ESPN\'s odds feed. Props without a DraftKings price are not shown. ' +
           'Players with reported availability concerns are excluded, but an unlisted player is not confirmed to play. Check official lineups and your sportsbook before betting.</p>' +
           (s.dkCount
             ? '<p class="muted" style="font-size:10px;margin:7px 0 0"><span data-dk-stamp>' + esc(dkStamp(s)) +
@@ -4595,15 +4578,14 @@
       '<div class="pd-head">' +
         '<span class="prop-grade ' + esc(p.tone) + '">' + esc(p.grade) + '</span>' +
         '<div><div class="pd-name">' + esc(p.player) + '</div>' +
-          '<div class="pd-market">' + esc(p.name) + ' over ' + esc(p.lineText) +
-            (p.lineSource === 'DraftKings' ? ' · DraftKings' : ' · model line') + '</div></div>' +
+          '<div class="pd-market">' + esc(p.name) + ' over ' + esc(p.lineText) + ' · DraftKings</div></div>' +
       '</div>' +
       (p.dk
         ? '<div class="prop-price" data-dk="' + esc(p.playerId + '|' + p.label) + '" style="margin:0 16px 12px">' +
             '<span class="pp-o">OVER <b data-dk-over>' + esc(p.dk.overText || '') + '</b></span>' +
             '<span class="pp-u">UNDER <b data-dk-under>' + esc(p.dk.underText || '') + '</b></span>' +
             '<span class="pp-src">DRAFTKINGS</span></div>'
-        : '') +
+        : '<div class="empty" style="margin:0 16px 12px">No DraftKings price for this prop right now.</div>') +
       '<div class="prop-kpis">' +
         '<div class="pk"><span>PROJECTION</span><b>' + p.projection + '</b></div>' +
         '<div class="pk"><span>SEASON AVG</span><b>' + p.seasonAvg + '</b></div>' +
@@ -4635,21 +4617,15 @@
         (p.dk
           ? '<button class="btn primary" style="flex:1" type="button" data-action="prop-quick-add" data-side="over" ' +
               'data-player="' + esc(p.player) + '" data-id="' + esc(p.playerId) + '" data-game="' + esc(p.gameId) + '" data-label="' + esc(p.label) + '">' +
-              'ADD OVER ' + esc(p.dk.overText || '') + '</button>' +
+              '<span data-dk-add-over>ADD OVER ' + esc(p.dk.overText || '') + '</span></button>' +
             '<button class="btn primary" style="flex:1" type="button" data-action="prop-quick-add" data-side="under" ' +
               'data-player="' + esc(p.player) + '" data-id="' + esc(p.playerId) + '" data-game="' + esc(p.gameId) + '" data-label="' + esc(p.label) + '">' +
-              'ADD UNDER ' + esc(p.dk.underText || '') + '</button>'
-          : '<button class="btn primary" style="flex:1" type="button" data-action="prop-quick-add" data-side="over" ' +
-              'data-player="' + esc(p.player) + '" data-id="' + esc(p.playerId) + '" data-game="' + esc(p.gameId) + '" data-label="' + esc(p.label) + '">' +
-              'CHECK AVAILABILITY &amp; ADD</button>') +
+              '<span data-dk-add-under>ADD UNDER ' + esc(p.dk.underText || '') + '</span></button>'
+          : '') +
       '</div>' +
       '<div class="wrap" style="margin-top:8px"><button class="btn wide" type="button" data-action="close-sheet">DONE</button></div>' +
       '<div class="wrap" style="margin-top:10px"><p class="muted" style="font-size:10px;line-height:1.5">' +
-        'The line shown is the player\'s own median over these games, not a sportsbook number. Adding to the slip assumes -110 odds; this is not a sportsbook quote. Availability can change; check official lineups.</p></div>';
-    if (p.dk) {
-      body = body.replace('The line shown is the player\'s own median over these games, not a sportsbook number. Adding to the slip assumes -110 odds; this is not a sportsbook quote.',
-        'The line and the over/under price shown are DraftKings quotes from ESPN\'s odds feed, refreshed every 15 seconds while this sheet is open.');
-    }
+        'The line and the over/under price shown are DraftKings quotes from ESPN\'s odds feed, refreshed every 15 seconds while this sheet is open. Availability can change; check official lineups.</p></div>';
 
     openSheet(shell(esc(p.player), esc(p.name) + ' · graded prop', body));
   }
@@ -4713,10 +4689,11 @@
     var headOdds = firstOdds(g, ev);
     var headLine = '';
     if (headOdds) {
-      var hl = (isLive && headOdds.liveLine) ? headOdds.liveLine : headOdds;
-      if (hl.awaySpread != null || hl.total != null) {
-        headLine = 'Line: ' + esc(away.abbr) + ' ' + oddsLine(hl.awaySpread) +
-          (hl.total != null ? ' · O/U: ' + hl.total : '');
+      if (headOdds.awaySpread != null || headOdds.total != null) {
+        headLine = 'DraftKings: ' + esc(away.abbr) + ' ' + oddsLine(headOdds.awaySpread) +
+          ' (' + oddsLine(headOdds.awaySpreadOdds) + ')' +
+          (headOdds.total != null ? ' · Total ' + headOdds.total + ' (O ' + oddsLine(headOdds.overOdds) +
+            ' / U ' + oddsLine(headOdds.underOdds) + ')' : '');
       }
     }
     var head = '<div class="game-head">' +
@@ -4759,19 +4736,18 @@
           : 'Final. Lines are the closing numbers and the box score is complete.') + '</div>' +
       '</div>';
 
-    var o = (g && g.oddsAll && g.oddsAll[0]) || (ev && ev.odds) || null;
+    var o = firstOdds(g, ev);
     /* A close is graded by the summary as well as by the board. Reading only
        the board entry told a finished game "no closing line" while the same
        card showed the closing spread and total above the notice. */
     var closeLine = (g && g.lineResult) || (ev && ev.lineResult) || null;
-    var ll = (isLive && o && o.liveLine) ? o.liveLine : (isLive ? fallbackLiveLine(base, o) : null);
-    var lAway = ll ? ll.awaySpread : (o && o.awaySpread);
-    var lHome = ll ? ll.homeSpread : (o && o.homeSpread);
-    var lTotal = ll ? ll.total : (o && o.total);
+    var lAway = o && o.awaySpread;
+    var lHome = o && o.homeSpread;
+    var lTotal = o && o.total;
     var lineCard = '<div class="line-card">' +
         '<div class="lk">' + leagueLogo(base.league || s.league, 'xs') +
-          (isLive ? 'LIVE LINE' : isUp ? 'CURRENT LINE' : 'FINAL LINE · BEFORE ' + esc(startWord(base.league))) +
-                    (ll ? '<span class="badge b-green" style="margin-left:auto">UPDATES LIVE</span>' : '') +
+          (isLive ? 'LIVE DRAFTKINGS LINE' : isUp ? 'CURRENT DRAFTKINGS LINE' : 'FINAL LINE · BEFORE ' + esc(startWord(base.league))) +
+          (isLive ? '<span class="badge b-green" style="margin-left:auto">UPDATES LIVE</span>' : '') +
           (base.status.state === 'final' && !closeLine
             ? '<span class="lk-flag" style="margin-left:auto">No closing line yet</span>' : '') +
         '</div>' +
@@ -4780,31 +4756,30 @@
             '<div class="cl lname" role="button" tabindex="0" style="color:' + textTint(away) + ';margin-top:2px" data-action="open-team" data-id="' + esc(away.id) +
               '" data-abbr="' + esc(away.abbr) + '" data-league="' + esc(base.league || s.league) +
               '" data-name="' + esc(away.name || away.abbr) + '">' + esc(away.abbr) + '</div>' +
-            '<div class="cv">' + oddsLine(lAway) + '</div></div>' +
+            '<div class="cv">' + oddsLine(lAway) + '</div>' +
+            '<div class="cl" style="color:var(--gold)">' + oddsLine(o && o.awaySpreadOdds) + '</div></div>' +
           '<div class="line-cell mid"><div class="cl">TOTAL</div>' +
-            '<div class="cv">' + (lTotal != null ? lTotal : '—') + '</div></div>' +
+            '<div class="cv">' + (lTotal != null ? lTotal : '—') + '</div>' +
+            '<div class="cl" style="color:var(--gold)">O ' + oddsLine(o && o.overOdds) + ' / U ' + oddsLine(o && o.underOdds) + '</div></div>' +
           '<div class="line-cell"><div class="cl">HOME</div>' +
             '<div class="cl lname" role="button" tabindex="0" style="color:' + textTint(home) + ';margin-top:2px" data-action="open-team" data-id="' + esc(home.id) +
               '" data-abbr="' + esc(home.abbr) + '" data-league="' + esc(base.league || s.league) +
               '" data-name="' + esc(home.name || home.abbr) + '">' + esc(home.abbr) + '</div>' +
-            '<div class="cv">' + oddsLine(lHome) + '</div></div>' +
+            '<div class="cv">' + oddsLine(lHome) + '</div>' +
+            '<div class="cl" style="color:var(--gold)">' + oddsLine(o && o.homeSpreadOdds) + '</div></div>' +
         '</div>' +
         '<div class="line-ml">' +
           '<span class="ml-k">MONEYLINE</span>' +
-          '<b>' + esc(away.abbr) + ' ' + oddsLine(ll && ll.awayML != null ? ll.awayML : (o && o.awayML)) + '</b>' +
-          '<b>' + esc(home.abbr) + ' ' + oddsLine(ll && ll.homeML != null ? ll.homeML : (o && o.homeML)) + '</b>' +
+          '<b>' + esc(away.abbr) + ' ' + oddsLine(o && o.awayML) + '</b>' +
+          '<b>' + esc(home.abbr) + ' ' + oddsLine(o && o.homeML) + '</b>' +
         '</div>' +
         (base.status.state === 'final' && !closeLine
           ? '<div class="lk-pend"><b>Closing line · not captured</b>' +
             '<i>This game has a final score but no captured close, so it stays out of the ATS, totals and cover-strip records. Nothing is back-filled from the final score: the regular season numbers keep grading only the games the feed priced.</i></div>'
           : '') +
-        (ll
-          ? '<div class="preg-note">Live model line · ' + ll.scored + ' points on the board, ' +
-            ll.progress + '% of the game gone · rebuilds every 2s' +
-            (o && o.total != null ? ' · pre-game total was ' + o.total : '') +
-            (ll.baselineFrom === 'default' ? ' · no pre-game line posted, using a sport default' : '') +
-          '</div>'
-          : '') +
+        '<div class="preg-note">' + (isLive ? 'DraftKings live odds · refreshes every 2s'
+          : isUp ? 'DraftKings odds · refreshes with the feed'
+          : 'DraftKings closing odds from ESPN') + '</div>' +
       '</div>';
 
     var wpCard = isLive ? liveProbCard(s, base, ev, g) : preGameCard(base, ev, g, o, L);
@@ -5319,8 +5294,10 @@
     return out;
   }
 
+  /* The rolling board quote is refreshed every poll, so it leads the game
+     detail that may have loaded earlier. */
   function firstOdds(g, ev) {
-    return (g && g.oddsAll && g.oddsAll[0]) || (ev && ev.odds) || null;
+    return (ev && ev.odds) || (g && g.oddsAll && g.oddsAll[0]) || null;
   }
 
   function lineOpenCard(g, ev, base) {
@@ -6245,8 +6222,11 @@
   }
 
   function tabLines(s, g, ev, base) {
-    var list = (g && g.oddsAll && g.oddsAll.length) ? g.oddsAll : ((ev && ev.oddsAll) || []);
-    if (!list.length && ev && ev.odds) list = [ev.odds];
+    var list = (g && g.oddsAll && g.oddsAll.length) ? g.oddsAll.slice() : ((ev && ev.oddsAll) ? ev.oddsAll.slice() : []);
+    if (ev && ev.odds) {
+      if (!list.length) list = [ev.odds];
+      else list[0] = ev.odds;
+    }
     var res = (g && g.lineResult) || (ev && ev.lineResult) || null;
     var head = (res && base.status.state === 'final') ? betResultHTML(res, base, list[0] || null) : '';
     if (!list.length) {
@@ -6285,8 +6265,8 @@
             '<td class="mono">' + oddsLine(o.overOdds) + ' / ' + oddsLine(o.underOdds) + '</td>' +
             '<td class="mono" style="color:var(--muted)">' + (openT != null ? 'O/U ' + openT : '—') + '</td></tr>' +
           '<tr><td class="p-name">Moneyline</td>' +
+            '<td class="mono">' + esc(awayAbbr) + ' / ' + esc(homeAbbr) + '</td>' +
             '<td class="mono">' + oddsLine(o.awayML) + ' / ' + oddsLine(o.homeML) + '</td>' +
-            '<td class="mono">—</td>' +
             '<td class="mono" style="color:var(--muted)">' + oddsLine(o.open && o.open.awayML) + ' / ' +
               oddsLine(o.open && o.open.homeML) + '</td></tr>' +
         '</tbody></table>' +
@@ -10646,7 +10626,7 @@
         if (state.sheet && state.sheet.type === 'props' && state.sheet.list) {
           var allBody = state.sheet.list.map(propRow).join('');
           openSheet(shell(esc(state.sheet.title), 'All ' + state.sheet.list.length + ' graded props', '<div class="wrap"><p class="muted">' +
-            (state.sheet.dkCount ? 'DraftKings lines and prices where the book has posted them; model lines elsewhere.' : 'Model lines, not sportsbook offers.') +
+            'Lines and prices are DraftKings quotes from ESPN\'s odds feed.' +
             ' Availability is not confirmed; check official lineups.</p></div>' + allBody));
         }
         break;

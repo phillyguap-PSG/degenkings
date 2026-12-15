@@ -273,8 +273,18 @@ function normOddsCore(item, preferCurrent) {
   }
   function mlOf(side) {
     if (!side) return null;
+    var cur = american(side.current && side.current.moneyLine);
+    if (preferCurrent && cur != null) return cur;
     if (side.moneyLine != null) return num(side.moneyLine);
-    return american(side.current && side.current.moneyLine);
+    return cur;
+  }
+  function spreadOddsOf(side) {
+    if (!side) return null;
+    var cur = american(side.current && side.current.spread);
+    var listed = num(side.spreadOdds);
+    return preferCurrent
+      ? (cur != null ? cur : listed)
+      : (listed != null ? listed : cur);
   }
   function openMlOf(side) {
     return american(side && side.open && side.open.moneyLine);
@@ -322,8 +332,8 @@ function normOddsCore(item, preferCurrent) {
     underOdds: underOdds,
     awayML: mlOf(away),
     homeML: mlOf(home),
-    awaySpreadOdds: num(away.spreadOdds),
-    homeSpreadOdds: num(home.spreadOdds),
+    awaySpreadOdds: spreadOddsOf(away),
+    homeSpreadOdds: spreadOddsOf(home),
     open: {
       awaySpread: openSpreadOf(away),
       homeSpread: openSpreadOf(home),
@@ -453,6 +463,45 @@ function coreOddsUrl(lg, id) {
     '/events/' + encodeURIComponent(id) + '/competitions/' + encodeURIComponent(id) + '/odds?lang=en&region=us';
 }
 
+/* ESPN provider 100 is DraftKings. All main lines and prices shown by the app
+   must come from that provider so the screen matches the DraftKings book. */
+function isDkOdds(o) {
+  return !!(o && (String(o.providerId || '') === '100' || /draft\s*kings?/i.test(String(o.provider || ''))));
+}
+
+/* A complete main-line quote needs a price for every side the slip can take. */
+function oddsComplete(o) {
+  return !!(o && o.awayML != null && o.homeML != null &&
+    o.awaySpread != null && o.homeSpread != null &&
+    o.awaySpreadOdds != null && o.homeSpreadOdds != null &&
+    o.total != null && o.overOdds != null && o.underOdds != null);
+}
+
+/* Fill missing fields from the per-event DraftKings quote without dropping
+   values the scoreboard already gave. Newer non-null values win. */
+function mergeOdds(base, fresh) {
+  if (!fresh) return base;
+  if (!base) return fresh;
+  function pick(a, b) { return a != null ? a : b; }
+  return Object.assign({}, base, fresh, {
+    provider: fresh.provider || base.provider,
+    providerId: pick(fresh.providerId, base.providerId),
+    details: pick(fresh.details, base.details),
+    spread: pick(fresh.spread, base.spread),
+    awaySpread: pick(fresh.awaySpread, base.awaySpread),
+    homeSpread: pick(fresh.homeSpread, base.homeSpread),
+    total: pick(fresh.total, base.total),
+    overOdds: pick(fresh.overOdds, base.overOdds),
+    underOdds: pick(fresh.underOdds, base.underOdds),
+    awayML: pick(fresh.awayML, base.awayML),
+    homeML: pick(fresh.homeML, base.homeML),
+    awaySpreadOdds: pick(fresh.awaySpreadOdds, base.awaySpreadOdds),
+    homeSpreadOdds: pick(fresh.homeSpreadOdds, base.homeSpreadOdds),
+    open: (fresh.open && (fresh.open.awaySpread != null || fresh.open.total != null || fresh.open.awayML != null))
+      ? fresh.open : (base.open || {})
+  });
+}
+
 function oddsFor(lg, id, opts) {
   const preferCurrent = !!(opts && opts.live);
   const load = async function () {
@@ -460,7 +509,10 @@ function oddsFor(lg, id, opts) {
     const items = (data.items || []).map(function (it) {
       return normOddsCore(it, preferCurrent);
     }).filter(Boolean);
+    /* DraftKings first, then the other books in provider order. */
     items.sort(function (a, b) {
+      var ad = isDkOdds(a) ? 0 : 1, bd = isDkOdds(b) ? 0 : 1;
+      if (ad !== bd) return ad - bd;
       return (Number(a.providerId) || 999) - (Number(b.providerId) || 999);
     });
     return items;
@@ -470,9 +522,9 @@ function oddsFor(lg, id, opts) {
      pushing the board's day payloads out of it. */
   if (opts && opts.raw) return load();
   const key = 'odds:' + lg.id + ':' + id + (preferCurrent ? ':live' : '');
-  /* A live line has to move, so it is cached far more briefly than a
-     pre-game one — below the client's 2s game poll. */
-  const ttl = preferCurrent ? 1500 : 30000;
+  /* Live lines refresh below the client polls; pre-game prices move too, so
+     they stay fresh for only a few seconds. */
+  const ttl = preferCurrent ? 1500 : 5000;
   return cached(key, ttl, load);
 }
 
@@ -483,13 +535,21 @@ function oddsFor(lg, id, opts) {
 function liveOdds(lg, id, status, pick) {
   const isLive = status && status.state === 'live';
   return oddsFor(lg, id, { live: isLive }).then(function (core) {
-    if (!isLive) return (pick && pick.length) ? pick : core;
-    if (!core.length) return pick || [];
+    var dkCore = core.filter(isDkOdds);
+    var dkPick = (pick || []).filter(isDkOdds);
+    if (!isLive) {
+      /* The per-event DraftKings quote has every price; pickcenter is the
+         fallback when the event feed has no DraftKings entry. */
+      if (dkCore.length) return dkCore;
+      if (dkPick.length) return dkPick;
+      return (pick && pick.length) ? pick : core;
+    }
+    if (!dkCore.length) return dkPick.length ? dkPick : (pick || core);
 
     /* Keep the opening line even if this book omits it: the oldest number we
        have is better than a blank. */
     const opening = (pick && pick.length) ? pick[0] : null;
-    return core.map(function (o) {
+    return dkCore.map(function (o) {
       if (!o.open || o.open.awaySpread == null) {
         if (opening && opening.open) o.open = opening.open;
       }
@@ -1136,13 +1196,18 @@ async function apiBoard(query) {
      another league. The cap stays generous but finite, and anything the
      deadline misses lands in the odds cache for the next refresh. */
   const prio = { final: 0, live: 1 };
-  const missing = events.filter(function (e) { return !e.odds; })
+  /* The scoreboard often lists the line with no spread or total price, so
+     every game whose quote is incomplete (or not from DraftKings) reads its
+     per-event DraftKings quote. */
+  const missing = events.filter(function (e) {
+    return !oddsComplete(e.odds) || !isDkOdds(e.odds);
+  })
     .sort(function (a, b) {
       const ra = prio[a.status.state] == null ? 2 : prio[a.status.state];
       const rb = prio[b.status.state] == null ? 2 : prio[b.status.state];
       return ra - rb;
     })
-    .slice(0, day ? 64 : 40);
+    .slice(0, day ? 120 : 80);
   if (missing.length) {
     const fetched = await withDeadline(
       pool(missing, 6, function (ev) {
@@ -1158,10 +1223,12 @@ async function apiBoard(query) {
       if (f && f.items && f.items.length) map[f.id] = f.items;
     });
     events.forEach(function (e) {
-      if (!e.odds && map[e.id]) {
-        e.odds = map[e.id][0];
-        e.oddsAll = map[e.id].slice(0, 5);
-      }
+      const list = map[e.id];
+      if (!list || !list.length) return;
+      const best = list.filter(isDkOdds)[0] || list[0];
+      e.odds = mergeOdds(e.odds, best);
+      e.oddsAll = list.slice(0, 5);
+      e.oddsAll[0] = e.odds;
     });
   }
 
@@ -1187,30 +1254,14 @@ async function apiBoard(query) {
       if (!f || !f.items || !f.items.length) return;
       events.forEach(function (e) {
         if (e.id !== f.id) return;
-        e.odds = f.items[0];
+        const list = f.items.filter(isDkOdds);
+        const freshPick = list[0] || f.items[0];
+        e.odds = mergeOdds(e.odds, freshPick);
         e.oddsAll = f.items.slice(0, 5);
+        e.oddsAll[0] = e.odds;
       });
     });
   }
-
-  /* Every live card needs a "now" line that moves with the game. Attach the
-     derived live line to the odds object the card reads. The pre-game total is
-     the pace baseline; the current one is only a fallback. */
-  events.forEach(function (e) {
-    if (!e.status || e.status.state !== 'live') return;
-    const o = e.odds || {};
-    const ll = liveLineFor(e.status, e.away, e.home, {
-      open: (o.open && o.open.total != null) ? o.open.total : null,
-      current: o.total != null ? o.total : null,
-      preHomeSpread: (o.open && o.open.homeSpread != null) ? o.open.homeSpread : o.homeSpread
-    }, e.league);
-    if (!ll) return;
-    /* Even a game with no book line gets a live line, so the card is never
-       blank during play. */
-    if (e.odds) e.odds.liveLine = ll;
-    else e.odds = { provider: 'Live model', open: {}, liveLine: ll };
-    (e.oddsAll || []).forEach(function (x) { x.liveLine = ll; });
-  });
 
   /* A finished game's closing line is graded once here, so the card and the
      game sheet read the same cover and over/under result. */
@@ -1319,20 +1370,6 @@ async function apiGame(query) {
     const awayTeam = teamOf(awayC);
     const homeTeam = teamOf(homeC);
 
-    /* For a game in play, attach the derived live line to every book entry so
-       the card can show a number that moves instead of the closing one. The
-       pre-game total is the pace baseline; the current one is a fallback. */
-    const liveLine = liveLineFor(status, awayTeam, homeTeam, {
-      open: (pick.length && pick[0] && pick[0].open) ? pick[0].open.total : null,
-      current: (pick.length && pick[0]) ? pick[0].total : null,
-      preHomeSpread: (pick.length && pick[0])
-        ? ((pick[0].open && pick[0].open.homeSpread != null) ? pick[0].open.homeSpread : pick[0].homeSpread)
-        : null
-    }, lg.id);
-    if (liveLine) {
-      pick.forEach(function (o) { o.liveLine = liveLine; });
-    }
-
     /* The sheet wants the conditions at the game itself. The summary keeps the
        kickoff temperature even after the game is over, which the scoreboard
        never does; the core feed fills in when the summary has no reading. */
@@ -1365,8 +1402,7 @@ async function apiGame(query) {
       home: homeTeam,
       winProb: wp,
       predictor: predictor,
-      odds: pick.length ? pick[0]
-        : (liveLine ? { provider: 'Live model', open: {}, liveLine: liveLine } : null),
+      odds: pick.length ? pick[0] : null,
       oddsAll: pick,
       lineResult: status.state === 'final'
         ? lineResult((pick.length ? pick[0] : null), awayTeam, homeTeam)
@@ -3384,7 +3420,7 @@ async function apiDkProps(query) {
   const key = 'dkprops:' + lg.id + ':' + game;
   /* Prices move, so this is a short cache: the client asks for it while a
      market sheet or slip leg is open and must not be shown an old number. */
-  const data = await cached(key, 20000, async function () {
+  const data = await cached(key, 10000, async function () {
     const res = await dkPropItems(lg, game);
     if (!res.items.length) {
       return { updated: '', all: [], markets: [], offerCount: 0, unpaired: 0, empty: true, truncated: false };
