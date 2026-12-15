@@ -28,15 +28,28 @@ var DK = (function () {
         (gameId ? '&game=' + encodeURIComponent(gameId) : ''), 50000);
     },
     boxingDivisions: function () { return get('/api/boxing/divisions'); },
-    boxingRankings: function (division) { return get('/api/boxing/rankings?division=' + encodeURIComponent(division), 18000); },
+    boxingRankings: function (division, publisher) {
+      return get('/api/boxing/rankings?division=' + encodeURIComponent(division) +
+        '&publisher=' + encodeURIComponent(publisher || 'boxerbook'), 18000);
+    },
     boxingSchedule: function () { return get('/api/boxing/schedule', 18000); },
+    boxingResults: function (days) { return get('/api/boxing/results?days=' + encodeURIComponent(days || 14), 18000); },
+    boxingSearch: function (q) { return get('/api/boxing/search?q=' + encodeURIComponent(q), 18000); },
     boxingPhotos: function (names) {
       return get('/api/boxing/photos?names=' + encodeURIComponent(names.join('|')), 30000);
     },
-    boxingFighter: function (id, offset) { return get('/api/boxing/fighter?id=' + encodeURIComponent(id) + '&offset=' + encodeURIComponent(offset || 0), 18000); },
+    boxingFighter: function (id, offset, name) {
+      return get('/api/boxing/fighter?id=' + encodeURIComponent(id || '') +
+        '&offset=' + encodeURIComponent(offset || 0) +
+        (name ? '&name=' + encodeURIComponent(name) : ''), 24000);
+    },
     boxingFight: function (id) { return get('/api/boxing/fight?id=' + encodeURIComponent(id), 18000); },
     ufcRankings: function () { return get('/api/ufc/rankings', 18000); },
     ufcEvents: function () { return get('/api/ufc/events', 18000); },
+    ufcEvent: function (id) { return get('/api/ufc/event?id=' + encodeURIComponent(id), 18000); },
+    ufcPhotos: function (names) {
+      return get('/api/ufc/photos?names=' + encodeURIComponent(names.join('|')), 30000);
+    },
     ufcFighter: function (id) { return get('/api/ufc/fighter?id=' + encodeURIComponent(id), 22000); },
     ufcFighterByName: function (name) { return get('/api/ufc/fighter?name=' + encodeURIComponent(name), 22000); },
     ufcFight: function (event, id) {
@@ -51,8 +64,22 @@ var DK = (function () {
     standings: function (league) {
       return get('/api/standings?league=' + encodeURIComponent(league));
     },
+    cfbBracket: function () {
+      return get('/api/cfb/bracket', 20000);
+    },
     search: function (q, league) {
       return get('/api/search?q=' + encodeURIComponent(q) + (league ? '&league=' + encodeURIComponent(league) : ''));
+    },
+    /* Real DraftKings markets for one game, from the same-origin route. Pass
+       true for the full card (props, milestones, specials, team and game
+       markets); the light form carries the two-way player rows. */
+    dkProps: function (league, gameId, full) {
+      return get('/api/dk-props?league=' + encodeURIComponent(league) + '&game=' + encodeURIComponent(gameId) +
+        (full ? '&full=1' : ''), 20000);
+    },
+    /* Real DraftKings futures for one league. */
+    dkFutures: function (league) {
+      return get('/api/dk-futures?league=' + encodeURIComponent(league), 20000);
     },
     player: function (league, id) {
       return get('/api/player?league=' + encodeURIComponent(league) + '&id=' + encodeURIComponent(id));
@@ -65,6 +92,13 @@ var DK = (function () {
        more than the default while those closing lines load for the first time. */
     team: function (league, id, light) {
       return get('/api/team?league=' + encodeURIComponent(league) + '&id=' + encodeURIComponent(id) + (light ? '&light=1' : ''), 24000);
+    },
+    /* Past meetings are read from both teams' schedules and priced through
+       the server's closing-line cache, which is a slower first read than a
+       single game sheet. */
+    matchup: function (league, a, b) {
+      return get('/api/matchup?league=' + encodeURIComponent(league) + '&a=' + encodeURIComponent(a) +
+        '&b=' + encodeURIComponent(b), 30000);
     },
     slips: function () { return get('/api/slips'); },
     parseSlip: function (payload) { return post('/api/slips/parse', payload); },
@@ -131,13 +165,13 @@ var DK = (function () {
     live: true,
     /* Fast enough that a live line and the clock visibly move, while staying
        inside what the upstream feed tolerates. The server caches the rolling
-       board for 6s, so polling faster than that would only return the same
-       payload. */
-    pollMs: 5000,
+       board for 2.5s, so this poll always asks for a number it can refresh. */
+    pollMs: 2500,
     listeners: []
   };
 
-  var LEAGUE_IDS = ['nba', 'nfl', 'cfb', 'nhl', 'cbb', 'mlb', 'soccer', 'ufc'];
+  /* Pro leagues first, college last. Matches the server's LEAGUES order. */
+  var LEAGUE_IDS = ['nba', 'nfl', 'nhl', 'mlb', 'soccer', 'ufc', 'cfb', 'cbb'];
 
   function emit(evt) {
     store.listeners.forEach(function (fn) {
@@ -156,11 +190,20 @@ var DK = (function () {
      flight. A stepper tap during a poll was therefore swallowed — the label
      moved to the new day while the games stayed on the old one, and the next
      tap skipped that day completely. */
+  /* True while a board request is in flight, so the fast interval below skips
+     a tick instead of queueing one behind a slow answer. Without this the
+     queue grew during a slow minute and the board fell further behind the
+     clock, which is the opposite of a live view. */
+  var boardBusy = false;
+
   function refreshBoard(date) {
     /* The day the viewer is asking for, recorded when the request is queued so
        the poll below follows their step instead of the last day that answered. */
     store.wanted = date || null;
     var run = function () {
+      boardBusy = true;
+      var settle = function (v) { boardBusy = false; return v; };
+      var fail = function (e) { boardBusy = false; throw e; };
       return API.board(LEAGUE_IDS, date).then(function (data) {
         /* A slow answer for a day the viewer already left must not replace the
            day on screen: that is how the label came to say one day while the
@@ -193,7 +236,7 @@ var DK = (function () {
         }
         emit('board-error');
         throw err;
-      });
+      }).then(settle, fail);
     };
 
     var next = boardChain ? boardChain.then(run, run) : run();
@@ -206,13 +249,34 @@ var DK = (function () {
     stopPolling();
     if (!store.live) return;
     boardTimer = setInterval(function () {
-      refreshBoard(store.wanted).catch(function () {});
+      /* Do not stack board reads: one in flight is enough, and the next tick
+         asks again 2.5s later. */
+      if (!boardBusy) refreshBoard(store.wanted).catch(function () {});
       // keep any open game detail fresh too
       Object.keys(store.games).forEach(function (id) {
         var g = store.games[id];
         if (g && g.status && g.status.state === 'live') refreshGame(g.league, id).catch(function () {});
       });
     }, store.pollMs);
+  }
+
+  /* A hidden tab stops polling and refreshes the moment it is looked at again,
+     so the first frame after a return carries the current score and clock
+     rather than one from minutes ago. */
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) {
+        stopPolling();
+        return;
+      }
+      if (!store.live) return;
+      refreshBoard(store.wanted).catch(function () {});
+      Object.keys(store.games).forEach(function (id) {
+        var g = store.games[id];
+        if (g && g.status && g.status.state === 'live') refreshGame(g.league, id).catch(function () {});
+      });
+      startPolling();
+    });
   }
   function stopPolling() {
     if (boardTimer) clearInterval(boardTimer);
@@ -226,9 +290,13 @@ var DK = (function () {
 
   /* --------------------------------------------------------- game detail poll */
   var gameTimers = {};
+  var gameBusy = {};
 
   function refreshGame(league, id) {
-    return API.game(league, id).then(function (data) {
+    /* A 2s poll can overlap a slow summary read. Hand back the read already in
+       flight instead of starting a second one for the same game. */
+    if (gameBusy[id]) return gameBusy[id];
+    gameBusy[id] = API.game(league, id).then(function (data) {
       store.games[id] = data;
       store.gameAt[id] = Date.now();
       if (data.winProb && data.winProb.length) {
@@ -243,15 +311,18 @@ var DK = (function () {
     }).catch(function (err) {
       emit('game-error', { id: id, error: err.message });
       throw err;
-    });
+    }).then(function (d) { delete gameBusy[id]; return d; }, function (e) { delete gameBusy[id]; throw e; });
+    return gameBusy[id];
   }
 
   function watchGame(league, id) {
     if (gameTimers[id]) clearInterval(gameTimers[id]);
     if (!store.live) return;
     /* An open game is the one screen where the score, the clock and the live
-       line all have to move together, so it refreshes faster than the board. */
-    gameTimers[id] = setInterval(function () { refreshGame(league, id).catch(function () {}); }, 5000);
+       line all have to move together, so it refreshes faster than the board.
+       The server caches this route for 1.5s, so every poll returns a new
+       score, clock and live line. */
+    gameTimers[id] = setInterval(function () { refreshGame(league, id).catch(function () {}); }, 2000);
   }
   function unwatchGame(id) {
     if (gameTimers[id]) clearInterval(gameTimers[id]);
@@ -260,7 +331,7 @@ var DK = (function () {
 
   function loadGame(league, id) {
     var cachedGame = store.games[id];
-    if (cachedGame && Date.now() - (store.gameAt[id] || 0) < 8000) return Promise.resolve(cachedGame);
+    if (cachedGame && Date.now() - (store.gameAt[id] || 0) < 2000) return Promise.resolve(cachedGame);
     return refreshGame(league, id);
   }
 
@@ -291,6 +362,20 @@ var DK = (function () {
     return API.team(league, id, light).then(function (d) {
       teamCache[key] = d;
       emit('team', { league: league, id: id, team: d });
+      return d;
+    });
+  }
+
+  /* ------------------------------------------------------------- matchup history */
+  var matchupCache = {};
+
+  /* A past meeting is settled, so it is kept for the session: switching
+     between the three lists or reopening the sheet never refetches. */
+  function loadMatchup(league, a, b) {
+    var key = league + ':' + a + ':' + b;
+    if (matchupCache[key]) return Promise.resolve(matchupCache[key]);
+    return API.matchup(league, a, b).then(function (d) {
+      matchupCache[key] = d;
       return d;
     });
   }
@@ -409,6 +494,7 @@ var DK = (function () {
     loadNews: loadNews,
     loadStandings: loadStandings,
     loadTeam: loadTeam,
+    loadMatchup: loadMatchup,
     loadPlayer: loadPlayer,
     findEvent: findEvent,
     eventsFor: eventsFor,

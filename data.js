@@ -114,3 +114,60 @@ var MY_BETS = [
   { name: 'Boston ML', team: 'BOS', market: 'ml', type: 'Moneyline · ESPN BET', odds: '-158', stake: 150 },
   { name: 'Los Angeles ML', team: 'LAL', market: 'ml', type: 'Moneyline · DraftKings', odds: '+120', stake: 100 }
 ];
+
+/* Conference and division membership for the four leagues that use divisions.
+   The ESPN standings feed stops at the conference level, so this table is what
+   the TEAMS & DIVISIONS sheet splits a conference with. Each team is
+   [display name, ESPN abbreviation]. College feeds already send one group per
+   conference and soccer sends one league table, so those sports read their
+   groups straight from /api/standings and ignore this map. */
+var DIVISIONS = {
+  nba: [
+    { name: 'Eastern Conference', divisions: [
+      { name: 'Atlantic', teams: [['Boston Celtics', 'BOS'], ['Brooklyn Nets', 'BKN'], ['New York Knicks', 'NY'], ['Philadelphia 76ers', 'PHI'], ['Toronto Raptors', 'TOR']] },
+      { name: 'Central', teams: [['Chicago Bulls', 'CHI'], ['Cleveland Cavaliers', 'CLE'], ['Detroit Pistons', 'DET'], ['Indiana Pacers', 'IND'], ['Milwaukee Bucks', 'MIL']] },
+      { name: 'Southeast', teams: [['Atlanta Hawks', 'ATL'], ['Charlotte Hornets', 'CHA'], ['Miami Heat', 'MIA'], ['Orlando Magic', 'ORL'], ['Washington Wizards', 'WAS']] }
+    ] },
+    { name: 'Western Conference', divisions: [
+      { name: 'Northwest', teams: [['Denver Nuggets', 'DEN'], ['Minnesota Timberwolves', 'MIN'], ['Oklahoma City Thunder', 'OKC'], ['Portland Trail Blazers', 'POR'], ['Utah Jazz', 'UTA']] },
+      { name: 'Pacific', teams: [['Golden State Warriors', 'GS'], ['LA Clippers', 'LAC'], ['Los Angeles Lakers', 'LAL'], ['Phoenix Suns', 'PHX'], ['Sacramento Kings', 'SAC']] },
+      { name: 'Southwest', teams: [['Dallas Mavericks', 'DAL'], ['Houston Rockets', 'HOU'], ['Memphis Grizzlies', 'MEM'], ['New Orleans Pelicans', 'NO'], ['San Antonio Spurs', 'SA']] }
+    ] }
+  ],
+  nfl: [
+    { name: 'American Football Conference', divisions: [
+      { name: 'AFC East', teams: [['Buffalo Bills', 'BUF'], ['Miami Dolphins', 'MIA'], ['New England Patriots', 'NE'], ['New York Jets', 'NYJ']] },
+      { name: 'AFC North', teams: [['Baltimore Ravens', 'BAL'], ['Cincinnati Bengals', 'CIN'], ['Cleveland Browns', 'CLE'], ['Pittsburgh Steelers', 'PIT']] },
+      { name: 'AFC South', teams: [['Houston Texans', 'HOU'], ['Indianapolis Colts', 'IND'], ['Jacksonville Jaguars', 'JAX'], ['Tennessee Titans', 'TEN']] },
+      { name: 'AFC West', teams: [['Denver Broncos', 'DEN'], ['Kansas City Chiefs', 'KC'], ['Las Vegas Raiders', 'LV'], ['Los Angeles Chargers', 'LAC']] }
+    ] },
+    { name: 'National Football Conference', divisions: [
+      { name: 'NFC East', teams: [['Dallas Cowboys', 'DAL'], ['New York Giants', 'NYG'], ['Philadelphia Eagles', 'PHI'], ['Washington Commanders', 'WAS']] },
+      { name: 'NFC North', teams: [['Chicago Bears', 'CHI'], ['Detroit Lions', 'DET'], ['Green Bay Packers', 'GB'], ['Minnesota Vikings', 'MIN']] },
+      { name: 'NFC South', teams: [['Atlanta Falcons', 'ATL'], ['Carolina Panthers', 'CAR'], ['New Orleans Saints', 'NO'], ['Tampa Bay Buccaneers', 'TB']] },
+      { name: 'NFC West', teams: [['Arizona Cardinals', 'ARI'], ['Los Angeles Rams', 'LAR'], ['San Francisco 49ers', 'SF'], ['Seattle Seahawks', 'SEA']] }
+    ] }
+  ],
+  nhl: [
+    { name: 'Eastern Conference', divisions: [
+      { name: 'Atlantic', teams: [['Boston Bruins', 'BOS'], ['Buffalo Sabres', 'BUF'], ['Detroit Red Wings', 'DET'], ['Florida Panthers', 'FLA'], ['Montreal Canadiens', 'MTL'], ['Ottawa Senators', 'OTT'], ['Tampa Bay Lightning', 'TB'], ['Toronto Maple Leafs', 'TOR']] },
+      { name: 'Metropolitan', teams: [['Carolina Hurricanes', 'CAR'], ['Columbus Blue Jackets', 'CBJ'], ['New Jersey Devils', 'NJ'], ['New York Islanders', 'NYI'], ['New York Rangers', 'NYR'], ['Philadelphia Flyers', 'PHI'], ['Pittsburgh Penguins', 'PIT'], ['Washington Capitals', 'WSH']] }
+    ] },
+    { name: 'Western Conference', divisions: [
+      { name: 'Central', teams: [['Chicago Blackhawks', 'CHI'], ['Colorado Avalanche', 'COL'], ['Dallas Stars', 'DAL'], ['Minnesota Wild', 'MIN'], ['Nashville Predators', 'NSH'], ['St. Louis Blues', 'STL'], ['Utah Mammoth', 'UTAH'], ['Winnipeg Jets', 'WPG']] },
+      { name: 'Pacific', teams: [['Anaheim Ducks', 'ANA'], ['Calgary Flames', 'CGY'], ['Edmonton Oilers', 'EDM'], ['Los Angeles Kings', 'LA'], ['San Jose Sharks', 'SJ'], ['Seattle Kraken', 'SEA'], ['Vancouver Canucks', 'VAN'], ['Vegas Golden Knights', 'VGK']] }
+    ] }
+  ],
+  mlb: [
+    { name: 'American League', divisions: [
+      { name: 'AL East', teams: [['Baltimore Orioles', 'BAL'], ['Boston Red Sox', 'BOS'], ['New York Yankees', 'NYY'], ['Tampa Bay Rays', 'TB'], ['Toronto Blue Jays', 'TOR']] },
+      { name: 'AL Central', teams: [['Chicago White Sox', 'CHW'], ['Cleveland Guardians', 'CLE'], ['Detroit Tigers', 'DET'], ['Kansas City Royals', 'KC'], ['Minnesota Twins', 'MIN']] },
+      { name: 'AL West', teams: [['Athletics', 'ATH'], ['Houston Astros', 'HOU'], ['Los Angeles Angels', 'LAA'], ['Seattle Mariners', 'SEA'], ['Texas Rangers', 'TEX']] }
+    ] },
+    { name: 'National League', divisions: [
+      { name: 'NL East', teams: [['Atlanta Braves', 'ATL'], ['Miami Marlins', 'MIA'], ['New York Mets', 'NYM'], ['Philadelphia Phillies', 'PHI'], ['Washington Nationals', 'WSH']] },
+      { name: 'NL Central', teams: [['Chicago Cubs', 'CHC'], ['Cincinnati Reds', 'CIN'], ['Milwaukee Brewers', 'MIL'], ['Pittsburgh Pirates', 'PIT'], ['St. Louis Cardinals', 'STL']] },
+      { name: 'NL West', teams: [['Arizona Diamondbacks', 'ARI'], ['Colorado Rockies', 'COL'], ['Los Angeles Dodgers', 'LAD'], ['San Diego Padres', 'SD'], ['San Francisco Giants', 'SF']] }
+    ] }
+  ]
+};

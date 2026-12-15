@@ -21,3 +21,9 @@ reference/
 
 # Server-side community slip store (runtime data, not source)
 .slips.store.json
+
+# Last good copy of the open boxing feeds for rate-limit fallback
+.boxing.cache.json
+
+# Local test screenshots
+artifacts/

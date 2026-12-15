@@ -15,12 +15,60 @@
   var MY_TEAMS_KEY = 'dk_my_teams';
   var BOOK_KEY = 'dk_book';
   var PREFS_KEY = 'dk_prefs';
+  var SAVED_SLIPS_KEY = 'dk_saved_slips';
+  var SAVED_SLIPS_MAX = 40;
+
+  function savedSlipStake(sp) {
+    var n = Number(sp && sp.stake);
+    return isFinite(n) && n > 0 ? n : 100;
+  }
+  function copyLegs(legs) {
+    return JSON.parse(JSON.stringify(legs || []));
+  }
+  /* Saved slips are read once at boot and checked before use: a damaged or
+     old localStorage entry cannot break the slip drawer or the saved list. */
+  function loadSavedSlips() {
+    try {
+      var raw = localStorage.getItem(SAVED_SLIPS_KEY);
+      var arr = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(arr)) return [];
+      var out = [], seen = {};
+      for (var i = 0; i < arr.length && out.length < SAVED_SLIPS_MAX; i++) {
+        var sp = arr[i];
+        if (!sp || typeof sp !== 'object' || !Array.isArray(sp.legs)) continue;
+        var legs = [];
+        sp.legs.forEach(function (l) {
+          if (!l || typeof l !== 'object' || l.key == null || l.market == null) return;
+          var odds = Number(l.odds);
+          if (!isFinite(odds) || odds === 0) return;
+          var c = {};
+          for (var k in l) if (Object.prototype.hasOwnProperty.call(l, k)) c[k] = l[k];
+          c.odds = odds;
+          delete c.dec;
+          legs.push(c);
+        });
+        if (!legs.length) continue;
+        var id = sp.id ? String(sp.id) : 's' + Date.now().toString(36) + '-' + out.length;
+        while (seen[id]) id = 's' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
+        seen[id] = 1;
+        var at = Number(sp.at);
+        out.push({ id: id, at: isFinite(at) && at > 0 ? at : Date.now(), stake: savedSlipStake(sp), legs: legs });
+      }
+      return out;
+    } catch (e) { return []; }
+  }
+  function persistSavedSlips(list) {
+    try { localStorage.setItem(SAVED_SLIPS_KEY, JSON.stringify(list)); return true; } catch (e) { return false; }
+  }
 
   var state = {
     tab: 'today',
     book: (function () { try { return localStorage.getItem(BOOK_KEY) || 'espn'; } catch (e) { return 'espn'; } })(),
     today: {
-      league: 'all', status: 'up', myTeams: loadTeams(), selected: [], q: '',
+      league: 'all', status: 'live', myTeams: loadTeams(), selected: [], q: '',
+      /* true once the reader taps a status pill: the boot fallback must never
+         override a choice they made themselves. */
+      statusPicked: false,
       open: null,
       /* null = the live board. A YYYYMMDD string means the reader stepped to
          another day/week with the stepper. */
@@ -39,6 +87,9 @@
     bets: { filter: 'all' },
     notif: loadPrefs(),
     slip: { legs: [], stake: 100 },
+    savedSlips: loadSavedSlips(),
+    slipHub: { tab: 'book', view: 'games', league: 'all', futuresLeague: 'nba', open: {}, loading: {}, errors: {}, props: {}, markets: {}, marketMeta: {}, names: {}, updated: {}, details: {}, futures: {} },
+    slipDrawer: { open: false, confirm: false },
     transfer: null,
     tickets: [],
     sheet: null,
@@ -204,12 +255,26 @@
     return out;
   }
 
+  function sameSeries(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (Math.abs(a[i] - b[i]) > 0.001) return false;
+    }
+    return true;
+  }
+
   function setSeries(canvas, values, opts) {
     if (!canvas) return;
     var key = canvas.dataset.id + ':' + (canvas.dataset.chart || 'card');
     var target = resample(values.length ? values : [50, 50], 60);
-    var prev = state.lastSeries[key] || target;
-    var from = resample(prev, 60);
+    var prev = state.lastSeries[key];
+    /* A poll that repeats the same numbers draws once and stops. Restarting
+       the 700ms sweep every poll kept the whole card repainting. */
+    if (prev && sameSeries(prev, target)) {
+      if (!canvas.__raf) drawChart(canvas, target, opts || {});
+      return;
+    }
+    var from = resample(prev || target, 60);
     state.lastSeries[key] = target;
     canvas.__anim = { from: from, to: target, t0: (window.performance || Date).now(), dur: 700 };
     if (canvas.__raf) cancelAnimationFrame(canvas.__raf);
@@ -230,7 +295,7 @@
   function drawChart(canvas, values, opts) {
     var ctx = canvas.getContext('2d');
     if (!ctx) return;
-    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    var dpr = Math.min(3, window.devicePixelRatio || 1);
     var w = canvas.clientWidth || 300;
     var h = canvas.clientHeight || 64;
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
@@ -393,6 +458,12 @@
         : probSeriesFor(id);
       setSeries(c, series, { big: c.dataset.chart === 'big' });
     });
+  }
+
+  /* The poll is 2.5s, so a rounded whole second would state the wrong number. */
+  function pollText() {
+    var ms = DK.store.pollMs || 0;
+    return ms % 1000 ? (ms / 1000).toFixed(1) : String(ms / 1000);
   }
 
   /* --------------------------------------------------------------- odds text */
@@ -699,9 +770,9 @@
         '<canvas class="wp-canvas" data-id="' + esc(ev.id) + '" data-chart="card"></canvas>' +
       '</div>' +
       '<div class="gc-foot">' +
-        '<button class="btn sm" data-action="open-game" data-game="' + esc(ev.id) + '" data-league="' + esc(ev.league) + '" data-gtab="stats">TEAM STATS</button>' +
+        '<button class="btn sm" data-action="open-game" data-game="' + esc(ev.id) + '" data-league="' + esc(ev.league) + '" data-gtab="box">BOX SCORE</button>' +
         '<button class="btn sm" data-action="open-game" data-game="' + esc(ev.id) + '" data-league="' + esc(ev.league) + '" data-gtab="players">PLAYERS</button>' +
-        '<button class="btn sm" data-action="open-game" data-game="' + esc(ev.id) + '" data-league="' + esc(ev.league) + '" data-gtab="slips">BET SLIPS</button>' +
+        '<button class="btn sm" data-action="open-game" data-game="' + esc(ev.id) + '" data-league="' + esc(ev.league) + '" data-gtab="slips">MY SLIP</button>' +
         '<button class="btn sm primary" data-action="open-game" data-game="' + esc(ev.id) + '" data-league="' + esc(ev.league) + '" data-gtab="trends">TRENDS</button>' +
       '</div>' +
     '</article>';
@@ -871,11 +942,12 @@
        the filter without changing the list, which made the chip look dead. */
     var picked = state.today.league && state.today.league !== 'all' ? state.today.league : null;
 
+    /* Pro leagues always sit above college. The feed sends its leagues in that
+       fixed order, so the board keeps the same order on every day and never
+       floats a busy college slate above the pros. */
     var rows = leagues.filter(function (l) {
       if (picked && l.id !== picked) return false;
       return DK.eventsFor(l.id).some(function (e) { return e.status.state === active; });
-    }).sort(function (a, b) {
-      return DK.liveCountFor(b.id) - DK.liveCountFor(a.id);
     });
 
     /* Picking a league opens its board straight away (set in the handler). */
@@ -918,7 +990,10 @@
       '<div class="sync-line">' +
         '<span class="sl-l">' + liveN + ' live · tap a league</span>' +
         '<span class="sl-r js-sync">synced just now</span>' +
-        '<button class="btn" data-action="refresh">⟳ REFRESH</button>' +
+        '<span class="sl-btns">' +
+          '<button class="btn" data-action="open-line-moves">LINE MOVES</button>' +
+          '<button class="btn" data-action="refresh">⟳ REFRESH</button>' +
+        '</span>' +
       '</div>' +
       (!state.today.loading && Object.keys(s.byLeague).some(function (id) {
         return (!picked || id === picked) && (s.byLeague[id].offset === 'error' || s.byLeague[id].offset === 'slow');
@@ -1010,7 +1085,7 @@
     var at = DK.store.boardAt;
     return '<div class="update-bar">' +
       '<span class="live-chip' + (DK.store.live ? ' on' : '') + '"><i></i>' + (DK.store.live ? 'LIVE' : 'PAUSED') + '</span>' +
-      '<span class="update-txt">' + (at ? 'updated ' + DK.relative(at) + ' · every ' + Math.round(DK.store.pollMs / 1000) + 's' : 'connecting to feed…') + '</span>' +
+      '<span class="update-txt">' + (at ? 'updated ' + DK.relative(at) + ' · every ' + pollText() + 's' : 'connecting to feed…') + '</span>' +
       '<button class="btn sm" data-action="toggle-live">' + (DK.store.live ? 'PAUSE' : 'RESUME') + '</button>' +
     '</div>';
   }
@@ -1116,18 +1191,19 @@
     var total = s.counts.total || 0;
 
     return '<section class="hero">' +
-        '<div class="hero-k">THE SLATE</div>' +
+        '<div class="hero-k">THE SLATE' +
+          (total ? '<span class="hero-n">+' + total + ' GAMES</span>' : '') + '</div>' +
         '<h1 class="hero-t">Every sport, <em>one board</em></h1>' +
         '<p class="hero-s">' + (s.counts.live || 0) + ' live games, ' + (s.counts.up || 0) +
           ' still to come across ' + leagues.length + ' leagues. Tap a league for its card, its scores and its locker room.</p>' +
       '</section>' +
-      '<div class="books-card">' +
-        '<div class="books-title">YOUR SPORTSBOOK</div>' +
-        '<div class="books-name">' + esc(book.name) + '</div>' +
-        '<div class="books-actions">' +
-          '<button class="btn primary" style="flex:1" data-action="open-book-site">OPEN ' + esc(book.name.toUpperCase()) + '</button>' +
-          '<button class="btn ghost" data-action="open-books">CHANGE</button>' +
-        '</div>' +
+      '<div class="book-mini">' +
+        '<button class="bm-chip" data-action="open-books" aria-label="Change your sportsbook">' +
+          '<span class="bm-dot" style="background:' + esc(book.color) + '"></span>' +
+          '<span class="bm-k">BOOK</span><b>' + esc(book.name) + '</b>' +
+          '<svg viewBox="0 0 24 24" class="caret"><path d="M6.5 9.5l5.5 5.5 5.5-5.5"/></svg>' +
+        '</button>' +
+        '<button class="bm-open" data-action="open-book-site">OPEN</button>' +
       '</div>' +
       '<section class="sec"><div class="sec-head">' +
         '<h2 class="sec-title">LEAGUES</h2>' +
@@ -1754,7 +1830,7 @@
     var posts = allPosts();
     return '<section class="sec"><div class="sec-head"><div><h2 class="sec-title">COMMUNITY SLIPS</h2>' +
       '<p class="sec-sub">Sample slips for this build</p></div>' +
-      '<button class="sec-link" data-action="tab" data-tab="plus">POST</button></div>' +
+      '<button class="sec-link" data-action="tab" data-tab="plus">SLIP HUB</button></div>' +
       posts.map(function (p) {
         var liked = !!state.feed.likes[p.key];
         return '<article class="post">' +
@@ -1852,6 +1928,12 @@
         '</div>' +
         '<p class="muted dk-hint">' + esc(importHint(meta)) + '</p>' +
       '</div>' +
+      '<div class="dk-steps">' +
+        '<span class="dk-steps-k">WHAT POSTING DOES</span>' +
+        '<div><b>01</b><span>Legs and the validated link are saved together, so nothing can drift from what you bet.</span></div>' +
+        '<div><b>02</b><span>Anyone who tails copies the legs and opens their own book. No link means no tail.</span></div>' +
+        '<div><b>03</b><span>Your original slip stays available to open on the book you posted it from.</span></div>' +
+      '</div>' +
       dkImportPreview() +
     '</section>';
   }
@@ -1908,7 +1990,7 @@
       (state.feed.sharedError ? '<div class="empty">' + esc(state.feed.sharedError) + '</div>' : '') +
       (list.length
         ? list.map(sharedSlipCard).join('')
-        : '<div class="empty" style="padding:14px">No slips posted yet. Post a slip on the POST tab to be first.</div>') +
+        : '<div class="empty" style="padding:14px">No slips posted yet. Post a slip in Slip Hub to be first.</div>') +
     '</section>';
   }
 
@@ -1974,14 +2056,19 @@
   function tailLegPrice(leg) {
     if (!leg || leg.odds == null) return null;
     if (leg.kind === 'prop' || leg.kind === 'other') return null;
-    var ev = legEvent(leg);
+    var ev = null;
+    var eid = String(leg.key || '').split(':')[0];
+    if (/^\d+$/.test(eid)) ev = DK.findEvent(eid);
+    if (!ev) ev = legEvent(leg);
     if (!ev || !ev.odds) return null;
-    var o = ev.odds;
+    var o = hubOddsFor(ev) || ev.odds;
     /* Side detection looks at the selection only: the game line carries both
        teams, so including it would match both sides of a moneyline. */
     var text = ((leg.team || '') + ' ' + (leg.market || '')).toLowerCase();
-    var away = textHasTeam(text, ev.away);
-    var home = textHasTeam(text, ev.home);
+    var away = textHasTeam(text, ev.away) || !!(leg.team && ev.away && leg.team === ev.away.abbr);
+    var home = textHasTeam(text, ev.home) || !!(leg.team && ev.home && leg.team === ev.home.abbr);
+    if (!leg.team && leg.side === 'away') away = true;
+    if (!leg.team && leg.side === 'home') home = true;
 
     if (leg.kind === 'ml') {
       if (away && !home && o.awayML != null) return { price: o.awayML };
@@ -2096,7 +2183,7 @@
       '</div>' +
       (complete ? '' : '<div class="wrap"><p class="muted" style="font-size:10px;margin:0">Player props and any leg without a live price keep their posted number; the total only shows when every leg is priced.</p></div>') +
       (t.done
-        ? '<div class="xfer-done"><div class="xfer-done-k">TAIL SENT TO ' + esc(bk.name.toUpperCase()) + '</div>' +
+        ? '<div class="xfer-done"><div class="xfer-done-k">LEGS COPIED FOR ' + esc(bk.name.toUpperCase()) + '</div>' +
             '<div class="xfer-done-t">Legs copied · $' + stake + ' · ' + (complete ? esc(oddsLine(toAmerican(dec))) : 'check the book\'s price') + '</div>' +
             '<div class="xfer-done-s">Paste them into ' + esc(bk.name) + ' — books do not accept prefilled slips from a link.</div></div>' +
           '<div class="wrap" style="margin-top:10px;display:flex;gap:8px">' +
@@ -2183,6 +2270,7 @@
   }
   function legAvailable(leg, bookId) {
     if (leg.estimated) return false; /* Model props are not verified sportsbook offers. */
+    if (leg.onlyBook) return leg.onlyBook === bookId; /* DraftKings prop price stays on DraftKings. */
     var s = String(leg.key || leg.market || '') + '|' + bookId;
     var h = 2166136261;
     for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = (h * 16777619) >>> 0; }
@@ -2190,9 +2278,10 @@
     return (h % 100) >= rate;
   }
 
-  /* One market from a live game, priced from the feed. */
-  function legFrom(ev, kind, side) {
-    var o = ev.odds || {};
+  /* One market from a live game, priced from the feed. An odds object can be
+     passed in so Slip Hub can use the full game-detail prices. */
+  function legFrom(ev, kind, side, oddsObj) {
+    var o = oddsObj || ev.odds || {};
     var away = ev.away.abbr, home = ev.home.abbr;
     var market = null, price = null;
     if (kind === 'ml') {
@@ -2216,25 +2305,42 @@
     if (!market) return null;
     var odds = Number(price);
     if (!isFinite(odds) || odds === 0) odds = -110;
+    var team = '';
+    var line = null;
+    if (kind === 'spread') {
+      team = side === 'away' ? away : home;
+      line = side === 'away' ? o.awaySpread : o.homeSpread;
+    } else if (kind === 'ml') {
+      team = side === 'away' ? away : home;
+    } else if (kind === 'total') {
+      line = o.total;
+    }
     return {
       key: ev.id + ':' + kind + ':' + side,
       game: away + ' @ ' + home,
       market: market,
       odds: odds,
       dec: toDecimal(odds),
-      showOdds: true
+      showOdds: true,
+      kind: kind,
+      side: side,
+      team: team,
+      line: line
     };
   }
 
-  function marketPicker(ev) {
-    var o = ev.odds || {};
+  function marketPicker(ev, oddsObj) {
+    if (!ev) return '';
+    var o = oddsObj || hubOddsFor(ev) || ev.odds || {};
     var inSlip = {};
     state.slip.legs.forEach(function (l) { inSlip[l.key] = 1; });
     function btn(kind, side, label, price) {
       var key = ev.id + ':' + kind + ':' + side;
       var p = Number(price);
-      if (!isFinite(p) || p === 0) p = -110;
-      return '<button class="mk' + (inSlip[key] ? ' on' : '') + '" data-action="slip-add" data-game="' + esc(ev.id) +
+      /* Never fill a missing price with a guessed number: a button without a
+         real price is left out and the market says so instead. */
+      if (!isFinite(p) || p === 0) return '';
+      return '<button class="mk' + (inSlip[key] ? ' on' : '') + '" type="button" data-action="slip-add" data-game="' + esc(ev.id) +
         '" data-kind="' + kind + '" data-side="' + side + '">' + esc(label) + '<i>' + esc(oddsLine(p)) + '</i></button>';
     }
     var btns = '';
@@ -2251,6 +2357,7 @@
       '<div class="mk-head"><span>' + esc(ev.away.abbr + ' @ ' + ev.home.abbr) + '</span>' +
         '<span class="mk-when">' + esc(DK.clockLabel(ev.status)) + '</span></div>' +
       '<div class="mk-grid">' + btns + '</div>' +
+      '<p class="mk-tap">Tap a price to add it to your bet slip</p>' +
     '</div>';
   }
 
@@ -2260,7 +2367,7 @@
     var pays = stake * combinedDecimal(legs);
     return '<div class="slipcard">' +
       '<div class="slipcard-top">' +
-        '<div><div class="slipcard-k">UNIVERSAL SLIP</div>' +
+        '<div><div class="slipcard-k">DEGENKINGS SLIP</div>' +
           '<div class="slipcard-t">' + legs.length + '-leg parlay</div></div>' +
                   '<div style="text-align:right"><div class="slipcard-k">' + (legs.some(function (l) { return l.estimated; }) ? 'ESTIMATED TOTAL ODDS' : 'TOTAL ODDS') + '</div>' +
           '<div class="slipcard-v">' + esc(oddsLine(combinedOdds(legs))) + '</div></div>' +
@@ -2281,26 +2388,711 @@
       '</div>' +
       '<div class="slipcard-foot">' +
         '<div class="slipcard-pay"><span class="slipcard-k">$' + stake + (legs.some(function (l) { return l.estimated; }) ? ' estimated payout' : ' pays') + '</span><b>$' + pays.toFixed(2) + '</b></div>' +
-        '<button class="btn sm primary" data-action="slip-tail">TRANSFER TO ' + esc(bookOf(state.book).short) + '</button>' +
+        '<button class="btn sm primary" data-action="slip-tail">TAIL ON ' + esc(bookOf(state.book).short) + '</button>' +
+      '</div>' +
+      '<div class="slipcard-save">' +
+        '<button class="btn sm" type="button" data-action="slip-save-later">SAVE FOR LATER</button>' +
+        (state.savedSlips.length ? '<button class="btn sm" type="button" data-action="open-saved-slips">SAVED SLIPS (' + state.savedSlips.length + ')</button>' : '') +
       '</div>' +
     '</div>';
   }
 
+  /* ==================================================================
+     SLIP HUB — DegenKings Sportsbook board
+     Main lines and totals come from the live market feed. Player props
+     are real DraftKings prices from the same feed (/api/dk-props). No
+     wager is placed on DegenKings: TAIL copies the chosen legs and opens
+     the user's preferred book to finish the bet.
+     ================================================================== */
+  var HUB_FUTURE_LEAGUES = ['nba', 'nhl', 'nfl', 'mlb', 'cbb', 'cfb'];
+  var HUB_CATS = [['all', 'ALL'], ['props', 'PLAYER PROPS'], ['milestones', 'MILESTONES'], ['specials', 'PLAYER SPECIALS'], ['team', 'TEAM PROPS'], ['game', 'GAME SPECIALS']];
+  var hubPropTimer = null;
+
+  function stopHubPropTimer() {
+    if (hubPropTimer) clearInterval(hubPropTimer);
+    hubPropTimer = null;
+  }
+
+  function hubOpenGameIds() {
+    var open = state.slipHub.open;
+    return Object.keys(open).filter(function (id) {
+      return open[id] && DK.findEvent(id);
+    });
+  }
+
+  /* ---------- DraftKings market helpers (props, specials, futures) ---------- */
+  function dkMarketLabel(type, cat) {
+    var t = String(type || '');
+    if (cat === 'milestones') t = t.replace(/\bMilestones?\b/ig, ' ');
+    return t.replace(/\s+/g, ' ').trim();
+  }
+  function hubTeam(ev, id) {
+    if (!ev || id == null) return null;
+    if (ev.away && String(ev.away.id) === String(id)) return ev.away;
+    if (ev.home && String(ev.home.id) === String(id)) return ev.home;
+    return null;
+  }
+  function hubTeamAbbr(ev, id) {
+    var t = hubTeam(ev, id);
+    return t ? t.abbr : ('Team ' + id);
+  }
+  function hubTeamName(ev, id) {
+    var t = hubTeam(ev, id);
+    return t ? (t.name || t.abbr) : ('Team ' + id);
+  }
+  function hubAthleteName(gid, id) {
+    var p = state.slipHub.names[gid] && state.slipHub.names[gid][String(id)];
+    return p && p.name ? p.name : ('Athlete ' + id);
+  }
+  function dkCardHead(ev, g) {
+    if (g.category === 'milestones' && g.entityType === 'athlete') {
+      return { title: hubAthleteName(ev.id, g.entityId), sub: dkMarketLabel(g.type, 'milestones') };
+    }
+    if (g.format === 'milestone' && g.entityType === 'team') {
+      return { title: hubTeamName(ev, g.entityId), sub: g.type };
+    }
+    if (g.category === 'props') {
+      return { title: hubAthleteName(ev.id, g.entityId), sub: g.type + (g.lineText ? ' · ' + g.lineText : '') };
+    }
+    if (g.category === 'team' && g.format === 'ou') {
+      return { title: hubTeamName(ev, g.entityId), sub: g.type + (g.lineText ? ' · ' + g.lineText : '') };
+    }
+    if (g.format === 'ou') return { title: dkMarketLabel(g.type, g.category), sub: g.lineText ? 'Over / Under ' + g.lineText : '' };
+    if (g.format === 'spread') return { title: g.type, sub: 'Point spread' };
+    if (g.format === 'moneyline') return { title: g.type, sub: '' };
+    if (g.format === 'single' || g.category === 'specials') {
+      return { title: g.type, sub: g.selections.length + (g.selections.length === 1 ? ' selection' : ' selections') };
+    }
+    if (g.format === 'yesno') return { title: dkMarketLabel(g.type, g.category), sub: '' };
+    return { title: dkMarketLabel(g.type, g.category), sub: g.lineText || '' };
+  }
+  function dkSelLabel(ev, g, sel) {
+    if (sel.label) return sel.label;
+    if (sel.entityType === 'team') {
+      var ab = hubTeamAbbr(ev, sel.entityId);
+      return ab + (sel.lineText ? ' ' + String(sel.lineText) : '');
+    }
+    if (sel.entityType === 'athlete') return hubAthleteName(ev.id, sel.entityId);
+    if (g.entityType === 'team' && g.entityId) return hubTeamAbbr(ev, g.entityId);
+    return 'Selection';
+  }
+  function dkLegText(ev, g, sel) {
+    if (g.category === 'props') {
+      return hubAthleteName(ev.id, g.entityId) + ' ' + (sel.label || '') + ' ' + (g.lineText || '') + ' ' + g.type;
+    }
+    if (g.category === 'milestones' && g.entityType === 'athlete') {
+      return hubAthleteName(ev.id, g.entityId) + ' ' + (sel.label || '') + ' ' + dkMarketLabel(g.type, 'milestones');
+    }
+    if (g.format === 'milestone' && g.entityType === 'team') {
+      return hubTeamName(ev, g.entityId) + ' ' + (sel.label || '') + ' ' + g.type;
+    }
+    if (g.category === 'team' && g.format === 'ou') {
+      return hubTeamName(ev, g.entityId) + ' ' + (sel.label || '') + ' ' + (g.lineText || '') + ' ' + g.type;
+    }
+    if (g.format === 'ou') return (sel.label || '') + ' ' + (g.lineText || '') + ' ' + g.type;
+    if (g.format === 'spread') return hubTeamAbbr(ev, sel.entityId) + ' ' + String(sel.lineText || '') + ' ' + g.type;
+    if (g.format === 'moneyline') {
+      return (sel.entityType === 'team' ? hubTeamName(ev, sel.entityId) : (sel.label || '')) + ' ' + g.type;
+    }
+    if (g.category === 'specials' || g.format === 'single') return dkSelLabel(ev, g, sel) + ' ' + g.type;
+    return g.type + ' · ' + dkSelLabel(ev, g, sel);
+  }
+  function dkOfferBtn(ev, g, sel, label) {
+    var key = 'dk:' + ev.id + ':' + g.key + ':' + sel.key;
+    var on = false;
+    state.slip.legs.forEach(function (l) { if (l.key === key) on = true; });
+    var txt = label || dkSelLabel(ev, g, sel);
+    return '<button class="mk dk-sel' + (on ? ' on' : '') + '" data-action="slip-dk-add" data-game="' + esc(ev.id) +
+      '" data-league="' + esc(ev.league) + '" data-market="' + esc(g.key) + '" data-sel="' + esc(sel.key) +
+      '" aria-pressed="' + (on ? 'true' : 'false') + '"><span class="dk-sel-l">' + esc(txt) + '</span><i>' +
+      esc(sel.text || oddsLine(sel.odds)) + '</i></button>';
+  }
+  /* Find the live market for a DraftKings slip leg. An exact key match is
+     used first; when a total or spread line moved, the nearest line of the
+     same market is used and the drawer shows the new number. */
+  function hubFindMarketForLeg(leg) {
+    var groups = state.slipHub.markets && state.slipHub.markets[leg.dkGame];
+    if (!groups) return null;
+    var i, j, g, s;
+    for (i = 0; i < groups.length; i++) {
+      g = groups[i];
+      if (g.key !== leg.dkMarket) continue;
+      for (j = 0; j < g.selections.length; j++) {
+        if (g.selections[j].key === leg.dkSel) return { m: g, s: g.selections[j] };
+      }
+    }
+    var cands = groups.filter(function (g2) {
+      return g2.category === leg.dkCat && g2.format === leg.dkFmt && g2.type === leg.dkGroupType &&
+        g2.entityType === leg.dkEntityType && String(g2.entityId || '') === String(leg.dkEntityId || '');
+    });
+    if (!cands.length) return null;
+    var target = leg.dkLine != null ? Number(leg.dkLine) : null;
+    if (target != null && isFinite(target)) {
+      cands.sort(function (a, b) {
+        var al = a.line != null ? Number(a.line) : Infinity, bl = b.line != null ? Number(b.line) : Infinity;
+        return Math.abs(al - target) - Math.abs(bl - target);
+      });
+    }
+    for (i = 0; i < cands.length; i++) {
+      g = cands[i];
+      for (j = 0; j < g.selections.length; j++) {
+        s = g.selections[j];
+        if (s.key === leg.dkSel) return { m: g, s: s };
+      }
+    }
+    return null;
+  }
+
+  /* One 15s tick for the whole app: refresh the full game-detail prices for
+     games on screen or in the slip, refresh any open DraftKings market list
+     or market sheet, keep every DraftKings leg current, and keep futures and
+     futures legs current. */
+  function hubTick() {
+    hubEnsureDetails();
+    var hub = state.slipHub;
+    var ids = {};
+    if (state.tab === 'plus' && hub.tab === 'book') {
+      if (hub.view === 'futures') loadHubFutures(hub.futuresLeague || 'nba', true);
+      else hubOpenGameIds().forEach(function (id) { ids[id] = 1; });
+    }
+    if (state.sheet && state.sheet.type === 'dkmarkets') ids[state.sheet.id] = 1;
+    state.slip.legs.forEach(function (l) {
+      var gid = l.dkGame || l.propGame;
+      if (gid && DK.findEvent(gid)) ids[gid] = 1;
+    });
+    Object.keys(ids).forEach(function (id) {
+      var ev = DK.findEvent(id);
+      if (ev) loadHubProps(ev, true, true);
+    });
+    var fled = {};
+    state.slip.legs.forEach(function (l) {
+      if (l.dkFuture && l.futureLeague) fled[l.futureLeague] = 1;
+    });
+    Object.keys(fled).forEach(function (lg) { loadHubFutures(lg, true); });
+  }
+
+  function startHubPropTimer() {
+    if (hubPropTimer) return;
+    hubPropTimer = setInterval(hubTick, 15000);
+  }
+
+  function hubNamesFromGame(g) {
+    var names = {};
+    playersInGame(g).forEach(function (p) { names[String(p.id)] = p; });
+    return names;
+  }
+
+  /* Player names come from the box score when there is one; before tip-off the
+     box score is empty, so fall back to both clubs' rosters. */
+  function hubNamesForGame(league, ev, g, existing) {
+    var names = {};
+    var base = existing || {};
+    Object.keys(base).forEach(function (id) { names[id] = base[id]; });
+    var fromGame = hubNamesFromGame(g);
+    Object.keys(fromGame).forEach(function (id) { names[id] = fromGame[id]; });
+    if (Object.keys(names).length) return Promise.resolve(names);
+    var sides = [ev.away, ev.home].filter(function (t) { return t && t.id; });
+    if (!sides.length) return Promise.resolve(names);
+    return Promise.all(sides.map(function (t) {
+      return DK.API.team(league, t.id, true).then(function (d) {
+        var out = [];
+        (d.roster || []).forEach(function (r) {
+          if (r && r.id) out.push({ id: r.id, name: r.name, team: t.abbr, number: r.jersey || '' });
+        });
+        return out;
+      }).catch(function () { return []; });
+    })).then(function (lists) {
+      lists.forEach(function (list) { list.forEach(function (p) { names[String(p.id)] = p; }); });
+      return names;
+    });
+  }
+
+  /* The rolling board feed carries moneyline prices only. The game detail
+     carries the full DraftKings prices for spread and total, so each game on
+     screen pulls its detail once and refreshes it every 15s while Slip Hub is
+     open. Board moneyline prices stay first because they tick faster. */
+  function hubOddsFor(ev) {
+    var o = ev.odds || {};
+    var d = state.slipHub.details && state.slipHub.details[ev.id];
+    if (!d || !d.odds) return o;
+    var g = d.odds;
+    function pick(a, b) { return a != null ? a : b; }
+    return {
+      provider: pick(o.provider, g.provider),
+      awayML: pick(o.awayML, g.awayML),
+      homeML: pick(o.homeML, g.homeML),
+      awaySpread: pick(o.awaySpread, g.awaySpread),
+      homeSpread: pick(o.homeSpread, g.homeSpread),
+      awaySpreadOdds: pick(o.awaySpreadOdds, g.awaySpreadOdds),
+      homeSpreadOdds: pick(o.homeSpreadOdds, g.homeSpreadOdds),
+      total: pick(o.total, g.total),
+      overOdds: pick(o.overOdds, g.overOdds),
+      underOdds: pick(o.underOdds, g.underOdds),
+      open: o.open && Object.keys(o.open).length ? o.open : (g.open || {})
+    };
+  }
+
+  function loadHubDetails(ev) {
+    var hub = state.slipHub;
+    var cur = hub.details[ev.id];
+    if (cur && cur.loading) return;
+    hub.details[ev.id] = { loading: true, at: cur ? cur.at : 0, odds: cur ? cur.odds : null };
+    DK.API.game(ev.league, ev.id).then(function (g) {
+      var names = hub.names[ev.id] || {};
+      var fresh = hubNamesFromGame(g);
+      Object.keys(fresh).forEach(function (id) { names[id] = fresh[id]; });
+      hub.names[ev.id] = names;
+      hub.details[ev.id] = { loading: false, at: Date.now(), odds: g.odds || null };
+      renderSlipDrawer();
+      if (state.tab === 'plus' && hub.tab === 'book') softRender();
+    }).catch(function () {
+      var prev = hub.details[ev.id] || {};
+      prev.loading = false;
+      prev.at = Date.now();
+      hub.details[ev.id] = prev;
+    });
+  }
+
+  function hubEnsureDetails() {
+    var hub = state.slipHub;
+    var scope = {};
+    if (state.tab === 'plus' && hub.tab === 'book') {
+      DK.store.events.forEach(function (ev) {
+        if (!ev.odds || ev.status.state === 'final') return;
+        if (hub.league !== 'all' && ev.league !== hub.league) return;
+        scope[ev.id] = 1;
+      });
+    }
+    if (state.sheet && state.sheet.type === 'dkmarkets') {
+      var sev = DK.findEvent(state.sheet.id);
+      if (sev && sev.odds && sev.status.state !== 'final') scope[sev.id] = 1;
+    }
+    state.slip.legs.forEach(function (l) {
+      var eid = String(l.key || '').split(':')[0];
+      var ev = DK.findEvent(eid);
+      if (ev && ev.odds && ev.status.state !== 'final') scope[ev.id] = 1;
+    });
+    Object.keys(scope).forEach(function (id) {
+      var ev = DK.findEvent(id);
+      if (!ev) return;
+      var d = hub.details[ev.id];
+      if (d && (d.loading || (d.at && Date.now() - d.at < 18000))) return;
+      loadHubDetails(ev);
+    });
+  }
+
+  function hubStamp(iso) {
+    if (!iso) return '';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  }
+
+  function loadHubProps(ev, quiet, full) {
+    var hub = state.slipHub;
+    var gid = ev.id;
+    if (hub.loading[gid]) return;
+    if (!quiet) { hub.loading[gid] = true; hub.errors[gid] = null; softRender(); }
+    var detail = hub.details[gid];
+    var gameReq = (detail && detail.at) ? Promise.resolve(null)
+      : DK.API.game(ev.league, gid).catch(function () { return null; });
+    return Promise.all([DK.API.dkProps(ev.league, gid, full !== false), gameReq]).then(function (res) {
+      return hubNamesForGame(ev.league, ev, res[1], hub.names[gid]).then(function (names) {
+        hub.names[gid] = names;
+        hub.loading[gid] = false;
+        hub.errors[gid] = null;
+        var d = res[0] || {};
+        hub.props[gid] = d.markets || [];
+        hub.updated[gid] = d.updated || '';
+        hub.marketMeta[gid] = { groupCount: d.groupCount || 0, offerCount: d.offerCount || 0, empty: !!d.empty, truncated: !!d.truncated, at: Date.now() };
+        if (Array.isArray(d.all)) hub.markets[gid] = d.all;
+        renderSlipDrawer();
+        if (hub.open[gid] && state.tab === 'plus' && hub.tab === 'book') softRender();
+        if (state.sheet && state.sheet.type === 'dkmarkets' && String(state.sheet.id) === String(gid)) renderDkMarketsSheet(true);
+      });
+    }).catch(function (err) {
+      hub.loading[gid] = false;
+      if (!quiet) {
+        hub.errors[gid] = err.message || 'DraftKings markets are unavailable right now.';
+        if (hub.open[gid] && state.tab === 'plus' && hub.tab === 'book') softRender();
+        if (state.sheet && state.sheet.type === 'dkmarkets' && String(state.sheet.id) === String(gid)) renderDkMarketsSheet(true);
+      }
+    });
+  }
+
+  /* DraftKings futures for one league (championship, conference, division and
+     player awards). Kept for 20s on the client and 30s on the server. */
+  function loadHubFutures(league, quiet) {
+    var hub = state.slipHub;
+    var cur = hub.futures[league];
+    if (cur && cur.loading) return;
+    if (quiet && cur && cur.at && Date.now() - cur.at < 20000) return;
+    if (!cur || !cur.data) {
+      hub.futures[league] = { loading: true, data: cur ? cur.data || null : null, at: cur ? cur.at || 0 : 0, error: null };
+    }
+    return DK.API.dkFutures(league).then(function (d) {
+      hub.futures[league] = { loading: false, data: d, at: Date.now(), error: null };
+      renderSlipDrawer();
+      if (state.tab === 'plus' && hub.tab === 'book' && hub.view === 'futures' && hub.futuresLeague === league) softRender();
+    }).catch(function (err) {
+      var prev = hub.futures[league] || {};
+      if (quiet && prev.data) { prev.loading = false; hub.futures[league] = prev; return; }
+      hub.futures[league] = { loading: false, data: prev.data || null, at: prev.at || 0, error: err.message || 'DraftKings futures are unavailable right now.' };
+      if (state.tab === 'plus' && hub.tab === 'book' && hub.view === 'futures' && hub.futuresLeague === league) softRender();
+    });
+  }
+
+  function openDkMarketsSheet(ev) {
+    if (!ev) return;
+    if (watchedGameId) { DK.unwatchGame(watchedGameId); watchedGameId = null; }
+    stopTailPoll();
+    stopDkPoll();
+    state.sheet = { type: 'dkmarkets', id: ev.id, league: ev.league, category: 'all', q: '', limit: 30 };
+    sheetEl.__sig = null;
+    renderDkMarketsSheet(false);
+    if (!state.slipHub.markets[ev.id]) loadHubProps(ev, false, true);
+    else if (!state.slipHub.loading[ev.id]) loadHubProps(ev, true, true);
+  }
+
+  /* The full DraftKings market book for one game: every prop, milestone,
+     scorer special, team total and game/period market in the feed, filterable
+     by category and search. Each price adds to the persistent bet slip. */
+  function renderDkMarketsSheet(keepScroll) {
+    var s = state.sheet;
+    if (!s || s.type !== 'dkmarkets') return;
+    var ev = DK.findEvent(s.id);
+    if (!ev) { closeSheet(); return; }
+    var hub = state.slipHub;
+    var groups = hub.markets[s.id];
+    var meta = hub.marketMeta[s.id] || {};
+    var loading = !!hub.loading[s.id];
+    var err = hub.errors[s.id];
+    var bodyEl = sheetEl.querySelector('.sheet-body');
+    var y = keepScroll && bodyEl ? bodyEl.scrollTop : 0;
+    var active = document.activeElement;
+    var typing = active && active.id === 'dkMarketSearch';
+    var caret = typing && typeof active.selectionStart === 'number' ? active.selectionStart : null;
+    var q = String(s.q || '').trim().toLowerCase();
+    var counts = { all: 0 };
+    (groups || []).forEach(function (g) {
+      var n = g.selections.length;
+      counts.all += n;
+      counts[g.category] = (counts[g.category] || 0) + n;
+    });
+    var body = '<div class="dk-sheet">' +
+      '<p class="hub-note" style="margin:0 0 8px">Every DraftKings prop, milestone, special, team and game market in the ESPN feed is listed here with its real DraftKings price. Tap odds to add to your slip. DegenKings takes no wagers; other books\' odds are not in this feed.</p>' +
+      '<input id="dkMarketSearch" class="dk-search" type="search" placeholder="Search player, team or market" value="' + esc(s.q || '') + '" autocomplete="off" aria-label="Search DraftKings markets" />';
+    if (groups) {
+      body += '<div class="chip-row dk-cats">' + HUB_CATS.map(function (c) {
+        var label = c[1] + (counts[c[0]] ? ' ' + counts[c[0]] : '');
+        return '<button class="pill' + (s.category === c[0] ? ' active' : '') + '" data-action="dk-market-cat" data-v="' + c[0] + '">' + esc(label) + '</button>';
+      }).join('') + '</div>';
+    }
+    if (loading && !groups) {
+      body += '<div class="skeleton-row"><span></span><span></span><span></span></div><p class="hub-prop-src">Loading every DraftKings market for this game…</p>';
+    } else if (err && !groups) {
+      body += '<div class="hub-prop-err">' + esc(err) + ' <button class="btn sm" data-action="dk-market-retry">TRY AGAIN</button></div>';
+    } else if (!groups) {
+      body += '<div class="empty" style="padding:18px">DraftKings markets have not loaded for this game yet. <button class="btn sm" data-action="dk-market-retry">LOAD MARKETS</button></div>';
+    } else if (!groups.length) {
+      body += '<div class="empty" style="padding:18px">ESPN has no DraftKings prop, special or team markets posted for this game right now. The main lines on the game card are still live.</div>';
+    } else {
+      var list = [];
+      groups.forEach(function (g) {
+        if (s.category !== 'all' && g.category !== s.category) return;
+        var head = dkCardHead(ev, g);
+        var sels = g.selections.map(function (sel) { return { sel: sel, label: dkSelLabel(ev, g, sel) }; });
+        if (q) {
+          var titleHay = (head.title + ' ' + head.sub + ' ' + g.type).toLowerCase();
+          if (titleHay.indexOf(q) === -1) {
+            sels = sels.filter(function (x) { return String(x.label || '').toLowerCase().indexOf(q) >= 0; });
+            if (!sels.length) return;
+          }
+        }
+        list.push({ g: g, head: head, sels: sels });
+      });
+      list.sort(function (a, b) {
+        var at = a.head.title.toLowerCase(), bt = b.head.title.toLowerCase();
+        if (at !== bt) return at.localeCompare(bt);
+        return String(a.head.sub || '').localeCompare(String(b.head.sub || ''));
+      });
+      if (!list.length) {
+        body += '<div class="empty" style="padding:18px">No DraftKings markets match that filter.</div>';
+      } else {
+        var limitN = s.limit || 30;
+        var shown = list.slice(0, limitN);
+        body += '<div class="hub-prop-src" style="margin:0 0 6px">' + list.length + ' market' + (list.length === 1 ? '' : 's') +
+          ' · ' + counts.all + ' DraftKings bets on this game' + (meta.truncated ? ' · large card, first 60 feed pages shown' : '') + '</div>' +
+          shown.map(function (x) {
+            return '<div class="dk-mk">' +
+              '<div class="dk-mk-head"><div><div class="dk-mk-title">' + esc(x.head.title) + '</div>' +
+                (x.head.sub ? '<div class="dk-mk-sub">' + esc(x.head.sub) + '</div>' : '') + '</div></div>' +
+              '<div class="dk-mk-sels">' + x.sels.map(function (o) { return dkOfferBtn(ev, x.g, o.sel, o.label); }).join('') + '</div>' +
+            '</div>';
+          }).join('') +
+          (list.length > shown.length
+            ? '<button class="btn wide dk-more" type="button" data-action="dk-market-more">SHOW MORE DRAFTKINGS BETS (' + (list.length - shown.length) + ' LEFT)</button>'
+            : '') +
+          '<p class="hub-prop-src">DraftKings prices from ESPN' + (hubStamp(hub.updated[s.id]) ? ' · priced ' + esc(hubStamp(hub.updated[s.id])) : '') +
+            ' · refreshes every 15s while open</p>';
+      }
+    }
+    body += '</div>';
+    var html = shell(esc(ev.away.abbr + ' @ ' + ev.home.abbr) + ' markets', 'DraftKings · real prices from ESPN', body);
+    if (sheetEl.__sig !== html) {
+      sheetEl.__sig = html;
+      sheetEl.innerHTML = html;
+      sheetRoot.classList.add('open');
+      sheetRoot.setAttribute('aria-hidden', 'false');
+    }
+    var nb = sheetEl.querySelector('.sheet-body');
+    if (nb) nb.scrollTop = keepScroll ? y : 0;
+    if (typing) {
+      var inp = document.getElementById('dkMarketSearch');
+      if (inp) {
+        inp.focus();
+        if (caret != null) { try { inp.setSelectionRange(caret, caret); } catch (e) {} }
+      }
+    }
+  }
+
+  function openBookOdds() {
+    var rows = BOOKS.map(function (b) {
+      var live = b.id === 'dk';
+      return '<div class="trend-row"><div><div class="trend-name">' + esc(b.name) + '</div>' +
+        '<div class="trend-meta">' + (live
+          ? 'Live DraftKings prices: main lines, player props, milestones, specials, team and game markets, and futures.'
+          : 'No live odds feed for this book. Open the book to see its current odds before you place a bet.') + '</div></div>' +
+        '<a class="btn sm" href="' + esc(b.url) + '" target="_blank" rel="noopener noreferrer">OPEN</a></div>';
+    }).join('');
+    var body = '<div class="wrap" style="padding-bottom:6px"><p class="muted" style="font-size:11px;line-height:1.5;margin:0">DegenKings takes no wagers. This feed carries real DraftKings prices only. Other books\' prices are not in the feed and are never guessed; TAIL copies your legs and opens your book so you can check its odds and place the bet.</p></div>' + rows;
+    state.sheet = { type: 'book-odds' };
+    openSheet(shell('Sportsbook odds', 'What each book shows in this app', body));
+  }
+
+  function hubLegButton(ev, kind, side, label, price) {
+    var p = Number(price);
+    if (!isFinite(p) || p === 0) return '';
+    var key = ev.id + ':' + kind + ':' + side;
+    var on = state.slip.legs.some(function (l) { return l.key === key; });
+    return '<button class="mk' + (on ? ' on' : '') + '" data-action="slip-add" data-game="' + esc(ev.id) +
+      '" data-kind="' + kind + '" data-side="' + side + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
+      esc(label) + '<i>' + esc(oddsLine(p)) + '</i></button>';
+  }
+
+  function hubMoveText(o) {
+    if (!o || !o.open) return '';
+    var parts = [];
+    if (o.open.awaySpread != null && o.awaySpread != null && Number(o.open.awaySpread) !== Number(o.awaySpread)) {
+      parts.push('spread ' + oddsLine(o.open.awaySpread) + ' to ' + oddsLine(o.awaySpread));
+    }
+    if (o.open.total != null && o.total != null && Number(o.open.total) !== Number(o.total)) {
+      parts.push('total ' + o.open.total + ' to ' + o.total);
+    }
+    return parts.join(' · ');
+  }
+
+  function hubPropsHTML(ev) {
+    var hub = state.slipHub;
+    var gid = ev.id;
+    if (hub.loading[gid] && !hub.markets[gid]) {
+      return '<div class="hub-prop-list"><div class="skeleton-row"><span></span><span></span><span></span></div></div>';
+    }
+    if (hub.errors[gid] && !hub.markets[gid]) {
+      return '<div class="hub-prop-list"><div class="hub-prop-err">' + esc(hub.errors[gid]) +
+        ' <button class="btn sm" data-action="slip-hub-props-retry" data-game="' + esc(gid) +
+        '" data-league="' + esc(ev.league) + '">TRY AGAIN</button></div></div>';
+    }
+    var groups = hub.markets[gid];
+    if (!groups) {
+      return '<div class="hub-prop-list"><div class="skeleton-row"><span></span><span></span><span></span></div></div>';
+    }
+    var meta = hub.marketMeta[gid] || {};
+    if (!groups.length) {
+      return '<div class="hub-prop-list"><p class="hub-mk-off" style="margin:0;text-align:left">ESPN has no DraftKings prop, milestone, special or team markets posted for this game. Main lines above are still live.</p></div>';
+    }
+    var list = groups.filter(function (g) { return g.category === 'props' && g.format === 'ou'; });
+    if (!list.length) {
+      return '<div class="hub-prop-list"><p class="hub-mk-off" style="margin:0 0 8px;text-align:left">No two-way player props posted for this game. Open ALL BETS for ' +
+        esc(String(meta.offerCount || 0)) + ' DraftKings markets.</p>' +
+        '<button class="btn sm primary" data-action="slip-hub-all" data-game="' + esc(gid) + '" data-league="' + esc(ev.league) + '">VIEW ALL BETS</button></div>';
+    }
+    list.sort(function (a, b) {
+      var an = hubAthleteName(gid, a.entityId), bn = hubAthleteName(gid, b.entityId);
+      if (an !== bn) return an.localeCompare(bn);
+      if (a.type !== b.type) return String(a.type).localeCompare(String(b.type));
+      return Number(a.line) - Number(b.line);
+    });
+    var shown = list.slice(0, 8);
+    var when = hubStamp(hub.updated[gid]);
+    var names = hub.names[gid] || {};
+    return '<div class="hub-prop-list">' +
+      shown.map(function (g) {
+        var p = names[String(g.entityId)];
+        var num = p ? (p.number || p.jersey || '') : '';
+        var tag = p ? ((num ? '#' + num + ' · ' : '') + p.team) : '';
+        return '<div class="hub-prop">' +
+          '<div class="hub-prop-head"><span>' + esc(hubAthleteName(gid, g.entityId)) + '</span><span class="hub-prop-team">' + esc(tag) + '</span></div>' +
+          '<div class="hub-prop-line">' + esc(g.type || '') + ' · ' + esc(String(g.lineText || g.line || '')) + '</div>' +
+          '<div class="hub-prop-odds">' + g.selections.map(function (sel) { return dkOfferBtn(ev, g, sel); }).join('') + '</div>' +
+        '</div>';
+      }).join('') +
+      '<div class="hub-props-row" style="border-top:0;padding-top:2px;margin-top:2px">' +
+        '<span class="hub-prop-src">Showing ' + shown.length + ' of ' + list.length + ' player prop markets' + (when ? ' · priced ' + esc(when) : '') + '</span>' +
+        '<button class="btn sm primary" data-action="slip-hub-all" data-game="' + esc(gid) + '" data-league="' + esc(ev.league) + '">ALL BETS</button>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function hubGameCard(ev) {
+    var o = hubOddsFor(ev);
+    var hub = state.slipHub;
+    var hasMain = o.awayML != null || o.homeML != null || o.awaySpread != null || o.homeSpread != null || o.total != null;
+    var isOpen = !!hub.open[ev.id];
+    var move = hubMoveText(o);
+    var mlBtns = hubLegButton(ev, 'ml', 'away', ev.away.abbr + ' ML', o.awayML) +
+      hubLegButton(ev, 'ml', 'home', ev.home.abbr + ' ML', o.homeML);
+    var spBtns = (o.awaySpread != null ? hubLegButton(ev, 'spread', 'away', ev.away.abbr + ' ' + oddsLine(o.awaySpread), o.awaySpreadOdds) : '') +
+      (o.homeSpread != null ? hubLegButton(ev, 'spread', 'home', ev.home.abbr + ' ' + oddsLine(o.homeSpread), o.homeSpreadOdds) : '');
+    var totBtns = (o.total != null ? hubLegButton(ev, 'total', 'over', 'Over ' + o.total, o.overOdds) : '') +
+      (o.total != null ? hubLegButton(ev, 'total', 'under', 'Under ' + o.total, o.underOdds) : '');
+    var markets =
+      '<div class="hub-mk-grid">' +
+        '<div class="hub-mk-col"><span class="hub-mk-k">MONEYLINE</span>' +
+          (mlBtns || '<span class="hub-mk-off">No price</span>') +
+        '</div>' +
+        '<div class="hub-mk-col"><span class="hub-mk-k">SPREAD</span>' +
+          (spBtns || '<span class="hub-mk-off">' + (hub.details[ev.id] && hub.details[ev.id].loading ? 'Loading…' : 'No price') + '</span>') +
+        '</div>' +
+        '<div class="hub-mk-col"><span class="hub-mk-k">TOTAL</span>' +
+          (totBtns || '<span class="hub-mk-off">' + (hub.details[ev.id] && hub.details[ev.id].loading ? 'Loading…' : 'No price') + '</span>') +
+        '</div>' +
+      '</div>';
+    var meta = hub.marketMeta[ev.id];
+    var metaText = meta
+      ? (meta.empty ? 'No prop card posted' : meta.offerCount + ' bets · ' + meta.groupCount + ' markets')
+      : 'Props · specials · futures';
+    var propsBlock = '<div class="hub-props-row">' +
+      '<div class="hub-mk-info"><span class="hub-props-hint">DRAFTKINGS MARKETS</span><span class="hub-mk-count">' + esc(metaText) + '</span></div>' +
+      '<div class="hub-mk-acts">' +
+        '<button class="btn sm" data-action="slip-hub-props" data-game="' + esc(ev.id) +
+          '" data-league="' + esc(ev.league) + '">' + (isOpen ? 'HIDE' : 'PROPS') + '</button>' +
+        '<button class="btn sm primary" data-action="slip-hub-all" data-game="' + esc(ev.id) +
+          '" data-league="' + esc(ev.league) + '">ALL BETS</button>' +
+      '</div>' +
+    '</div>' + (isOpen ? hubPropsHTML(ev) : '');
+    return '<div class="mk-game hub-game">' +
+      '<div class="mk-head"><span>' + esc(ev.away.abbr + ' @ ' + ev.home.abbr) + '</span>' +
+        '<span class="mk-when">' + esc(DK.clockLabel(ev.status)) + '</span></div>' +
+      '<div class="hub-game-meta">' +
+        '<span class="hub-league">' + leagueLogo(ev.league, 'xs') + esc(lgOf(ev.league).name) + '</span>' +
+        (ev.status.state === 'live' ? '<span class="badge b-red">LIVE</span>' : '') +
+        (move ? '<span class="hub-move">LINE MOVE · ' + esc(move) + '</span>' : '') +
+      '</div>' +
+      (hasMain ? markets : '<p class="hub-mk-off" style="margin:8px 0 0;text-align:left">No main lines posted for this game right now.</p>') +
+      propsBlock +
+    '</div>';
+  }
+
+  function futuresHTML() {
+    var hub = state.slipHub;
+    var lg = hub.futuresLeague || 'nba';
+    if (HUB_FUTURE_LEAGUES.indexOf(lg) === -1) lg = 'nba';
+    var cur = hub.futures[lg];
+    if (!cur) loadHubFutures(lg, false);
+    var chips = '<div class="chip-row" style="margin-top:10px">' + HUB_FUTURE_LEAGUES.map(function (id) {
+      return '<button class="pill' + (id === lg ? ' active' : '') + '" data-action="slip-hub-futures-league" data-v="' + id + '">' + esc(lgOf(id).name.toUpperCase()) + '</button>';
+    }).join('') + '</div>';
+    var body = '';
+    if (!cur || (cur.loading && !cur.data)) {
+      body = '<div class="skeleton-row"><span></span><span></span><span></span></div>';
+    } else if (cur.error && !cur.data) {
+      body = '<div class="hub-prop-err">' + esc(cur.error) + ' <button class="btn sm" data-action="slip-hub-futures-retry">TRY AGAIN</button></div>';
+    } else {
+      var d = cur.data || {};
+      var groups = d.groups || [];
+      if (!groups.length) {
+        body = '<div class="empty">ESPN has no DraftKings futures posted for ' + esc(lgOf(lg).name) + ' right now.</div>';
+      } else {
+        body = '<p class="hub-prop-src" style="margin:8px 0 4px">DraftKings futures · ' + esc(lgOf(lg).name) +
+          (d.seasonYear ? ' ' + esc(String(d.seasonYear)) + ' season' : '') + ' · ' + (d.marketCount || 0) +
+          ' prices on ' + groups.length + ' futures · refreshes every 30s</p>' +
+          groups.map(function (g) {
+            return '<div class="hub-fut-group">' +
+              '<div class="hub-fut-head"><span>' + esc(g.name || g.displayName || 'Futures') + '</span><span class="hub-fut-n">' + g.selections.length + '</span></div>' +
+              '<div class="dk-mk-sels hub-fut-sels">' + g.selections.map(function (sel) {
+                var key = 'dkf:' + lg + ':' + g.key + ':' + sel.key;
+                var on = false;
+                state.slip.legs.forEach(function (l) { if (l.key === key) on = true; });
+                return '<button class="mk dk-sel' + (on ? ' on' : '') + '" data-action="slip-dk-future-add" data-league="' + esc(lg) +
+                  '" data-group="' + esc(g.key) + '" data-sel="' + esc(sel.key) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
+                  '<span class="dk-sel-l">' + esc(sel.label) + '</span><i>' + esc(sel.text) + '</i></button>';
+              }).join('') + '</div>' +
+            '</div>';
+          }).join('') +
+          '<p class="hub-prop-src">DraftKings futures prices from ESPN · real prices, no estimates</p>';
+      }
+    }
+    return chips + '<div class="hub-fut-list">' + body + '</div>';
+  }
+
   function slipSection() {
+    var hub = state.slipHub;
     var legs = state.slip.legs;
-    var pickers = DK.store.events.filter(function (e) {
-      return e.odds && e.status.state !== 'final';
-    }).slice(0, 6).map(marketPicker).filter(Boolean).join('');
-    return '<section class="sec"><div class="sec-head"><div><h2 class="sec-title">UNIVERSAL SLIP</h2>' +
-        '<p class="sec-sub">Build from live lines, then send the legs your book carries</p></div>' +
-        (legs.length ? '<button class="sec-link" data-action="slip-clear">CLEAR</button>' : '') + '</div>' +
+    var view = hub.view === 'futures' ? 'futures' : 'games';
+    var events = DK.store.events.filter(function (e) {
+      return e.odds && e.status.state !== 'final' && (hub.league === 'all' || e.league === hub.league);
+    }).slice().sort(function (a, b) {
+      var sa = a.status.state === 'live' ? 0 : 1, sb = b.status.state === 'live' ? 0 : 1;
+      if (sa !== sb) return sa - sb;
+      return new Date(a.date || 0) - new Date(b.date || 0);
+    });
+    var at = DK.store.boardAt;
+    var leagues = DK.LEAGUE_IDS.filter(function (id) {
+      return id === hub.league || DK.store.events.some(function (e) {
+        return e.league === id && e.odds && e.status.state !== 'final';
+      });
+    });
+    var top = '<section class="sec"><div class="sec-head"><div><h2 class="sec-title">DEGENKINGS SPORTSBOOK</h2>' +
+        '<p class="sec-sub">Every DraftKings market · build a slip · tail it to your book</p></div>' +
+        '<button class="sec-link" data-action="open-books">BOOK: ' + esc(bookOf(state.book).short) + '</button></div>' +
+      '<p class="hub-note">Main lines are live market prices. Every DraftKings prop, milestone, special, team and game market and future in the ESPN feed is listed with its real DraftKings price. Other books\' odds are not in this feed. ' +
+        'DegenKings does not take wagers: TAIL copies the legs and opens your preferred book to place the bet.' +
+        (at ? ' <span class="hub-updated">Updated ' + esc(DK.relative(at)) + ' · ' +
+          (DK.store.live ? 'refreshes every ' + esc(pollText()) + 's' : 'live updates paused') + '</span>' : '') +
+      '</p>' +
+      '<div class="hub-books">' +
+        '<span class="hub-books-k">TAIL TO</span>' +
+        BOOKS.map(function (b) {
+          return '<button class="pill' + (b.id === state.book ? ' active' : '') + '" data-action="set-book" data-v="' + esc(b.id) + '">' + esc(b.short) + '</button>';
+        }).join('') +
+        '<button class="pill" data-action="open-book-odds">ODDS BY BOOK</button>' +
+      '</div>' +
       (legs.length
         ? slipCardHTML()
-        : '<div class="empty" style="padding:14px">No legs yet — add one from the board below.</div>') +
-      (pickers
-        ? '<div class="sec-head" style="margin-top:14px"><div><h3 class="sec-title" style="font-size:12.5px">ADD A LEG</h3>' +
-          '<p class="sec-sub">Live prices · tap again to remove</p></div></div>' + pickers
-        : '<div class="empty">No games with lines on the board right now.</div>') +
+        : '<div class="slipcard hub-empty"><div class="slipcard-k">YOUR SLIP</div>' +
+            '<div class="slipcard-t">No legs yet</div>' +
+            '<p class="muted" style="font-size:11px;margin:6px 0 0">Tap a price below to add a leg. Your preferred book is <b>' +
+              esc(bookOf(state.book).name) + '</b>.</p>' +
+            (state.savedSlips.length ? '<button class="btn sm" type="button" style="margin-top:10px" data-action="open-saved-slips">SAVED SLIPS (' + state.savedSlips.length + ')</button>' : '') +
+          '</div>') +
+      '<div class="hub-view-tabs">' +
+        '<button class="pill' + (view === 'games' ? ' active' : '') + '" data-action="slip-hub-view" data-v="games">GAMES &amp; PROPS</button>' +
+        '<button class="pill' + (view === 'futures' ? ' active' : '') + '" data-action="slip-hub-view" data-v="futures">FUTURES</button>' +
+      '</div>';
+    if (view === 'futures') return top + futuresHTML() + '</section>';
+    return top +
+      '<div class="chip-row" style="margin-top:10px">' +
+        ['all'].concat(leagues).map(function (id) {
+          var nm = id === 'all' ? 'ALL SPORTS' : lgOf(id).name.toUpperCase();
+          return '<button class="pill' + (hub.league === id ? ' active' : '') + '" data-action="slip-hub-league" data-v="' + esc(id) + '">' + esc(nm) + '</button>';
+        }).join('') +
+      '</div>' +
+      '<div class="hub-list">' +
+        (events.length
+          ? events.map(hubGameCard).join('')
+          : '<div class="empty">' + (DK.store.boardError ? 'The live board could not load. Try again shortly.' : 'No games with odds on the board right now.') + '</div>') +
+      '</div>' +
     '</section>';
   }
 
@@ -2381,7 +3173,9 @@
           '<div class="trend-meta">' + esc(r.leg.market) +
             (r.ok
               ? (r.leg.showOdds ? ' · ' + esc(oddsLine(r.leg.odds)) : '')
-              : (r.leg.estimated ? ' · model estimate; not a verified sportsbook offer' : ' · not offered on ' + esc(bk.name))) + '</div></div>' +
+              : (r.leg.estimated ? ' · model estimate; not a verified sportsbook offer'
+                : r.leg.onlyBook ? ' · DraftKings price only; tail this leg on DraftKings'
+                : ' · not offered on ' + esc(bk.name))) + '</div></div>' +
           '<span class="badge ' + (r.ok ? 'b-green' : 'b-dtd') + '">' + (r.ok ? 'AVAILABLE' : 'SKIPPED') + '</span>' +
         '</div>';
       }).join('') +
@@ -2397,7 +3191,7 @@
           '</div>' +
           (t.done
             ? '<div class="xfer-done">' +
-                '<div class="xfer-done-k">TRANSFERRED</div>' +
+                '<div class="xfer-done-k">LEGS COPIED FOR ' + esc(bk.short) + '</div>' +
                 '<div class="xfer-done-t">' + avail.length + ' of ' + t.slip.legs.length + ' legs on ' + esc(bk.name) + '</div>' +
                 '<div class="xfer-done-s">' + esc(oddsLine(toAmerican(dec))) + ' · $' + t.stake + ' pays $' + pays.toFixed(2) + '</div>' +
                 (skipped.length
@@ -2410,40 +3204,431 @@
                   esc(bk.name.toUpperCase()) + '</a>' +
                 '<button class="btn" data-action="close-sheet">DONE</button>' +
               '</div>'
-            : '<div class="wrap" style="margin-top:12px"><button class="btn wide primary" data-action="transfer-confirm">' +
-                'TRANSFER ' + avail.length + ' OF ' + t.slip.legs.length + ' LEGS TO ' + esc(bk.name.toUpperCase()) + '</button></div>')
+            : '<div class="wrap" style="margin-top:10px"><button class="btn wide primary" data-action="transfer-confirm">' +
+                'TAIL ' + avail.length + ' OF ' + t.slip.legs.length + ' LEGS TO ' + esc(bk.name.toUpperCase()) + '</button>' +
+                '<button class="btn wide" style="margin-top:8px" data-action="transfer-copy">COPY LEGS ONLY</button></div>')
         : '<div class="wrap" style="margin-top:12px"><div class="empty" style="padding:16px">None of these legs are offered on ' +
             esc(bk.name) + '. Pick another book above.</div></div>') +
       '<div class="wrap" style="margin-top:12px"><p class="muted" style="font-size:10px;line-height:1.5;margin:0">' +
-        'Leg availability is a sample model — no sportsbook API is connected. Open the book to place the legs it carries.</p></div>';
+        'DraftKings legs keep their real DraftKings price. Prices from other books are not in the live feed; open your book to check its current odds. Availability on other books is a sample model. Open the book to place the legs it carries.</p></div>';
 
-    openSheet(shell('Universal slip card', esc(t.slip.legs.length) + ' legs · ' + esc(bk.name), body));
+    openSheet(shell('Tail slip', esc(t.slip.legs.length) + ' legs · ' + esc(bk.name), body));
     if (y) {
       var body2 = sheetEl.querySelector('.sheet-body');
       if (body2) body2.scrollTop = y;
     }
   }
 
+  /* ==================================================================
+     SIDE BET SLIP DRAWER
+     A persistent right-side panel outside the tab views, so it survives
+     tab changes, game sheets and every live poll. Adding a leg slides it
+     in. It stays open until the reader slides it back or presses X (which
+     asks to confirm before anything is cleared).
+     ================================================================== */
+  var slipDrawerSig = null;
+
+  function openSlipDrawer() {
+    state.slipDrawer.open = true;
+    state.slipDrawer.confirm = false;
+  }
+
+  /* Current price for one slip leg: live market price for main lines, live
+     DraftKings price for a Slip Hub prop, or null when no live price is
+     loaded for it. */
+  function slipDrawerLegLive(leg) {
+    if (!leg) return null;
+    if (leg.dkFuture) {
+      var fh = state.slipHub.futures[leg.futureLeague];
+      var fdata = fh && fh.data;
+      var fg = null, fs = null;
+      ((fdata && fdata.groups) || []).forEach(function (g) { if (g.key === leg.futureGroup) fg = g; });
+      if (fg) fg.selections.forEach(function (s) { if (s.key === leg.futureSel) fs = s; });
+      if (!fs) return null;
+      return { price: Number(fs.odds), lineMoved: false };
+    }
+    if (leg.dkGame) {
+      var hit = hubFindMarketForLeg(leg);
+      if (!hit || !hit.s) return null;
+      var lineNow = hit.m.lineText || hit.s.lineText || '';
+      return {
+        price: Number(hit.s.odds),
+        line: hit.m.line != null ? hit.m.line : hit.s.line,
+        lineText: lineNow,
+        lineMoved: !!(leg.dkLineText && lineNow && String(lineNow) !== String(leg.dkLineText))
+      };
+    }
+    if (leg.propGame) {
+      if (!leg.propId) return null;
+      var rows = state.slipHub.props[leg.propGame];
+      if (!rows) return null;
+      var exact = null, nearest = null;
+      rows.forEach(function (m) {
+        if (String(m.id) !== String(leg.propId)) return;
+        if (String(m.type) !== String(leg.propType)) return;
+        if (Number(m.line) === Number(leg.propLine)) exact = m;
+        if (!nearest || Math.abs(Number(m.line) - Number(leg.propLine)) < Math.abs(Number(nearest.line) - Number(leg.propLine))) nearest = m;
+      });
+      var pick = exact || nearest;
+      if (!pick) return null;
+      var p = leg.propSide === 'under' ? pick.under : pick.over;
+      if (p == null || !isFinite(Number(p))) return null;
+      return { price: Number(p), line: pick.line, lineMoved: Number(pick.line) !== Number(leg.propLine) };
+    }
+    return tailLegPrice(leg);
+  }
+
+  function slipLegKind(l) {
+    if (!l) return 'live';
+    if (l.estimated) return 'est';
+    if (l.dkFuture) return 'future';
+    if (l.onlyBook === 'dk') return 'dk';
+    return 'live';
+  }
+  function slipLegSource(l) {
+    var k = slipLegKind(l);
+    return k === 'est' ? 'MODEL ESTIMATE' : k === 'future' ? 'DRAFTKINGS FUTURES' : k === 'dk' ? 'DRAFTKINGS' : 'LIVE MARKET';
+  }
+
+  function slipDrawerHTML() {
+    var legs = state.slip.legs;
+    var stake = state.slip.stake || 100;
+    var confirm = !!state.slipDrawer.confirm;
+    var bk = bookOf(state.book);
+    var head = '<div class="sd-head">' +
+      (confirm ? '' : '<button class="sd-btn" type="button" data-action="slip-drawer-min" aria-label="Slide bet slip away">›</button>') +
+      '<div class="sd-title"><div class="sd-k">BET SLIP</div>' +
+        '<div class="sd-t">' + legs.length + (legs.length === 1 ? ' leg' : ' legs') + '</div>' +
+        '<div class="sd-sub">' + esc(bk.name) + ' · live prices</div></div>' +
+      '<button class="sd-btn sd-x" type="button" data-action="slip-drawer-x" aria-label="' +
+        (confirm ? 'Cancel clear' : 'Clear bet slip') + '">✕</button>' +
+    '</div>';
+    if (confirm) {
+      return head + '<div class="sd-body" id="slipDrawerBody"><div class="sd-confirm">' +
+          '<div class="sd-confirm-k">CLEAR BET SLIP?</div>' +
+          '<div class="sd-confirm-t">' + (legs.length
+            ? 'This removes all ' + legs.length + ' ' + (legs.length === 1 ? 'leg' : 'legs') + ' and closes the slip.'
+            : 'The slip is empty. Closing hides it until you add a pick or tap the slip tab.') +
+            (state.savedSlips.length ? ' Saved slips stay saved.' : '') + '</div>' +
+          '<div class="sd-confirm-btns">' +
+            '<button class="btn wide" type="button" data-action="slip-drawer-keep">KEEP SLIP</button>' +
+            '<button class="btn wide primary" type="button" data-action="slip-drawer-clear">' +
+              (legs.length ? 'CLEAR &amp; CLOSE SLIP' : 'CLOSE SLIP') + '</button>' +
+          '</div></div></div>' +
+        '<div class="sd-foot"><p class="sd-foot-note">Nothing is cleared until you confirm.</p></div>';
+    }
+    if (!legs.length) {
+      return head + '<div class="sd-body" id="slipDrawerBody"><div class="sd-empty">' +
+          '<div class="sd-empty-k">NO PICKS YET</div>' +
+          '<p>Tap any odds to add a leg. Your picks stay here while you move around the app.</p>' +
+          '<button class="btn sm" type="button" data-action="slip-goto-hub">OPEN SLIP HUB</button>' +
+          (state.savedSlips.length ? '<div style="margin-top:8px"><button class="btn wide" type="button" data-action="open-saved-slips">SAVED SLIPS (' + state.savedSlips.length + ')</button></div>' : '') +
+        '</div></div>';
+    }
+    var livePriced = 0, priced = 0, dec = 1, hasEst = false;
+    var rows = legs.map(function (l) {
+      var now = slipDrawerLegLive(l);
+      var isLive = !!(now && now.price != null);
+      var price = isLive ? Number(now.price) : l.odds;
+      if (isLive) livePriced++;
+      if (price != null) { priced++; dec *= toDecimal(price); }
+      if (l.estimated) hasEst = true;
+      var postedDec = l.odds != null ? toDecimal(l.odds) : null;
+      var nowDec = isLive ? toDecimal(now.price) : null;
+      var up = nowDec != null && postedDec != null && nowDec > postedDec;
+      var down = nowDec != null && postedDec != null && nowDec < postedDec;
+      var kind = slipLegKind(l);
+      var src = slipLegSource(l);
+      var lineNote = '';
+      if (now && now.lineMoved && (now.lineText || now.line != null)) {
+        lineNote = l.kind === 'spread' ? ' · line now ' + esc(oddsLine(now.line)) : ' · line now ' + esc(String(now.lineText != null && now.lineText !== '' ? now.lineText : now.line));
+      }
+      return '<div class="sd-leg sd-leg-' + kind + '">' +
+        '<div class="sd-leg-main">' +
+          '<div class="sd-leg-game">' + esc(l.game || 'Selection') + '</div>' +
+          '<div class="sd-leg-mk">' + esc(l.market || '') + '</div>' +
+          '<div class="sd-leg-src">' + esc(src) + (isLive ? ' · LIVE' : ' · POSTED') + lineNote + '</div>' +
+        '</div>' +
+        '<div class="sd-leg-px">' +
+          (isLive
+            ? ((Number(now.price) !== Number(l.odds)) ? '<span class="sd-was">' + esc(oddsLine(l.odds)) + '</span>' : '') +
+              '<span class="sd-now' + (up ? ' up' : down ? ' down' : '') + '">' + esc(oddsLine(now.price)) + '</span>'
+            : '<span class="sd-now">' + esc(oddsLine(l.odds)) + '</span>' +
+              '<span class="sd-was" style="text-decoration:none">' + (l.estimated ? 'est.' : 'posted') + '</span>') +
+        '</div>' +
+        '<button class="sd-leg-x" type="button" data-action="slip-remove" data-key="' + esc(l.key) + '" aria-label="Remove leg">✕</button>' +
+      '</div>';
+    }).join('');
+    var complete = priced === legs.length && legs.length > 0;
+    var pays = complete ? stake * dec : 0;
+    var body = '<div class="sd-list">' + rows + '</div>' +
+      (livePriced < legs.length
+        ? '<p class="sd-note">' + (legs.length - livePriced) + ' leg' + (legs.length - livePriced === 1 ? '' : 's') +
+          ' show the posted price: no live price is loaded for ' + (legs.length - livePriced === 1 ? 'it' : 'them') + ' right now.</p>'
+        : '') +
+      '<div class="sd-stakes">' +
+        SLIP_STAKES.map(function (s) {
+          return '<button class="pill' + (stake === s ? ' active' : '') + '" type="button" data-action="slip-stake" data-v="' + s + '">$' + s + '</button>';
+        }).join('') +
+      '</div>' +
+      '<div class="sd-sum">' +
+        '<div><span class="xfer-k">' + (hasEst ? 'EST. TOTAL ODDS' : 'TOTAL ODDS') + '</span><b style="color:var(--gold)">' +
+          (complete ? esc(oddsLine(toAmerican(dec))) : '—') + '</b></div>' +
+        '<div><span class="xfer-k">$' + stake + ' pays</span><b style="color:var(--green)">' +
+          (complete ? '$' + pays.toFixed(2) : '—') + '</b></div>' +
+      '</div>' +
+      (hasEst ? '<p class="sd-note">Model prop lines and assumed -110 odds are estimates, not sportsbook offers.</p>' : '');
+    var foot = '<div class="sd-save-row">' +
+        '<button class="btn sm" type="button" data-action="slip-save-later">SAVE FOR LATER</button>' +
+        (state.savedSlips.length ? '<button class="btn sm" type="button" data-action="open-saved-slips">SAVED SLIPS (' + state.savedSlips.length + ')</button>' : '') +
+      '</div>' +
+      '<div class="sd-books">' +
+        '<span class="hub-books-k">TAIL TO</span>' +
+        BOOKS.map(function (b) {
+          return '<button class="pill' + (b.id === state.book ? ' active' : '') + '" type="button" data-action="set-book" data-v="' + esc(b.id) + '">' + esc(b.short) + '</button>';
+        }).join('') +
+      '</div>' +
+      '<button class="btn wide primary" type="button" data-action="slip-tail">TAIL ON ' + esc(bk.short) + '</button>' +
+      '<p class="sd-foot-note">Legs are copied and your book opens. DegenKings takes no wagers.</p>';
+    return head + '<div class="sd-body" id="slipDrawerBody">' + body + '</div>' +
+      '<div class="sd-foot">' + foot + '</div>';
+  }
+
+  /* Saved slips: each one keeps a copy of every leg, its posted price and the
+     stake. They stay on this device so the reader can load, tail or remove
+     them later, including after the active slip is cleared. */
+  function savedSlipSignature(legs, stake) {
+    return String(stake == null ? 100 : stake) + '|' + (legs || []).map(function (l) {
+      return String(l.key || '') + ':' + String(l.odds == null ? '' : l.odds);
+    }).join(',');
+  }
+  function legEventId(l) {
+    if (!l) return '';
+    if (l.dkGame) return String(l.dkGame);
+    if (l.propGame) return String(l.propGame);
+    var eid = String(l.key || '').split(':')[0];
+    return /^\d+$/.test(eid) ? eid : '';
+  }
+  function savedSlipEventIds(sp) {
+    var ids = [], seen = {};
+    ((sp && sp.legs) || []).forEach(function (l) {
+      var id = legEventId(l);
+      if (id && !seen[id]) { seen[id] = 1; ids.push(id); }
+    });
+    return ids;
+  }
+  /* A saved slip is done when every game on it is live or final. If a game
+     has left the board, its saved start time is the fallback. A futures-only
+     slip has no game and stays until the reader removes it. */
+  function savedSlipStarted(sp) {
+    var ids = savedSlipEventIds(sp);
+    if (!ids.length) return false;
+    return ids.every(function (id) {
+      var ev = DK.findEvent(id);
+      if (ev) return !!(ev.status && (ev.status.state === 'live' || ev.status.state === 'final'));
+      var start = null;
+      (sp.legs || []).forEach(function (l) {
+        if (legEventId(l) !== id || !l.eventStart) return;
+        var t = new Date(l.eventStart).getTime();
+        if (isFinite(t)) start = t;
+      });
+      return start != null && Date.now() >= start;
+    });
+  }
+  function stampLegStarts(legs) {
+    (legs || []).forEach(function (l) {
+      var id = legEventId(l);
+      var ev = id ? DK.findEvent(id) : null;
+      if (ev && ev.status && ev.status.start) l.eventStart = ev.status.start;
+    });
+    return legs;
+  }
+  function pruneSavedSlips() {
+    if (!state.savedSlips.length || !DK.store.boardAt) return;
+    var keep = [], removed = 0;
+    state.savedSlips.forEach(function (sp) {
+      if (savedSlipStarted(sp)) removed++;
+      else keep.push(sp);
+    });
+    if (!removed) return;
+    if (!persistSavedSlips(keep)) return;
+    state.savedSlips = keep;
+    if (state.sheet && state.sheet.type === 'saved-slips') {
+      state.sheet.loadId = null;
+      state.sheet.removeId = null;
+      renderSavedSlipsSheet(true);
+    }
+    renderSlipDrawer();
+    toast(removed === 1 ? 'Saved slip removed · game is live' : removed + ' saved slips removed · games are live');
+  }
+  function findSavedSlip(id) {
+    var hit = null;
+    state.savedSlips.forEach(function (sp) { if (String(sp.id) === String(id)) hit = sp; });
+    return hit;
+  }
+  function savedSlipWhen(at) {
+    if (!at) return '';
+    var d = new Date(Number(at));
+    if (isNaN(d.getTime())) return '';
+    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' · ' +
+      d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  }
+  function savedSlipLegsHTML(sp) {
+    return '<div class="saved-legs">' + sp.legs.map(function (l) {
+      var kind = slipLegKind(l);
+      return '<div class="saved-leg saved-leg-' + kind + '"><div><div class="saved-leg-game">' + esc(l.game || 'Selection') + '</div>' +
+        '<div class="saved-leg-mk">' + esc(l.market || '') + '</div></div>' +
+        '<div class="saved-leg-px">' + esc(oddsLine(l.odds)) + '<span class="saved-leg-src">' + esc(slipLegSource(l)) + '</span></div></div>';
+    }).join('') + '</div>';
+  }
+  function saveSlipForLater() {
+    var legs = state.slip.legs;
+    if (!legs.length) { toast('Add a leg first'); return; }
+    var stake = savedSlipStake(state.slip);
+    var sig = savedSlipSignature(legs, stake);
+    for (var i = 0; i < state.savedSlips.length; i++) {
+      if (savedSlipSignature(state.savedSlips[i].legs, savedSlipStake(state.savedSlips[i])) === sig) {
+        toast('This slip is already saved');
+        return;
+      }
+    }
+    var sp = {
+      id: 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      at: Date.now(),
+      stake: stake,
+      legs: stampLegStarts(copyLegs(legs))
+    };
+    if (savedSlipStarted(sp)) { toast('This game has started. Saved slips are for upcoming games.'); return; }
+    var next = [sp].concat(state.savedSlips).slice(0, SAVED_SLIPS_MAX);
+    if (!persistSavedSlips(next)) { toast('Could not save the slip. Device storage is full.'); return; }
+    state.savedSlips = next;
+    softRender();
+    toast('Saved for later · ' + legs.length + (legs.length === 1 ? ' leg' : ' legs'));
+  }
+  function loadSavedSlip(sp) {
+    if (!sp || !sp.legs || !sp.legs.length) { toast('That saved slip is empty'); return; }
+    var copy = copyLegs(sp.legs);
+    state.slip.legs = copy;
+    state.slip.stake = savedSlipStake(sp);
+    if (state.sheet && state.sheet.type === 'saved-slips') closeSheet();
+    openSlipDrawer();
+    hubTick();
+    render();
+    toast('Saved slip loaded · ' + copy.length + (copy.length === 1 ? ' leg' : ' legs'));
+  }
+  function openSavedSlips() {
+    if (watchedGameId) { DK.unwatchGame(watchedGameId); watchedGameId = null; }
+    stopTailPoll();
+    stopDkPoll();
+    state.sheet = { type: 'saved-slips', loadId: null, removeId: null };
+    sheetEl.__sig = null;
+    renderSavedSlipsSheet(false);
+  }
+  function renderSavedSlipsSheet(keepScroll) {
+    var s = state.sheet;
+    if (!s || s.type !== 'saved-slips') return;
+    var bodyEl = sheetEl.querySelector('.sheet-body');
+    var y = keepScroll && bodyEl ? bodyEl.scrollTop : 0;
+    var list = state.savedSlips || [];
+    var body = '<div class="saved-sheet">' +
+      '<p class="hub-note" style="margin:0 0 8px">Saved slips stay on this device and keep every leg, its price and its stake. A saved slip is removed when every game on it is live or final. Futures-only slips stay until you remove them. Load one to put the legs back in the bet slip, or tail it to your book. DegenKings takes no wagers.</p>';
+    if (!list.length) {
+      body += '<div class="empty" style="padding:18px">No saved slips yet. Build a slip, then tap SAVE FOR LATER.</div>';
+    } else {
+      body += '<div class="saved-list">' + list.map(function (sp) {
+        var stake = savedSlipStake(sp);
+        var dec = combinedDecimal(sp.legs);
+        var est = sp.legs.some(function (l) { return l.estimated; });
+        var total = dec > 1 ? oddsLine(toAmerican(dec)) : '—';
+        var when = savedSlipWhen(sp.at);
+        var meta = (when ? 'Saved ' + esc(when) + ' · ' : '') + '$' + esc(String(stake)) +
+          ' · <b class="saved-odds">' + (est ? 'EST. TOTAL ODDS ' : 'TOTAL ODDS ') + esc(total) + '</b>';
+        var html = '<div class="saved-slip">' +
+          '<div class="saved-top"><div><div class="saved-title">' + sp.legs.length + '-leg slip</div>' +
+            '<div class="saved-meta">' + meta + '</div></div><span class="badge b-gold saved-badge">SAVED</span></div>' +
+          savedSlipLegsHTML(sp);
+        if (String(s.removeId) === String(sp.id)) {
+          html += '<div class="saved-confirm"><div class="saved-confirm-t">Remove this saved slip? Its legs and stake will be deleted from this device. This cannot be undone.</div>' +
+            '<div class="saved-confirm-btns"><button class="btn sm" type="button" data-action="saved-slip-remove-no">CANCEL</button>' +
+            '<button class="btn sm primary" type="button" data-action="saved-slip-remove-yes" data-id="' + esc(sp.id) + '">REMOVE SLIP</button></div></div>';
+        } else if (String(s.loadId) === String(sp.id)) {
+          html += '<div class="saved-confirm"><div class="saved-confirm-t">Replace your current ' + state.slip.legs.length +
+            '-leg slip with this saved slip? Your current legs will be removed.</div>' +
+            '<div class="saved-confirm-btns"><button class="btn sm" type="button" data-action="saved-slip-load-no">KEEP CURRENT</button>' +
+            '<button class="btn sm primary" type="button" data-action="saved-slip-load-yes" data-id="' + esc(sp.id) + '">LOAD SAVED SLIP</button></div></div>';
+        } else {
+          html += '<div class="saved-acts">' +
+            '<button class="btn sm primary" type="button" data-action="saved-slip-load" data-id="' + esc(sp.id) + '">LOAD TO SLIP</button>' +
+            '<button class="btn sm" type="button" data-action="saved-slip-tail" data-id="' + esc(sp.id) + '">TAIL</button>' +
+            '<button class="btn sm danger" type="button" data-action="saved-slip-remove" data-id="' + esc(sp.id) + '">REMOVE</button></div>';
+        }
+        return html + '</div>';
+      }).join('') + '</div>';
+    }
+    body += '</div>';
+    var html = shell('Saved slips', list.length + (list.length === 1 ? ' slip' : ' slips') + ' on this device', body);
+    if (sheetEl.__sig !== html) {
+      sheetEl.__sig = html;
+      sheetEl.innerHTML = html;
+    }
+    sheetRoot.classList.add('open');
+    sheetRoot.setAttribute('aria-hidden', 'false');
+    var nb = sheetEl.querySelector('.sheet-body');
+    if (nb) nb.scrollTop = keepScroll ? y : 0;
+  }
+
+  function renderSlipDrawer() {
+    var root = document.getElementById('slipDrawerRoot');
+    var el = document.getElementById('slipDrawer');
+    if (!root || !el) return;
+    var open = !!state.slipDrawer.open;
+    var legs = state.slip.legs;
+    var html = slipDrawerHTML();
+    /* Keep the drawer scroll where the reader left it while prices tick. */
+    var bodyEl = document.getElementById('slipDrawerBody');
+    var y = bodyEl ? bodyEl.scrollTop : 0;
+    if (html !== slipDrawerSig) {
+      slipDrawerSig = html;
+      el.innerHTML = html;
+      if (y) {
+        var nb = document.getElementById('slipDrawerBody');
+        if (nb) nb.scrollTop = y;
+      }
+    }
+    root.classList.toggle('open', open);
+    root.classList.toggle('confirm', !!state.slipDrawer.confirm);
+    root.setAttribute('aria-hidden', open ? 'false' : 'true');
+    var railCount = document.getElementById('slipRailCount');
+    var railOdds = document.getElementById('slipRailOdds');
+    if (railCount) railCount.textContent = String(legs.length);
+    if (railOdds) {
+      var dec = 1, n = 0;
+      legs.forEach(function (l) {
+        var now = slipDrawerLegLive(l);
+        var p = now && now.price != null ? now.price : l.odds;
+        if (p != null) { n++; dec *= toDecimal(p); }
+      });
+      railOdds.textContent = legs.length && n === legs.length ? oddsLine(toAmerican(dec)) : (legs.length ? 'OPEN' : '—');
+    }
+  }
+
   /* ------------------------------------------------------------------- PLUS */
-  function viewPlus() {
-    loadSharedSlips();
-    return '<section class="hero wrap"><div class="hero-k">SHARE</div>' +
-        '<h1 class="hero-t">Post a slip</h1>' +
-        '<p class="hero-s">Drop a pick and it lands in the community feed</p></section>' +
-      '<div class="composer">' +
+  function feedComposer() {
+    return '<div class="composer">' +
         '<div class="post-head">' +
           '<span class="face" style="width:34px;height:34px;background:linear-gradient(140deg,var(--gold),var(--magenta))">DR</span>' +
           '<div class="post-who"><div class="post-name">degenking_rj</div><div class="post-sub">Posting to the community feed</div></div>' +
         '</div>' +
-        '<textarea id="composerText" class="textarea" rows="4" placeholder="What are you playing tonight?"></textarea>' +
+        '<textarea id="composerText" class="textarea" rows="3" placeholder="What are you playing tonight?"></textarea>' +
         '<div class="composer-row">' +
           '<button class="btn sm" data-action="open-books">BOOK: ' + esc(bookOf(state.book).short) + '</button>' +
           '<button class="btn primary" data-action="post-slip" style="flex:1">POST TO FEED</button>' +
         '</div>' +
-      '</div>' +
-      dkImportSection() +
-      slipSection() +
-      '<section class="sec"><div class="sec-head"><div><h2 class="sec-title">LIVE GAMES TO TAIL</h2>' +
+      '</div>';
+  }
+
+  function tailGamesSection() {
+    return '<section class="sec"><div class="sec-head"><div><h2 class="sec-title">LIVE GAMES TO TAIL</h2>' +
         '<p class="sec-sub">Tap for lines, box score and win probability</p></div></div>' +
         (DK.store.events.filter(function (e) { return e.status.state !== 'final'; }).slice(0, 6).map(function (ev) {
           return '<div class="trend-row" data-action="open-game" data-game="' + esc(ev.id) + '" data-league="' + esc(ev.league) + '" data-gtab="stats">' +
@@ -2454,6 +3639,22 @@
             '<span class="badge b-cyan">' + leagueLogo(ev.league, 'chip') + esc(lgOf(ev.league).name) + '</span></div>';
         }).join('') || '<div class="empty">No games on the board.</div>') +
       '</section>';
+  }
+
+  function viewPlus() {
+    loadSharedSlips();
+    var hub = state.slipHub;
+    var tab = hub.tab === 'post' ? 'post' : 'book';
+    return '<section class="hero wrap"><div class="hero-k">SPORTSBOOK</div>' +
+        '<h1 class="hero-t">Slip Hub</h1>' +
+        '<p class="hero-s">Build a bet on live odds, or post a slip from your book · tail it in one tap</p></section>' +
+      '<div class="hub-tabs" role="tablist" aria-label="Slip Hub">' +
+        '<button role="tab" aria-selected="' + (tab === 'book' ? 'true' : 'false') + '" class="' + (tab === 'book' ? 'on' : '') + '" data-action="slip-hub-tab" data-v="book">DEGENKINGS SPORTSBOOK</button>' +
+        '<button role="tab" aria-selected="' + (tab === 'post' ? 'true' : 'false') + '" class="' + (tab === 'post' ? 'on' : '') + '" data-action="slip-hub-tab" data-v="post">POST A SLIP</button>' +
+      '</div>' +
+      (tab === 'post'
+        ? feedComposer() + dkImportSection() + tailGamesSection()
+        : slipSection());
   }
 
   /* ---------------------------------------------------------------- CAPPERS */
@@ -2525,8 +3726,8 @@
         '<div class="kpi"><div class="kpi-k">Odds source</div><div class="kpi-v" style="font-size:15px">' + esc(bookOf(state.book).name) + '</div><div class="kpi-s">live feed</div></div>' +
       '</div>' +
       (state.tickets.length
-        ? '<section class="sec"><div class="sec-head"><div><h2 class="sec-title">TRANSFERRED SLIPS</h2>' +
-            '<p class="sec-sub">Sent from the universal slip card this session</p></div></div>' +
+        ? '<section class="sec"><div class="sec-head"><div><h2 class="sec-title">TAILED SLIPS</h2>' +
+            '<p class="sec-sub">Copied for a book from Slip Hub this session</p></div></div>' +
             state.tickets.map(function (tk) {
               var b = bookOf(tk.book);
               return '<article class="bet">' +
@@ -2537,7 +3738,7 @@
                     esc(oddsLine(tk.odds)) + '</small></div>' +
                 '</div>' +
                 '<div class="bet-bar"><i style="width:22%;background:var(--gold)"></i></div>' +
-                '<div class="bet-meta" style="margin-top:6px;color:var(--green)">Transferred · $' + tk.stake +
+                '<div class="bet-meta" style="margin-top:6px;color:var(--green)">Legs copied · $' + tk.stake +
                   ' pays $' + tk.pays.toFixed(2) + '</div>' +
               '</article>';
             }).join('') + '</section>'
@@ -2570,11 +3771,13 @@
   var watchedGameId = null;
 
   function openSheet(html) {
+    stopDkPoll();
     /* leaving a game for another sheet: stop its live poll */
     if (watchedGameId && !(state.sheet && state.sheet.type === 'game')) {
       DK.unwatchGame(watchedGameId);
       watchedGameId = null;
     }
+    sheetEl.__sig = null;
     sheetEl.innerHTML = html;
     sheetRoot.classList.add('open');
     sheetRoot.setAttribute('aria-hidden', 'false');
@@ -2588,8 +3791,9 @@
        list it was opened from instead of all the way out to the board. */
     if (sheet && sheet.previous) {
       state.sheet = sheet.previous;
-      if (sheet.type === 'ufc') renderUfc();
-      else if (sheet.type === 'boxing') renderBoxing();
+      if (sheet.type === 'ufc') renderUfc(true);
+      else if (sheet.type === 'boxing') renderBoxing(true);
+      else if (sheet.type === 'compare') renderGameSheet();
       return;
     }
     if (watchedGameId) {
@@ -2597,6 +3801,7 @@
       watchedGameId = null;
     }
     stopTailPoll();
+    stopDkPoll();
     sheetRoot.classList.remove('open');
     sheetRoot.setAttribute('aria-hidden', 'true');
     state.sheet = null;
@@ -2611,15 +3816,83 @@
   }
 
   /* ------------------------------------------------------------- GAME SHEET */
+  /* The game pages, in the order a reader needs them: this game, the market,
+     the two teams, the players, the trends and the table. Each page holds its
+     own small pills, so a page never grows into one long scroll. */
   var GAME_TABS = [
-    ['stats', 'TEAM STATS'], ['lines', 'LINES'], ['players', 'PLAYERS'], ['slips', 'BET SLIPS'], ['trends', 'TRENDS'],
-    ['matchup', 'MATCHUP'], ['rankings', 'RANKINGS'], ['scout', 'AI SCOUT']
+    ['matchup', 'MATCHUP'], ['market', 'MARKET &amp; TRENDS'], ['team', 'TEAM ANALYTICS'],
+    ['players', 'PLAYER DATA'], ['trends', 'TRENDS'], ['standings', 'STANDINGS'],
+    ['slips', 'MY SLIP']
   ];
+  /* A link saved before the pages were renamed still opens the right page. */
+  var GAME_ALIAS = {
+    stats: 'matchup', box: 'players', players: 'players', lines: 'market',
+    scout: 'matchup', rankings: 'standings', totals: 'market'
+  };
+  var GAME_SUBS = {
+    matchup: [['h2h', 'Head to head'], ['ai', 'AI read']],
+    market: [['ats', 'Against the Spread (ATS)'], ['tot', 'Totals (O/U)'], ['mv', 'Lines &amp; odds']],
+    players: [['qb', 'QB'], ['rb', 'RB'], ['wr', 'WR/TE'], ['def', 'DEF / K'], ['tr', 'Trends']],
+    standings: [['conf', 'Conference'], ['div', 'Division'], ['play', 'Playoff Picture']]
+  };
+  var GAME_SUB_DEFAULT = { matchup: 'h2h', market: 'ats', players: 'qb', standings: 'conf' };
+  /* The timeframe sits under the head on every page. TEAM ANALYTICS reads it,
+     so a tap there always shows the window that was picked. */
+  var GAME_TF = ['L5', 'L10', 'Season', 'H2H', 'Home/Away'];
+  function gameTf(s) {
+    var v = s && s.tf;
+    return GAME_TF.indexOf(v) >= 0 ? v : 'Season';
+  }
+  function timeframeBar(s) {
+    var cur = gameTf(s);
+    return '<div class="gseg" role="group" aria-label="Timeframe">' + GAME_TF.map(function (v) {
+      return '<button class="' + (cur === v ? 'on' : '') + '" data-action="game-tf" data-v="' + v + '">' +
+        (v === 'Home/Away' ? 'Home/Away' : v) + '</button>';
+    }).join('') + '</div>';
+  }
+
+  function gameTab(id) {
+    var v = GAME_ALIAS[id] || id || 'matchup';
+    for (var i = 0; i < GAME_TABS.length; i++) if (GAME_TABS[i][0] === v) return v;
+    return 'matchup';
+  }
+  /* Which pill a page is showing. A stored value that is no longer a pill
+     falls back to the page's own first pill. */
+  function gameSubFor(s, tab, list) {
+    list = list || GAME_SUBS[tab] || [];
+    if (!list.length) return '';
+    var v = s && s.gsub ? s.gsub[tab] : '';
+    for (var i = 0; i < list.length; i++) if (list[i][0] === v) return v;
+    return GAME_SUB_DEFAULT[tab] && tab !== 'players' ? GAME_SUB_DEFAULT[tab] : list[0][0];
+  }
+  function gameSub(s, tab) {
+    return gameSubFor(s, tab);
+  }
+  function gameNav(s) {
+    var cur = gameTab(s.tab);
+    return '<div class="gnav" role="tablist">' + GAME_TABS.map(function (t) {
+      return '<button role="tab" class="' + (cur === t[0] ? 'on' : '') + '" data-action="game-tab" data-v="' +
+        t[0] + '">' + t[1] + '</button>';
+    }).join('') + '</div>';
+  }
+  function gamePills(s, tab, list) {
+    list = list || GAME_SUBS[tab];
+    if (!list) return '';
+    var cur = gameSubFor(s, tab, list);
+    return '<div class="gpills">' + list.map(function (p) {
+      return '<button class="' + (cur === p[0] ? 'on' : '') + '" data-action="game-sub" data-tab="' + tab +
+        '" data-v="' + p[0] + '">' + p[1] + '</button>';
+    }).join('') + '</div>';
+  }
 
   function openGame(id, league, tab, name) {
     if (league === 'ufc') { openUfc('hub'); return; }
     if (!id) { toast('Pick a game first'); return; }
-    state.sheet = { type: 'game', id: id, league: league, tab: tab || 'stats', name: name || '', loading: true };
+    var gsub = {};
+    if (tab === 'lines') gsub.market = 'mv';
+    if (tab === 'totals') gsub.market = 'tot';
+    if (tab === 'scout') gsub.matchup = 'ai';
+    state.sheet = { type: 'game', id: id, league: league, tab: gameTab(tab), gsub: gsub, name: name || '', loading: true };
     renderGameSheet();
     DK.loadGame(league, id).then(function () {
       if (!state.sheet || state.sheet.type !== 'game' || state.sheet.id !== id) return;
@@ -2664,10 +3937,73 @@
     };
   }
 
-  function teamLink(base, t) {
-    return '<em class="lname" role="button" tabindex="0" data-action="open-team" data-id="' + esc(t.id) +
+  /* Season record as a small tag, or nothing when the feed has no record. */
+  function recTag(rec, cls) {
+    var s = String(rec || '').trim();
+    if (!s) return '';
+    return '<span class="' + (cls || 'rec') + '">' + esc(s) + '</span>';
+  }
+
+  function teamLink(base, t, tint) {
+    return '<em class="lname" role="button" tabindex="0"' + (tint ? ' style="color:' + tint + '"' : '') +
+      ' data-action="open-team" data-id="' + esc(t.id) +
       '" data-abbr="' + esc(t.abbr) + '" data-league="' + esc(base.league) +
       '" data-name="' + esc(t.name || t.abbr) + '">' + esc(t.abbr) + '</em>';
+  }
+
+  /* A team colour dark enough to disappear on a near-black panel (Boise navy)
+     is blended towards white until it reads, so a label or a bar segment stays
+     legible. Colours that are already light pass through untouched. */
+  function liftForDark(c) {
+    var hex = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(c);
+    var rgb = /^rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)$/.exec(c);
+    var r, g, b;
+    if (hex) { r = parseInt(hex[1], 16); g = parseInt(hex[2], 16); b = parseInt(hex[3], 16); }
+    else if (rgb) { r = Number(rgb[1]); g = Number(rgb[2]); b = Number(rgb[3]); }
+    else return c;
+    function lum() { return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255; }
+    var step = 0;
+    while (lum() < 0.32 && step < 0.8) {
+      r = Math.round(r + (255 - r) * 0.18);
+      g = Math.round(g + (255 - g) * 0.18);
+      b = Math.round(b + (255 - b) * 0.18);
+      step += 0.18;
+    }
+    return 'rgb(' + r + ',' + g + ',' + b + ')';
+  }
+
+  /* The colour a matchup box uses for a team: the team's own colour when the
+     feed sends one, otherwise a stable colour from its abbreviation. */
+  function matchupTint(t, abbr) {
+    return liftForDark(teamTint(t) || tintFromAbbr((t && t.abbr) || abbr));
+  }
+
+  /* A stripe or a bar segment can afford a dark team colour, but a name or a
+     number cannot: Boise navy on the panel measured 2.7:1. Blend the colour
+     towards white until it clears 5.6:1 against the panel, then use it as
+     text. */
+  function textTint(t, abbr) {
+    var c = matchupTint(t, abbr);
+    var m = /^rgb\((\d+),(\d+),(\d+)\)$/.exec(c);
+    if (!m) return c;
+    var r = Number(m[1]), g = Number(m[2]), b = Number(m[3]);
+    function lin(v) {
+      v = v / 255;
+      return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    }
+    function ratio() {
+      var l1 = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+      var l2 = 0.0087;                      /* #101725, the panel under a label */
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    }
+    var guard = 0;
+    while (ratio() < 5.6 && guard < 20) {
+      r = Math.round(r + (255 - r) * 0.1);
+      g = Math.round(g + (255 - g) * 0.1);
+      b = Math.round(b + (255 - b) * 0.1);
+      guard++;
+    }
+    return 'rgb(' + r + ',' + g + ',' + b + ')';
   }
 
   /* Finished or not-yet-started: there is no in-game curve to draw, and a
@@ -2703,14 +4039,19 @@
         ' · <b>' + esc(wonBy.abbr) + ' won</b></div>';
     }
 
+    var aTint = matchupTint(base.away);
+    var hTint = matchupTint(base.home);
+    var aText = textTint(base.away);
+    var hText = textTint(base.home);
     return '<div class="wp-card preg">' +
         '<div class="wtop"><span class="wk">PRE-GAME PROBABILITY</span>' +
           '<span class="wv">BEFORE ' + esc(startWord(base.league)) + '</span></div>' +
         '<div class="wp-nums">' +
-          '<span><b>' + mp.away + '%</b> ' + teamLink(base, base.away) + '</span>' +
-          '<span><b>' + mp.home + '%</b> ' + teamLink(base, base.home) + '</span>' +
+          '<span><b>' + mp.away + '%</b> ' + teamLink(base, base.away, aText) + '</span>' +
+          '<span><b>' + mp.home + '%</b> ' + teamLink(base, base.home, hText) + '</span>' +
         '</div>' +
-        '<div class="wp-bar"><div class="wp-a" style="width:' + mp.away + '%"></div>' +
+        '<div class="wp-bar" style="--twa:' + aTint + ';--twh:' + hTint + '">' +
+          '<div class="wp-a" style="width:' + mp.away + '%"></div>' +
           '<div class="wp-b" style="width:' + mp.home + '%"></div></div>' +
         '<div class="preg-note">' + (isFinal ? 'Closing moneyline' : 'Current moneyline') +
           ' ' + priceLine + ' · no in-game curve for this game</div>' +
@@ -2729,19 +4070,24 @@
     var fromFeed = !!(g && g.winProb && g.winProb.length > 2) ||
       (DK.winProbSeries(s.id) || []).length > 2;
 
+    var aTint = matchupTint(base.away);
+    var hTint = matchupTint(base.home);
+    var aText = textTint(base.away);
+    var hText = textTint(base.home);
     return '<div class="wp-card">' +
         '<div class="wtop"><span class="wk">WIN PROBABILITY</span>' +
           '<span class="wv">LIVE</span></div>' +
         '<div class="wp-nums">' +
-          '<span><b>' + awayP + '%</b> ' + teamLink(base, base.away) + '</span>' +
-          '<span><b>' + homeP + '%</b> ' + teamLink(base, base.home) + '</span>' +
+          '<span><b>' + awayP + '%</b> ' + teamLink(base, base.away, aText) + '</span>' +
+          '<span><b>' + homeP + '%</b> ' + teamLink(base, base.home, hText) + '</span>' +
         '</div>' +
-        '<div class="wp-bar"><div class="wp-a" style="width:' + awayP + '%"></div>' +
+        '<div class="wp-bar" style="--twa:' + aTint + ';--twh:' + hTint + '">' +
+          '<div class="wp-a" style="width:' + awayP + '%"></div>' +
           '<div class="wp-b" style="width:' + homeP + '%"></div></div>' +
         '<canvas class="wp-canvas wp-area" data-id="' + esc(s.id) + '" data-chart="big"></canvas>' +
         '<div class="wp-foot"><span>' + esc(startWord(base.league)) + '</span><span>NOW</span></div>' +
         '<div class="preg-note">' + (fromFeed ? 'Live from the ESPN feed' : 'Live model: score margin and time remaining') +
-          ' · ' + esc(DK.clockLabel(base.status)) + ' · updates every 10s</div>' +
+          ' · ' + esc(DK.clockLabel(base.status)) + ' · updates every 2s</div>' +
       '</div>';
   }
 
@@ -2752,19 +4098,42 @@
      players belong to the game, team or matchup being looked at.
      ================================================================== */
 
-  var propsCache = {};     /* league:id:matchup -> built prop list */
+  var propsCache = {};     /* league:id:matchup -> { list, at } */
   var propsPending = {};   /* league:id:matchup -> promise */
   var propsScrollY = 0;    /* scroll position of the props board */
+  var dkTimer = null;      /* live DraftKings price poll for the open sheet */
 
-  function propsFor(league, playerId, name, team, opponent, number, gameId) {
+  /* The real DraftKings markets for one player, keyed by the stat label the
+     graded card uses (PTS, REB, SOG ...). Empty when the book posts no price. */
+  function dkMarketsFor(prices, gameId, playerId) {
+    var out = {};
+    if (!prices || !prices.markets) return out;
+    var rows = prices.markets[String(gameId) + ':' + String(playerId)] || [];
+    rows.forEach(function (m) {
+      (m.stats || [m.stat]).forEach(function (st) {
+        if (st && !out[st]) out[st] = m;
+      });
+    });
+    return out;
+  }
+
+  function propsFor(league, playerId, name, team, opponent, number, gameId, prices) {
     var key = [league, playerId, team, opponent, gameId].join(':');
-    if (propsCache[key]) return Promise.resolve(propsCache[key]);
+    var hit = propsCache[key];
+    /* A rebuilt card picks up a moved line, so the cache is short-lived. */
+    if (hit && Date.now() - hit.at < 30000) return Promise.resolve(hit.list);
     if (propsPending[key]) return propsPending[key];
     propsPending[key] = DK.API.player(league, playerId).then(function (data) {
+      var markets = dkMarketsFor(prices, gameId, playerId);
+      var lines = {};
+      Object.keys(markets).forEach(function (st) { lines[st] = markets[st].line; });
       var list = PROPS.build(data, {
         id: playerId, gameId: gameId || '', name: name, team: team, opponent: opponent, league: league, number: number || ''
-      });
-      propsCache[key] = list;
+      }, lines);
+      /* The price goes on the card so the sheet can show the quote next to the
+         number it was graded against. */
+      list.forEach(function (p) { if (markets[p.label]) p.dk = markets[p.label]; });
+      propsCache[key] = { list: list, at: Date.now() };
       delete propsPending[key];
       return list;
     }).catch(function (err) {
@@ -2772,6 +4141,36 @@
       return [];
     });
     return propsPending[key];
+  }
+
+  /* One bundle of real DraftKings prices for the games on this sheet. A game
+     with no posted props is not an error: those cards keep the model line and
+     the header says so. */
+  function dkPrices(league, ids) {
+    if (!ids || !ids.length) return Promise.resolve(null);
+    return Promise.all(ids.map(function (id) {
+      return DK.API.dkProps(league, id).then(function (d) { return { id: id, data: d }; }, function () { return null; });
+    })).then(function (results) {
+      var markets = {}, count = 0, updated = '', games = [];
+      results.forEach(function (r) {
+        if (!r || !r.data) return;
+        games.push(r.id);
+        count += (r.data.markets || []).length;
+        if (String(r.data.updated || '') > updated) updated = String(r.data.updated || '');
+        (r.data.markets || []).forEach(function (m) {
+          var k = String(r.id) + ':' + String(m.id);
+          (markets[k] = markets[k] || []).push(m);
+        });
+      });
+      var s = state.sheet;
+      if (s && s.type === 'props') {
+        s.dkUpdated = updated;
+        s.dkCount = count;
+        /* A failed read must not stop the poll for a book that had prices. */
+        if (games.length) s.dkGames = games;
+      }
+      return count ? { at: Date.now(), updated: updated, markets: markets, count: count } : null;
+    });
   }
 
   /* "12 · CHI" style label: the shirt number and club next to a player. */
@@ -2851,7 +4250,7 @@
     });
   }
 
-  function gradeAvailable(s, players, gameId) {
+  function gradeAvailable(s, players, gameId, prices) {
     if (!players.length) return Promise.resolve([]);
     var unique = {};
     players = players.filter(function (p) {
@@ -2872,7 +4271,7 @@
     }
     return checkNext(0).then(function () {
       return Promise.all(selected.map(function (p) {
-        return propsFor(s.league, p.id, p.name, p.team, p.opponent, p.number, gameId);
+        return propsFor(s.league, p.id, p.name, p.team, p.opponent, p.number, gameId, prices);
       }));
     });
   }
@@ -2884,7 +4283,9 @@
     if (s.scope === 'player' && s.players && s.players.length) {
       var p = s.players[0];
       var game = propGameForTeam(s.league, p.teamId, p.team);
-      work = game ? gradeAvailable(s, [p], game.id) : Promise.reject(new Error('No current game found for this player; props are withheld.'));
+      work = game ? dkPrices(s.league, [game.id]).then(function (prices) {
+        return gradeAvailable(s, [p], game.id, prices);
+      }) : Promise.reject(new Error('No current game found for this player; props are withheld.'));
     } else if (s.scope === 'team' && s.teamId) {
       var teamGame = propGameForTeam(s.league, s.teamId, s.teamAbbr);
       work = teamGame ? DK.API.team(s.league, s.teamId, true).then(function (d) {
@@ -2892,19 +4293,27 @@
         var candidates = (d.roster || []).filter(function (r) { return r.id && !r.injury; }).map(function (r) {
           return { id: r.id, name: r.name, team: s.teamAbbr, number: r.jersey };
         });
-        return gradeAvailable(s, candidates, teamGame.id);
+        return dkPrices(s.league, [teamGame.id]).then(function (prices) {
+          return gradeAvailable(s, candidates, teamGame.id, prices);
+        });
       }) : Promise.reject(new Error('No current game found for this team; props are withheld.'));
     } else if (s.scope === 'matchup' && s.gameId) {
       work = DK.refreshGame(s.league, s.gameId).then(function (g) {
-        return gamePropCandidates(g, s.league).then(function (players) { return gradeAvailable(s, players, s.gameId); });
+        return gamePropCandidates(g, s.league).then(function (players) {
+          return dkPrices(s.league, [s.gameId]).then(function (prices) {
+            return gradeAvailable(s, players, s.gameId, prices);
+          });
+        });
       });
     } else if (s.scope === 'board') {
       var events = DK.eventsFor(s.league).filter(function (e) { return e.status.state !== 'final'; }).slice(0, 3);
-      work = events.length ? Promise.all(events.map(function (e) {
-        return DK.refreshGame(s.league, e.id).then(function (g) {
-          return gamePropCandidates(g, s.league).then(function (players) { return gradeAvailable(s, players, e.id); });
-        });
-      })).then(function (groups) { return [].concat.apply([], groups); }) : Promise.reject(new Error('No current games found; props are withheld.'));
+      work = events.length ? dkPrices(s.league, events.map(function (e) { return e.id; })).then(function (prices) {
+        return Promise.all(events.map(function (e) {
+          return DK.refreshGame(s.league, e.id).then(function (g) {
+            return gamePropCandidates(g, s.league).then(function (players) { return gradeAvailable(s, players, e.id, prices); });
+          });
+        }));
+      }).then(function (groups) { return [].concat.apply([], groups); }) : Promise.reject(new Error('No current games found; props are withheld.'));
     } else work = Promise.reject(new Error('Nothing to grade here yet.'));
     work.then(function (lists) {
       if (state.sheet !== s) return;
@@ -2913,12 +4322,74 @@
       s.list = PROPS.rank(flat);
       s.loading = false;
       renderProps();
+      startDkPoll(s);
     }).catch(function (err) {
       if (state.sheet !== s) return;
       s.loading = false;
       s.error = err.message || 'Availability or props unavailable';
       renderProps();
     });
+  }
+
+  /* Prices move while a sheet is open, so the open books are re-read every
+     15s (the route caches for 20s). Only the quote text is patched in place;
+     when a line itself moves the hit rate and grade are recomputed from the
+     same sample before the card is redrawn. */
+  function stopDkPoll() {
+    if (dkTimer) clearInterval(dkTimer);
+    dkTimer = null;
+  }
+
+  function dkStamp(s) {
+    if (!s || !s.dkCount) return '';
+    var d = s.dkUpdated ? new Date(s.dkUpdated) : null;
+    var when = d && !isNaN(d.getTime()) ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+    return s.dkCount + ' DraftKings lines' + (when ? ' · priced ' + when : '');
+  }
+
+  function patchDkPrices(s) {
+    var markets = {};
+    (s.list || []).forEach(function (p) { if (p.dk) markets[p.playerId + '|' + p.label] = p.dk; });
+    var nodes = sheetEl.querySelectorAll('[data-dk]');
+    for (var i = 0; i < nodes.length; i++) {
+      var m = markets[nodes[i].getAttribute('data-dk')];
+      if (!m) continue;
+      var o = nodes[i].querySelector('[data-dk-over]');
+      var u = nodes[i].querySelector('[data-dk-under]');
+      if (o) o.textContent = m.overText || '';
+      if (u) u.textContent = m.underText || '';
+    }
+    var stamp = sheetEl.querySelector('[data-dk-stamp]');
+    if (stamp) stamp.textContent = dkStamp(s);
+  }
+
+  function renderPropsKeepScroll() {
+    var body = sheetEl.querySelector('.sheet-body');
+    var y = body ? body.scrollTop : 0;
+    renderProps();
+    var nb = sheetEl.querySelector('.sheet-body');
+    if (nb) nb.scrollTop = y;
+  }
+
+  function startDkPoll(s) {
+    stopDkPoll();
+    if (!s || s.type !== 'props' || !s.dkGames || !s.dkGames.length) return;
+    dkTimer = setInterval(function () {
+      if (state.sheet !== s) { stopDkPoll(); return; }
+      dkPrices(s.league, s.dkGames).then(function (prices) {
+        if (state.sheet !== s || s.type !== 'props' || !s.list) return;
+        if (!prices) return;
+        var moved = false;
+        s.list.forEach(function (p) {
+          var m = dkMarketsFor(prices, p.gameId, p.playerId)[p.label];
+          if (!m) return;
+          if (m.line !== p.line) { PROPS.retarget(p, m.line); moved = true; }
+          p.dk = m;
+        });
+        if (moved) { renderPropsKeepScroll(); return; }
+        patchDkPrices(s);
+      }).catch(function () {});
+    }, 15000);
   }
 
   /* The scoreboard: one row per prop, the four things that matter. */
@@ -2932,8 +4403,15 @@
           '<em>' + esc(playerTag(p.number, p.team)) + ' · ' + esc(p.name) +
             (p.opponent ? ' vs ' + esc(p.opponent) : '') + '</em>' +
         '</span>' +
-        '<span class="prop-line">' + esc(p.lineText) + '</span>' +
+        '<span class="prop-line">' + esc(p.lineText) +
+          (p.lineSource === 'DraftKings' ? '<em class="prop-src">DK</em>' : '') + '</span>' +
       '</div>' +
+      (p.dk
+        ? '<div class="prop-price" data-dk="' + esc(p.playerId + '|' + p.label) + '">' +
+            '<span class="pp-o">OVER <b data-dk-over>' + esc(p.dk.overText || '') + '</b></span>' +
+            '<span class="pp-u">UNDER <b data-dk-under>' + esc(p.dk.underText || '') + '</b></span>' +
+            '<span class="pp-src">DRAFTKINGS</span></div>'
+        : '') +
       '<div class="prop-facts">' +
         '<div class="pf"><span class="pf-k">PROJ</span><b>' + p.projection + '</b></div>' +
         '<div class="pf"><span class="pf-k">HIT</span><b>' + p.hit5 + '/' + p.of5 + '</b></div>' +
@@ -2975,7 +4453,15 @@
         '<div class="wrap" style="padding-bottom:6px">' +
           '<p class="muted" style="font-size:11px;line-height:1.5;margin:0">' +
           'Every number is computed from the player\'s last ' + (s.list[0].of10 || 10) +
-          ' real games. Lines are estimates, not sportsbook markets. Players with reported availability concerns are excluded, but an unlisted player is not confirmed to play. Check official lineups and your sportsbook before betting.</p>' +
+          ' real games. ' +
+          (s.dkCount
+            ? 'Lines and prices come from DraftKings; a card marked DK was graded against the DraftKings number. Where DraftKings posts no price the line is a model estimate. '
+            : 'Lines are model estimates; no DraftKings price is shown for this game. ') +
+          'Players with reported availability concerns are excluded, but an unlisted player is not confirmed to play. Check official lineups and your sportsbook before betting.</p>' +
+          (s.dkCount
+            ? '<p class="muted" style="font-size:10px;margin:7px 0 0"><span data-dk-stamp>' + esc(dkStamp(s)) +
+              '</span> · prices refresh every 15s</p>'
+            : '') +
         '</div>' +
         '<div class="prop-kpis">' +
           '<div class="pk"><span>GRADED</span><b>' + s.list.length + '</b></div>' +
@@ -3043,8 +4529,15 @@
       '<div class="pd-head">' +
         '<span class="prop-grade ' + esc(p.tone) + '">' + esc(p.grade) + '</span>' +
         '<div><div class="pd-name">' + esc(p.player) + '</div>' +
-          '<div class="pd-market">' + esc(p.name) + ' over ' + esc(p.lineText) + '</div></div>' +
+          '<div class="pd-market">' + esc(p.name) + ' over ' + esc(p.lineText) +
+            (p.lineSource === 'DraftKings' ? ' · DraftKings' : ' · model line') + '</div></div>' +
       '</div>' +
+      (p.dk
+        ? '<div class="prop-price" data-dk="' + esc(p.playerId + '|' + p.label) + '" style="margin:0 16px 12px">' +
+            '<span class="pp-o">OVER <b data-dk-over>' + esc(p.dk.overText || '') + '</b></span>' +
+            '<span class="pp-u">UNDER <b data-dk-under>' + esc(p.dk.underText || '') + '</b></span>' +
+            '<span class="pp-src">DRAFTKINGS</span></div>'
+        : '') +
       '<div class="prop-kpis">' +
         '<div class="pk"><span>PROJECTION</span><b>' + p.projection + '</b></div>' +
         '<div class="pk"><span>SEASON AVG</span><b>' + p.seasonAvg + '</b></div>' +
@@ -3078,6 +4571,10 @@
       '</div>' +
       '<div class="wrap" style="margin-top:10px"><p class="muted" style="font-size:10px;line-height:1.5">' +
         'The line shown is the player\'s own median over these games, not a sportsbook number. Adding to the slip assumes -110 odds; this is not a sportsbook quote. Availability can change; check official lineups.</p></div>';
+    if (p.dk) {
+      body = body.replace('The line shown is the player\'s own median over these games, not a sportsbook number. Adding to the slip assumes -110 odds; this is not a sportsbook quote.',
+        'The line and the over/under price shown are DraftKings quotes from ESPN\'s odds feed, refreshed every 15 seconds while this sheet is open.');
+    }
 
     openSheet(shell(esc(p.player), esc(p.name) + ' · graded prop', body));
   }
@@ -3106,6 +4603,7 @@
             '<h2 class="gh-title">' + esc(s.name || 'Loading matchup…') + '</h2>' +
             '<div class="gh-note">Pulling the box score, lines and analytics for this game.</div>' +
           '</div><div class="skeleton-row"><span></span><span></span><span></span></div></div>';
+        sheetEl.__sig = null;
         sheetRoot.classList.add('open');
         sheetRoot.setAttribute('aria-hidden', 'false');
         return;
@@ -3116,54 +4614,81 @@
     }
     var L = lgOf(s.league || base.league);
     var away = base.away, home = base.home;
+    /* The summary feed drops the W-L record on some events, so fall back to the
+       board entry for this game. */
+    var recAway = (away && away.record) || (ev && ev.away && ev.away.record) || '';
+    var recHome = (home && home.record) || (ev && ev.home && ev.home.record) || '';
     var isLive = base.status.state === 'live';
     var isUp = base.status.state === 'up';
 
+    /* One centred head, the way the reference sheet reads: the matchup name,
+       the state, the two scores with their marks outside, then the line. */
+    function headSide(t, cls) {
+      var mark = logoImg(t.logo, 'gh-logo', t.abbr);
+      var ab = '<b class="gh-ab">' + esc(t.abbr) + '</b>';
+      var sc = '<b class="gh-sc">' + (t.score == null ? '–' : t.score) + '</b>';
+      /* Marks sit outside and the two scores meet in the middle, the way the
+         reference sheet lays them out. */
+      return '<span class="gh-side ' + cls + '" role="button" tabindex="0" data-action="open-team" data-id="' + esc(t.id) +
+          '" data-abbr="' + esc(t.abbr) + '" data-league="' + esc(base.league || s.league) +
+          '" data-name="' + esc(t.name || t.abbr) + '">' +
+        (cls === 'away' ? mark + ab + sc : sc + ab + mark) +
+      '</span>';
+    }
+    var headOdds = firstOdds(g, ev);
+    var headLine = '';
+    if (headOdds) {
+      var hl = (isLive && headOdds.liveLine) ? headOdds.liveLine : headOdds;
+      if (hl.awaySpread != null || hl.total != null) {
+        headLine = 'Line: ' + esc(away.abbr) + ' ' + oddsLine(hl.awaySpread) +
+          (hl.total != null ? ' · O/U: ' + hl.total : '');
+      }
+    }
     var head = '<div class="game-head">' +
-        '<div class="gh-k">' + leagueLogo(base.league || s.league, 'xs') + '<span>' + esc(L.name) + '</span></div>' +
         '<h2 class="gh-title">' +
-          '<span class="lname" role="button" tabindex="0" data-action="open-team" data-id="' + esc(away.id) +
+          '<span class="lname" style="color:' + textTint(away) + '" role="button" tabindex="0" data-action="open-team" data-id="' + esc(away.id) +
             '" data-abbr="' + esc(away.abbr) + '" data-league="' + esc(base.league || s.league) +
             '" data-name="' + esc(away.name || away.abbr) + '">' + esc(away.name || away.abbr) + '</span>' +
-          ' at ' +
-          '<span class="lname" role="button" tabindex="0" data-action="open-team" data-id="' + esc(home.id) +
+          ' @ ' +
+          '<span class="lname" style="color:' + textTint(home) + '" role="button" tabindex="0" data-action="open-team" data-id="' + esc(home.id) +
             '" data-abbr="' + esc(home.abbr) + '" data-league="' + esc(base.league || s.league) +
             '" data-name="' + esc(home.name || home.abbr) + '">' + esc(home.name || home.abbr) + '</span>' +
         '</h2>' +
-        '<div class="gh-teams">' +
-          '<div class="gh-team away" role="button" tabindex="0" data-action="open-team" data-id="' + esc(away.id) +
-            '" data-abbr="' + esc(away.abbr) + '" data-league="' + esc(base.league || s.league) +
-            '" data-name="' + esc(away.name || away.abbr) + '">' + logoImg(away.logo, 'gh-logo', away.abbr) +
-            '<span class="gh-ab">' + esc(away.abbr) + '</span>' +
-            '<span class="gh-sc">' + (away.score == null ? '–' : away.score) + '</span></div>' +
-          '<div class="gh-team home" role="button" tabindex="0" data-action="open-team" data-id="' + esc(home.id) +
-            '" data-abbr="' + esc(home.abbr) + '" data-league="' + esc(base.league || s.league) +
-            '" data-name="' + esc(home.name || home.abbr) + '">' + logoImg(home.logo, 'gh-logo', home.abbr) +
-            '<span class="gh-ab">' + esc(home.abbr) + '</span>' +
-            '<span class="gh-sc">' + (home.score == null ? '–' : home.score) + '</span></div>' +
-        '</div>' +
-        '<div class="gh-status">' +
-          (isLive ? '<span class="gh-live"><i></i>LIVE</span>' : '') +
-          '<span class="gh-clock">' + esc(DK.clockLabel(base.status)) + '</span>' +
+        '<div class="gh-state"><span class="gh-badge' + (isLive ? ' is-live' : '') + '">' +
+          (isLive ? '<i></i>LIVE · ' + esc(DK.clockLabel(base.status))
+            : base.status.state === 'final' ? 'FINAL' : esc(DK.clockLabel(base.status))) +
+        '</span></div>' +
+        '<div class="gh-score">' + headSide(away, 'away') +
+          '<span class="gh-dash">–</span>' + headSide(home, 'home') + '</div>' +
+        (headLine ? '<div class="gh-line">' + headLine + '</div>' : '') +
+        '<div class="gh-meta">' + leagueLogo(base.league || s.league, 'xs') +
+          '<span>' + esc(L.name) + '</span>' +
+          /* The season records sit here, out of the score row, so the two
+             numbers meet in the middle the way the reference reads. */
+          ((recAway || recHome)
+            ? '<span class="gh-dot">·</span><span>' +
+              (recAway ? esc(away.abbr) + ' ' + esc(recAway) : '') +
+              (recAway && recHome ? ' · ' : '') +
+              (recHome ? esc(home.abbr) + ' ' + esc(recHome) : '') + '</span>'
+            : '') +
+          (function () {
+            var bc = base.broadcast || (ev && ev.broadcast) || '';
+            var vn = base.venue || (ev && ev.venue) || '';
+            return (bc ? '<span class="gh-dot">·</span><span>' + esc(bc) + '</span>' : '') +
+              (vn ? '<span class="gh-dot">·</span><span>' + esc(vn) + '</span>' : '');
+          })() +
         '</div>' +
         '<div class="gh-note">' + (isLive
-          ? 'Score, drives and box score refresh every 10 seconds while this is open.'
+          ? 'Score, drives and box score refresh every 2 seconds while this is open.'
           : isUp ? 'Lines and matchup detail update with the feed. Tip-off is ' + esc(DK.clockLabel(base.status)) + '.'
           : 'Final. Lines are the closing numbers and the box score is complete.') + '</div>' +
-        (function () {
-          var bc = base.broadcast || (ev && ev.broadcast) || '';
-          var vn = base.venue || (ev && ev.venue) || '';
-          var nt = base.note || (ev && ev.note) || '';
-          if (!bc && !vn && !nt) return '';
-          return '<div class="gh-watch"><span class="wk">WATCH</span>' +
-            (bc ? '<span class="wv">' + esc(bc) + '</span>' : '') +
-            (nt ? '<span class="wv">' + esc(nt) + '</span>' : '') +
-            (vn ? '<span class="wv">' + esc(vn) + '</span>' : '') +
-          '</div>';
-        })() +
       '</div>';
 
     var o = (g && g.oddsAll && g.oddsAll[0]) || (ev && ev.odds) || null;
+    /* A close is graded by the summary as well as by the board. Reading only
+       the board entry told a finished game "no closing line" while the same
+       card showed the closing spread and total above the notice. */
+    var closeLine = (g && g.lineResult) || (ev && ev.lineResult) || null;
     var ll = (isLive && o && o.liveLine) ? o.liveLine : (isLive ? fallbackLiveLine(base, o) : null);
     var lAway = ll ? ll.awaySpread : (o && o.awaySpread);
     var lHome = ll ? ll.homeSpread : (o && o.homeSpread);
@@ -3171,17 +4696,20 @@
     var lineCard = '<div class="line-card">' +
         '<div class="lk">' + leagueLogo(base.league || s.league, 'xs') +
           (isLive ? 'LIVE LINE' : isUp ? 'CURRENT LINE' : 'FINAL LINE · BEFORE ' + esc(startWord(base.league))) +
-          (ll ? '<span class="badge b-green" style="margin-left:auto">UPDATES LIVE</span>' : '') + '</div>' +
+                    (ll ? '<span class="badge b-green" style="margin-left:auto">UPDATES LIVE</span>' : '') +
+          (base.status.state === 'final' && !closeLine
+            ? '<span class="lk-flag" style="margin-left:auto">No closing line yet</span>' : '') +
+        '</div>' +
         '<div class="line-grid">' +
           '<div class="line-cell"><div class="cl">AWAY</div>' +
-            '<div class="cl lname" role="button" tabindex="0" style="color:var(--cyan);margin-top:2px" data-action="open-team" data-id="' + esc(away.id) +
+            '<div class="cl lname" role="button" tabindex="0" style="color:' + textTint(away) + ';margin-top:2px" data-action="open-team" data-id="' + esc(away.id) +
               '" data-abbr="' + esc(away.abbr) + '" data-league="' + esc(base.league || s.league) +
               '" data-name="' + esc(away.name || away.abbr) + '">' + esc(away.abbr) + '</div>' +
             '<div class="cv">' + oddsLine(lAway) + '</div></div>' +
           '<div class="line-cell mid"><div class="cl">TOTAL</div>' +
             '<div class="cv">' + (lTotal != null ? lTotal : '—') + '</div></div>' +
           '<div class="line-cell"><div class="cl">HOME</div>' +
-            '<div class="cl lname" role="button" tabindex="0" style="color:var(--mint);margin-top:2px" data-action="open-team" data-id="' + esc(home.id) +
+            '<div class="cl lname" role="button" tabindex="0" style="color:' + textTint(home) + ';margin-top:2px" data-action="open-team" data-id="' + esc(home.id) +
               '" data-abbr="' + esc(home.abbr) + '" data-league="' + esc(base.league || s.league) +
               '" data-name="' + esc(home.name || home.abbr) + '">' + esc(home.abbr) + '</div>' +
             '<div class="cv">' + oddsLine(lHome) + '</div></div>' +
@@ -3191,9 +4719,13 @@
           '<b>' + esc(away.abbr) + ' ' + oddsLine(ll && ll.awayML != null ? ll.awayML : (o && o.awayML)) + '</b>' +
           '<b>' + esc(home.abbr) + ' ' + oddsLine(ll && ll.homeML != null ? ll.homeML : (o && o.homeML)) + '</b>' +
         '</div>' +
+        (base.status.state === 'final' && !closeLine
+          ? '<div class="lk-pend"><b>Closing line · not captured</b>' +
+            '<i>This game has a final score but no captured close, so it stays out of the ATS, totals and cover-strip records. Nothing is back-filled from the final score: the regular season numbers keep grading only the games the feed priced.</i></div>'
+          : '') +
         (ll
           ? '<div class="preg-note">Live model line · ' + ll.scored + ' points on the board, ' +
-            ll.progress + '% of the game gone · rebuilds every 10s' +
+            ll.progress + '% of the game gone · rebuilds every 2s' +
             (o && o.total != null ? ' · pre-game total was ' + o.total : '') +
             (ll.baselineFrom === 'default' ? ' · no pre-game line posted, using a sport default' : '') +
           '</div>'
@@ -3215,26 +4747,351 @@
           '" data-sub="' + esc(L.name + ' · graded from real game logs') + '">VIEW PROPS</button>' +
       '</div>';
 
-    var content = head + conditionsCard(base, ev) + lineCard + wpCard + propsCard +
-      '<div class="box-head"><span class="bk">ESPN BOX SCORE</span>' +
+    /* The compare entry, the conditions, the line, the probability and the
+       props entry belong to MATCHUP, the page that opens first. */
+    var headCards = compareEntry(base, s) + conditionsCard(base, ev) + lineCard + wpCard + propsCard;
+    var content = head + timeframeBar(s) + gameNav(s) +
+      '<div class="box-head"><span class="bk">THIS GAME</span>' +
         '<button class="br" data-action="game-retry">REFRESH</button></div>' +
-      '<div class="boxtabs">' + GAME_TABS.map(function (t) {
-        return '<button class="boxtab' + (s.tab === t[0] ? ' on' : '') + '" data-action="game-tab" data-v="' + t[0] + '">' + t[1] + '</button>';
-      }).join('') + '</div>' +
       (s.error ? '<div class="banner" style="margin:10px 16px">' + esc(s.error) +
         ' <button class="btn sm" data-action="game-retry">RETRY</button></div>' : '') +
-      '<div style="padding-bottom:26px">' +
-        (s.loading && !g ? '<div class="skeleton-row"><span></span><span></span><span></span></div>' : gameTabHTML(s, g, ev, base)) +
+      '<div class="gtab-body">' +
+        (s.loading && !g ? '<div class="skeleton-row"><span></span><span></span><span></span></div>' : gameTabHTML(s, g, ev, base, headCards)) +
       '</div>';
 
-    sheetEl.innerHTML = '<div class="sheet-grab"></div>' +
+    var sheetHTML = '<div class="sheet-grab"></div>' +
       '<button class="sheet-x gh-x" data-action="close-sheet" aria-label="Close">✕</button>' +
       '<div class="sheet-body">' + content + '</div>';
+    /* The board poll calls this every 2.5s. When the page the reader is on
+       has the same HTML, keep the nodes that are already there: a full
+       rebuild re-decoded every logo and restarted the charts, which read as
+       a flicker on a slow screen. */
+    var sameSheet = keepScroll && sheetEl.__sig === sheetHTML;
+    sheetEl.__sig = sheetHTML;
+    if (!sameSheet) {
+      sheetEl.innerHTML = sheetHTML;
+      mountCharts(sheetEl);
+    }
     sheetRoot.classList.add('open');
     sheetRoot.setAttribute('aria-hidden', 'false');
-    mountCharts(sheetEl);
     var nb = sheetEl.querySelector('.sheet-body');
-    if (nb) nb.scrollTop = keepScroll ? scrollTop : 0;
+    if (nb && !sameSheet) nb.scrollTop = keepScroll ? scrollTop : 0;
+  }
+
+  /* ---------------------------------------------------------------- COMPARE */
+
+  /* The entry sits under the two team cards, because the two teams on this
+     sheet are the two teams being compared. */
+  function compareEntry(base, s) {
+    var a = base.away, h = base.home;
+    if (!a || !h || !a.id || !h.id) return '';
+    return '<button class="lk-entry" data-action="open-compare" data-game="' + esc(s.id) +
+        '" data-league="' + esc(base.league || s.league) + '" data-away="' + esc(a.id) +
+        '" data-home="' + esc(h.id) + '" aria-label="Compare ' + esc(a.name || a.abbr) + ' and ' + esc(h.name || h.abbr) + ' side by side">' +
+      '<span class="lk-entry-ic" aria-hidden="true">⇄</span>' +
+      '<span class="lk-entry-t"><b>Compare</b><i>' + esc(a.abbr) + ' vs ' + esc(h.abbr) +
+        ' · form, market, season</i></span>' +
+      '<span class="lk-entry-go">OPEN ▸</span>' +
+    '</button>';
+  }
+
+  function openCompare(league, gameId, aId, bId) {
+    var prev = state.sheet && state.sheet.type === 'game'
+      ? { type: 'game', id: state.sheet.id, league: state.sheet.league, tab: state.sheet.tab || 'stats', loading: false }
+      : null;
+    state.sheet = {
+      type: 'compare', league: league, id: gameId, a: aId, b: bId,
+      loading: true, error: null, da: null, db: null, previous: prev
+    };
+    renderCompare();
+
+    Promise.all([DK.loadTeam(league, aId), DK.loadTeam(league, bId)]).then(function (res) {
+      if (!state.sheet || state.sheet.type !== 'compare' || state.sheet.a !== aId) return;
+      state.sheet.loading = false;
+      state.sheet.da = res[0];
+      state.sheet.db = res[1];
+      renderCompare();
+    }).catch(function (err) {
+      if (!state.sheet || state.sheet.type !== 'compare' || state.sheet.a !== aId) return;
+      state.sheet.loading = false;
+      state.sheet.error = err.message || 'team feeds unavailable';
+      renderCompare();
+    });
+  }
+
+  /* Season numbers from one team's own game list, so the table and the team
+     page can never disagree about the same stat. */
+  function teamTotals(d) {
+    d = d || {};
+    var gs = (d.games || []).filter(function (g) {
+      return g.state === 'final' && g.mineScore != null && g.oppScore != null;
+    });
+    var n = gs.length, pf = 0, pa = 0, wins = 0;
+    gs.forEach(function (g) {
+      pf += Number(g.mineScore);
+      pa += Number(g.oppScore);
+      if (g.won) wins += 1;
+    });
+    var b = d.betting || {};
+    var diff = n ? (pf - pa) / n : null;
+    var last = (d.last10 || [])[0] || null;
+    var rest = '—';
+    if (last && last.date) {
+      var days = Math.floor((Date.now() - new Date(last.date).getTime()) / 86400000);
+      if (isFinite(days) && days >= 0) rest = days + (days === 1 ? ' day' : ' days');
+    }
+    return {
+      rec: d.record || ((d.wins || 0) + '-' + (d.losses || 0)),
+      winPct: n ? wins / n : null,
+      pf: n ? (pf / n).toFixed(1) : '—',
+      pa: n ? (pa / n).toFixed(1) : '—',
+      diff: diff,
+      diffTxt: diff == null ? '—' : (diff >= 0 ? '+' : '') + diff.toFixed(1),
+      ats: b.games ? (b.covers + '-' + b.misses + (b.pushes ? '-' + b.pushes : '')) : '—',
+      atsPct: b.games ? b.atsPct : null,
+      ou: b.games ? (b.overs + '-' + b.unders + (b.ouPushes ? '-' + b.ouPushes : '')) : '—',
+      ouPct: (b.overs + b.unders) ? b.overs / (b.overs + b.unders) : null,
+      rest: rest
+    };
+  }
+
+  /* Which side holds the better number, or neither. */
+  function betterOf(a, b, lowerWins) {
+    if (a == null || b == null || !isFinite(a) || !isFinite(b) || a === b) return null;
+    return (lowerWins ? a < b : a > b) ? 'a' : 'b';
+  }
+
+  function formBars(list, align) {
+    var games = (list || []).slice(0, 10);
+    if (!games.length) return '<span class="lk-s">no games yet</span>';
+    return '<div class="lk-fs">' + games.map(function (g) {
+      return '<div class="lk-f ' + (g.won ? 'c' : 'm') + '"></div>';
+    }).join('') + '</div>' +
+      '<span class="lk-s" style="color:var(--muted)">' + esc(align || '') + ' ' +
+        games.filter(function (g) { return g.won; }).length + '-' +
+        games.filter(function (g) { return !g.won; }).length + '</span>';
+  }
+
+  function renderCompare() {
+    var s = state.sheet;
+    if (!s || s.type !== 'compare') return;
+    var L = lgOf(s.league);
+    var base = DK.store.games[s.id] || DK.findEvent(s.id) || null;
+    var sub = base
+      ? esc(base.away.abbr + ' at ' + base.home.abbr + ' · ' + DK.clockLabel(base.status))
+      : esc(L.name);
+    var body;
+
+    if (s.error) {
+      body = '<div class="banner" style="margin:12px 16px">' + esc(s.error) +
+        ' <button class="btn sm" data-action="compare-retry">RETRY</button></div>';
+    } else if (!s.da || !s.db) {
+      body = '<div class="compare-tray"><span class="cmp-chip"><b>' + esc((base && base.away.abbr) || 'A') + '</b></span>' +
+          '<span class="cmp-chip"><b>' + esc((base && base.home.abbr) || 'B') + '</b></span></div>' +
+        '<div class="skeleton-row"><span></span><span></span><span></span></div>';
+    } else {
+      body = compareBody(s, s.da, s.db, base);
+    }
+    openSheet(shell('Compare', sub, body));
+  }
+
+  function compareBody(s, da, db, base) {
+    var a = teamTotals(da), b = teamTotals(db);
+    var abbrA = (da.team && (da.team.abbr || da.team.name)) || (base && base.away.abbr) || 'A';
+    var abbrB = (db.team && (db.team.abbr || db.team.name)) || (base && base.home.abbr) || 'B';
+
+    /* Head to head is the games that appear on both schedules this season, so
+       it needs no extra request and cannot invent a meeting. */
+    var bIds = {};
+    (db.games || []).forEach(function (g) { bIds[g.id] = true; });
+    var met = (da.games || []).filter(function (g) { return bIds[g.id] && g.state === 'final'; })
+      .sort(function (x, y) { return new Date(y.date) - new Date(x.date); })
+      .slice(0, 5);
+    var h2hWins = met.filter(function (g) { return g.won; }).length;
+    var h2hA = met.length ? h2hWins + '-' + (met.length - h2hWins) : '—';
+    var h2hB = met.length ? (met.length - h2hWins) + '-' + h2hWins : '—';
+
+    var rows = [
+      { label: 'Record', a: a.rec, b: b.rec, hi: betterOf(a.winPct, b.winPct) },
+      { label: 'Point diff', a: a.diffTxt, b: b.diffTxt, hi: betterOf(a.diff, b.diff) },
+      { label: 'Points for', a: a.pf, b: b.pf, hi: betterOf(Number(a.pf), Number(b.pf)) },
+      { label: 'Points against', a: a.pa, b: b.pa, hi: betterOf(Number(a.pa), Number(b.pa), true) },
+      { label: 'Against the spread', a: a.ats, b: b.ats, hi: betterOf(a.atsPct, b.atsPct) },
+      { label: 'Over / under', a: a.ou, b: b.ou, hi: betterOf(a.ouPct, b.ouPct) },
+      { label: 'Rest', a: a.rest, b: b.rest, hi: null },
+      { label: 'H2H last 5', a: h2hA, b: h2hB, hi: betterOf(met.length ? h2hWins : null, met.length ? met.length - h2hWins : null) }
+    ];
+
+    var o = (base && base.odds) || null;
+    var wp = probSeriesFor(s.id);
+    var homeP = wp.length ? Math.round(wp[wp.length - 1]) : null;
+
+    return '<div class="compare-tray">' +
+        '<span class="cmp-chip"><b>' + esc(abbrA) + '</b> ' + esc(a.rec) + '</span>' +
+        '<span class="cmp-chip" style="background:rgba(255,197,61,.12);border-color:rgba(255,197,61,.4);color:#ffd479"><b>' +
+          esc(abbrB) + '</b> ' + esc(b.rec) + '</span>' +
+      '</div>' +
+      '<div class="lk-card flat">' +
+        '<div class="lk-top"><span class="lk-k">Form · last 10</span><span class="lk-s">Record</span></div>' +
+        '<div class="lk-forms">' +
+          '<div class="lk-form">' + formBars(da.last10, abbrA) + '</div>' +
+          '<div class="lk-form r">' + formBars(db.last10, abbrB) + '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="line-card">' +
+        '<div class="lk-top"><span class="lk-k" style="color:var(--cyan)">Market</span>' +
+          '<span class="lk-s">adjusted</span></div>' +
+        '<div class="line-grid">' +
+          '<div class="line-cell"><div class="cl">Spread</div><div class="cv">' +
+            esc(abbrA + ' ' + oddsLine(o && o.awaySpread)) + '</div></div>' +
+          '<div class="line-cell mid"><div class="cl">Total</div><div class="cv">' +
+            esc(o && o.total != null ? o.total : '—') + '</div></div>' +
+          '<div class="line-cell"><div class="cl">' + esc(abbrB) + ' win</div>' +
+            '<div class="cv" style="color:var(--gold)">' + (homeP == null ? '—' : homeP + '%') + '</div></div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="lk-card tight">' +
+        '<button class="lk-disc" data-action="lk-toggle" aria-expanded="false" aria-controls="cmp-season">' +
+          '<span class="lk-k">Season · side by side</span>' +
+          '<span class="lk-meta">' + esc(abbrA + ' ' + a.rec + ' · ' + abbrB + ' ' + b.rec) + '</span>' +
+          '<svg class="lk-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9.5l6 6 6-6" /></svg>' +
+        '</button>' +
+        '<div class="lk-open" id="cmp-season"><div class="lk-pad">' +
+          rows.map(function (r) {
+            return '<div class="lk-cr">' +
+              '<b' + (r.hi === 'a' ? ' class="lk-hi"' : '') + '>' + esc(r.a) + '</b>' +
+              '<span>' + esc(r.label) + '</span>' +
+              '<b class="r' + (r.hi === 'b' ? ' lk-hi' : '') + '">' + esc(r.b) + '</b>' +
+            '</div>';
+          }).join('') +
+        '</div></div>' +
+      '</div>' +
+      '<div class="lk-note">Each pair reads left to right, and the better of the two is cyan. ' +
+        'The record stays in the header, so the button is still useful shut.</div>';
+  }
+
+  /* ------------------------------------------------------------- LINE MOVES */
+
+  /* Pre-game numbers only: once a game is under way the feed stops moving its
+     line, so listing it here would show a move that never happened. */
+  function lineMoves() {
+    var out = [];
+    (DK.store.events || []).forEach(function (ev) {
+      if (!ev.odds || !ev.odds.open || ev.status.state !== 'up') return;
+      var o = ev.odds;
+      var ds = (o.open.awaySpread != null && o.awaySpread != null) ? o.awaySpread - o.open.awaySpread : null;
+      var dt = (o.open.total != null && o.total != null) ? o.total - o.open.total : null;
+      var mlMoved = o.open.awayML != null && o.awayML != null && o.open.awayML !== o.awayML;
+      out.push({
+        id: ev.id,
+        league: ev.league,
+        name: (ev.away.abbr || '') + ' @ ' + (ev.home.abbr || ''),
+        clock: DK.clockLabel(ev.status),
+        provider: o.provider || 'ESPN',
+        spreadFrom: o.open.awaySpread,
+        spreadTo: o.awaySpread,
+        totalFrom: o.open.total,
+        totalTo: o.total,
+        mlFrom: o.open.awayML,
+        mlTo: o.awayML,
+        ds: ds,
+        dt: dt,
+        moved: (ds != null && ds !== 0) || (dt != null && dt !== 0) || mlMoved,
+        score: Math.abs(dt || 0) + Math.abs(ds || 0)
+      });
+    });
+    return out.sort(function (x, y) { return y.score - x.score; });
+  }
+
+  function moveDelta(delta) {
+    if (delta == null) return { txt: '—', cls: '' };
+    if (delta === 0) return { txt: 'even', cls: '' };
+    return {
+      txt: (delta > 0 ? '+' : '') + (Math.round(delta * 10) / 10),
+      cls: ' lk-chg'
+    };
+  }
+
+  function moveLine(label, from, to, delta) {
+    var d = moveDelta(delta);
+    return '<div class="lkm">' +
+        '<span class="lkm-k">' + esc(label) + '</span>' +
+        '<span class="lkm-num from">' + esc(from == null ? '—' : from) + '</span>' +
+        '<span class="lkm-arr">→</span>' +
+        '<span class="lkm-num">' + esc(to == null ? '—' : to) + '</span>' +
+        '<span class="lkm-d' + d.cls + '">' + esc(d.txt) + '</span>' +
+      '</div>';
+  }
+
+  function mlWord(from, to) {
+    if (from == null || to == null || !isFinite(from) || !isFinite(to)) return { txt: '—', cls: '' };
+    if (from === to) return { txt: 'even', cls: '' };
+    return to < from ? { txt: 'firmer', cls: ' lk-win' } : { txt: 'softer', cls: ' lk-loss' };
+  }
+
+  function renderLineMoves() {
+    var s = state.sheet;
+    if (!s || s.type !== 'line-moves') return;
+    var moves = lineMoves();
+    var sub = 'Today · open → now · ' + moves.length + (moves.length === 1 ? ' game' : ' games');
+    var body;
+
+    if (!moves.length) {
+      body = '<div class="empty">No pre-game lines on today\'s board yet, so there is nothing to compare.<br>' +
+        '<span style="font-size:11px">Step to another day, or try again once the feed posts its numbers.</span></div>';
+    } else {
+      var top = moves[0];
+      if (top.moved) {
+        var ml = mlWord(top.mlFrom, top.mlTo);
+        body = '<div class="lk-card flat">' +
+            '<div class="lk-top"><span class="lk-k">Biggest move</span>' +
+              '<span class="lk-s" style="color:var(--gold)">' + esc(top.name) + '</span></div>' +
+            '<div class="lk-s" style="margin-top:5px;text-align:left">' +
+              esc((top.clock || '').toUpperCase() + ' · ' + lgOf(top.league).name) + '</div>' +
+            '<div class="lk-rule"></div>' +
+            moveLine('Spread', top.spreadFrom == null ? null : oddsLine(top.spreadFrom),
+              top.spreadTo == null ? null : oddsLine(top.spreadTo), top.ds) +
+            moveLine('Total', top.totalFrom, top.totalTo, top.dt) +
+            '<div class="lkm">' +
+              '<span class="lkm-k">Moneyline</span>' +
+              '<span class="lkm-num from">' + esc(oddsLine(top.mlFrom)) + '</span>' +
+              '<span class="lkm-arr">→</span>' +
+              '<span class="lkm-num">' + esc(oddsLine(top.mlTo)) + '</span>' +
+              '<span class="lkm-d' + ml.cls + '">' + esc(ml.txt) + '</span>' +
+            '</div>' +
+            '<div class="lk-rule"></div>' +
+            '<div class="lk-top"><span class="lk-s">Opening price · ' + esc(top.provider) + '</span>' +
+              '<span class="lk-s">Now</span></div>' +
+          '</div>';
+      } else {
+        body = '<div class="lk-card">' +
+            '<div class="lk-top"><span class="lk-k">Biggest move</span><span class="lk-s">none yet</span></div>' +
+            '<div class="lk-s" style="margin-top:5px;text-align:left">No pre-game line has moved today: the opening numbers are still the current ones.</div>' +
+          '</div>';
+      }
+      body += '<div class="lk-card">' +
+          '<div class="lk-top"><span class="lk-k">Every game · moves</span><span class="lk-s">' + moves.length + '</span></div>' +
+          '<div style="margin-top:4px">' + moves.map(function (m) {
+            return '<div class="lkm" style="grid-template-columns:1fr auto" data-action="open-game" data-game="' + esc(m.id) +
+                '" data-league="' + esc(m.league) + '" data-gtab="lines">' +
+              '<div class="lkm-g">' + esc(m.name) + '<em>' + esc((m.clock || '') + ' · ' + lgOf(m.league).name) + '</em></div>' +
+              '<div class="lkm-p' + (m.moved ? ' lk-chg' : '') + '">' +
+                esc((m.spreadFrom == null ? '—' : oddsLine(m.spreadFrom)) + ' → ' + (m.spreadTo == null ? '—' : oddsLine(m.spreadTo))) +
+                '<span>' + esc((m.totalFrom == null ? '—' : m.totalFrom) + ' → ' + (m.totalTo == null ? '—' : m.totalTo)) + '</span>' +
+              '</div>' +
+            '</div>';
+          }).join('') + '</div>' +
+        '</div>' +
+        '<div class="lk-note">Half-points matter most on 3 and 7 in football, and around 1 and 2 in hockey. ' +
+          'Only games still to start are listed: once a game is under way the feed stops moving its number. ' +
+          'A number that has not moved is shown as unchanged, not hidden.</div>';
+    }
+    openSheet(shell('Line moves', esc(sub), body));
+  }
+
+  function openLineMoves() {
+    state.sheet = { type: 'line-moves', league: 'all' };
+    renderLineMoves();
   }
 
   function sbTeam(t, league) {
@@ -3247,23 +5104,30 @@
     '</button>';
   }
 
-  function gameTabHTML(s, g, ev, base) {
-    if (s.tab === 'stats') return tabTeamStats(g);
-    if (s.tab === 'lines') return tabLines(s, g, ev, base);
-    if (s.tab === 'players') return tabPlayers(g, base);
-    if (s.tab === 'slips') return tabSlips(ev, base);
-    if (s.tab === 'trends') return tabTrends(g);
-    if (s.tab === 'matchup') return tabMatchup(g, ev, base) + tabPlayers(g, base);
-    if (s.tab === 'rankings') return tabRankings(base);
-    if (s.tab === 'scout') return tabScout(s, g, base);
-    return tabTeamStats(g);
+  /* BOX SCORE holds the player lines. HEAD TO HEAD holds the two teams' totals
+     for this game, so a reader never meets the same table on two pages. */
+  function gameTabHTML(s, g, ev, base, headCards) {
+    var tab = gameTab(s.tab);
+    if (tab === 'market') return tabMarket(s, g, ev, base);
+    if (tab === 'team') return tabTeamAnalytics(s, g, ev, base);
+    if (tab === 'players') return tabPlayerData(s, g, ev, base);
+    if (tab === 'trends') return tabTrends(g);
+    if (tab === 'standings') return tabStandings(s, base);
+    if (tab === 'slips') return tabSlips(ev, base);
+    return tabMatchup(s, g, ev, base, headCards);
   }
 
   function tabSlips(ev, base) {
     var out = '';
     if (ev) {
-      out += '<div class="lb-head"><span class="t">ADD A LEG</span><span class="s">LIVE PRICES</span></div>' +
-        marketPicker(ev);
+      out += '<div class="lb-head"><span class="t">ADD A LEG</span><span class="s">LIVE · TAP A PRICE</span></div>' +
+        marketPicker(ev, (base && base.odds) || null);
+      if (HUB_PROP_LEAGUES[ev.league] && ev.status.state !== 'final') {
+        out += '<div class="wrap" style="display:flex;gap:8px;margin-top:8px">' +
+          '<button class="btn wide" type="button" data-action="open-props" data-game="' + esc(ev.id) +
+            '" data-title="' + esc(ev.away.abbr + ' at ' + ev.home.abbr + ' props') +
+            '" data-sub="' + esc(lgOf(ev.league).name + ' · graded from real game logs') + '">PLAYER PROPS</button></div>';
+      }
     }
     out += state.slip.legs.length
       ? '<div class="lb-head"><span class="t">YOUR SLIP</span><span class="s">' +
@@ -3272,37 +5136,969 @@
     return out;
   }
 
-  function tabMatchup(g, ev, base) {
+  /* The total counts a different thing in each sport, so the label names it
+     instead of leaving the reader to guess. */
+  function totalLabel(league) {
+    if (league === 'nhl' || league === 'soccer') return 'Total goals';
+    if (league === 'mlb') return 'Total runs';
+    return 'Total points';
+  }
+
+  /* ---------- the game-sheet card, pill row and row primitives ---------- */
+
+  /* One titled card that a reader can fold away. The title carries a short
+     neon tick, and the chevron turns when the card is closed. */
+  function gCard(title, body, closed) {
+    return '<div class="gcard' + (closed ? ' closed' : '') + '">' +
+      '<button type="button" class="gch" data-action="fold-card" aria-expanded="' + (closed ? 'false' : 'true') + '">' +
+        '<span>' + title + '</span><i class="chev" aria-hidden="true">▾</i></button>' +
+      '<div class="gcb">' + body + '</div></div>';
+  }
+  function gNote(text) {
+    return '<div class="gnote">' + esc(text) + '</div>';
+  }
+  function gHead(a, h) {
+    return '<div class="gjhead"><span class="gjv a">' + esc((a && a.abbr) || '') + '</span>' +
+      '<span class="gjk"></span><span class="gjv h">' + esc((h && h.abbr) || '') + '</span></div>';
+  }
+  /* Two bars, one per team, each measured against the bigger of the two. */
+  function gBars(wa, wh) {
+    var pa = 0, ph = 0;
+    if (wa != null && wh != null) {
+      var max = Math.max(Math.abs(wa), Math.abs(wh)) || 1;
+      pa = Math.max(Math.round((Math.abs(wa) / max) * 100), 3);
+      ph = Math.max(Math.round((Math.abs(wh) / max) * 100), 3);
+    }
+    return '<div class="gjbars"><span class="gjb a"><i style="width:' + pa + '%"></i></span>' +
+      '<span class="gjb h"><i style="width:' + ph + '%"></i></span></div>';
+  }
+  function gRow(label, a, h, wa, wh) {
+    var ba = wa == null ? statWeight(a) : wa;
+    var bh = wh == null ? statWeight(h) : wh;
+    return '<div class="gjrow"><div class="gjtop">' +
+      '<span class="gjv a">' + esc(a) + '</span>' +
+      '<span class="gjk">' + esc(label) + '</span>' +
+      '<span class="gjv h">' + esc(h) + '</span></div>' + gBars(ba, bh) + '</div>';
+  }
+  function gKeyRow(label, value, extra) {
+    return '<div class="gkrow"><span>' + esc(label) + '</span><span>' + value + (extra || '') + '</span></div>';
+  }
+  function gChip(text, cls) {
+    return '<b class="gchip ' + (cls || 'ev') + '">' + esc(text) + '</b>';
+  }
+  function gPct(c, m) {
+    var d = Number(c) + Number(m);
+    return d ? ((Number(c) / d) * 100).toFixed(1) + '%' : '—';
+  }
+
+  /* Team stat lines fall into offence, defence, and the situational rows. */
+  var OFF_WORDS = ['1st down', 'total plays', 'total yards', 'yards per play', 'total drives',
+    'passing', 'comp/att', 'yards per pass', 'rushing', 'yards per rush', 'attempts'];
+  var DEF_WORDS = ['sack', 'interception', 'fumble', 'turnover', 'defensive'];
+  function statBucket(label) {
+    var l = String(label || '').toLowerCase();
+    for (var i = 0; i < DEF_WORDS.length; i++) if (l.indexOf(DEF_WORDS[i]) >= 0) return 'def';
+    for (var j = 0; j < OFF_WORDS.length; j++) if (l.indexOf(OFF_WORDS[j]) >= 0) return 'off';
+    return 'sit';
+  }
+
+  /* This game's team totals, in three named cards, with a bar pair per row. */
+  function thisGameCards(g, base) {
+    if (!g || !g.boxTeams || !g.boxTeams.length) {
+      return gCard('THIS GAME · TEAM TOTALS', gNote('Team totals appear when the box score posts.'));
+    }
+    var a = g.boxTeams[0], h = g.boxTeams[1] || g.boxTeams[0];
+    var mapH = {};
+    (h.stats || []).forEach(function (st) { mapH[st.name] = st; });
+    var buckets = { off: [], def: [], sit: [] };
+    var allRows = [];
+    (a.stats || []).forEach(function (st) {
+      var other = mapH[st.name];
+      var row = {
+        label: st.label,
+        a: st.value == null ? '—' : String(st.value),
+        h: other && other.value != null ? String(other.value) : '—'
+      };
+      allRows.push(row);
+      buckets[statBucket(st.label)].push(row);
+    });
+    var titles = { off: 'OFFENSE', def: 'DEFENSE', sit: 'SITUATIONAL &amp; PACE' };
+    var head = gHead(base.away, base.home);
+    /* A sport with no football-style rows keeps one plain card, so a number is
+       never filed under a heading that does not describe it. */
+    if (!buckets.off.length) {
+      return gCard('THIS GAME · TEAM TOTALS', head +
+        allRows.map(function (r) { return gRow(r.label, r.a, r.h); }).join(''));
+    }
+    var out = '';
+    ['off', 'def', 'sit'].forEach(function (k) {
+      if (!buckets[k].length) return;
+      out += gCard('THIS GAME · ' + titles[k], head +
+        buckets[k].map(function (r) { return gRow(r.label, r.a, r.h); }).join(''));
+    });
+    return out;
+  }
+
+  function firstOdds(g, ev) {
+    return (g && g.oddsAll && g.oddsAll[0]) || (ev && ev.odds) || null;
+  }
+
+  function lineOpenCard(g, ev, base) {
+    var o = firstOdds(g, ev);
+    var open = o && o.open;
+    if (!open) return '';
+    if (open.awaySpread == null && open.homeSpread == null && open.total == null) return '';
+    var total = open.total == null ? '—' : String(open.total);
+    return gCard('WHERE IT OPENED', gHead(base.away, base.home) +
+      gRow('Spread', oddsLine(open.awaySpread), oddsLine(open.homeSpread)) +
+      (open.total == null ? '' : gRow(totalLabel(base.league), total, total)));
+  }
+
+  function teamPageBtns(base) {
     var a = base.away, h = base.home;
-    var o = (g && g.oddsAll && g.oddsAll[0]) || (ev && ev.odds) || null;
-    var rows = [
-      ['Record', a.record || '—', h.record || '—'],
-      ['Spread', oddsLine(o && o.awaySpread), oddsLine(o && o.homeSpread)],
-      ['Moneyline', oddsLine(o && o.awayML), oddsLine(o && o.homeML)],
-      ['Total', o && o.total != null ? String(o.total) : '—', o && o.total != null ? String(o.total) : '—'],
-      ['Opening spread', oddsLine(o && o.open && o.open.awaySpread), oddsLine(o && o.open && o.open.homeSpread)],
-      ['Opening total', o && o.open && o.open.total != null ? String(o.open.total) : '—',
-        o && o.open && o.open.total != null ? String(o.open.total) : '—']
-    ];
-    return '<div class="statcmp">' +
-        '<div class="statcmp-head"><span class="st">MATCHUP</span>' +
-          '<span class="tm a lname" role="button" tabindex="0" data-action="open-team" data-id="' + esc(a.id) +
-            '" data-abbr="' + esc(a.abbr) + '" data-league="' + esc(base.league) +
-            '" data-name="' + esc(a.name || a.abbr) + '">' + esc(a.abbr) + '</span>' +
-          '<span class="tm h lname" role="button" tabindex="0" data-action="open-team" data-id="' + esc(h.id) +
-            '" data-abbr="' + esc(h.abbr) + '" data-league="' + esc(base.league) +
-            '" data-name="' + esc(h.name || h.abbr) + '">' + esc(h.abbr) + '</span></div>' +
-        rows.map(function (r) {
-          return '<div class="statcmp-row"><span class="k">' + esc(r[0]) + '</span>' +
-            '<span class="v">' + esc(r[1]) + '</span><span class="v">' + esc(r[2]) + '</span></div>';
-        }).join('') +
-      '</div>' +
-      '<div class="wrap" style="margin-top:12px;display:flex;gap:8px">' +
-        '<button class="btn" style="flex:1" data-action="open-team" data-id="' + esc(a.id) + '" data-abbr="' + esc(a.abbr) +
-          '" data-league="' + esc(base.league) + '" data-name="' + esc(a.name) + '">' + esc(a.abbr) + ' PAGE</button>' +
-        '<button class="btn" style="flex:1" data-action="open-team" data-id="' + esc(h.id) + '" data-abbr="' + esc(h.abbr) +
-          '" data-league="' + esc(base.league) + '" data-name="' + esc(h.name) + '">' + esc(h.abbr) + ' PAGE</button>' +
+    return '<div class="wrap" style="margin-top:12px;display:flex;gap:8px">' +
+      '<button class="btn" style="flex:1" data-action="open-team" data-id="' + esc(a.id) + '" data-abbr="' + esc(a.abbr) +
+        '" data-league="' + esc(base.league) + '" data-name="' + esc(a.name) + '">' + esc(a.abbr) + ' TEAM PAGE</button>' +
+      '<button class="btn" style="flex:1" data-action="open-team" data-id="' + esc(h.id) + '" data-abbr="' + esc(h.abbr) +
+        '" data-league="' + esc(base.league) + '" data-name="' + esc(h.name) + '">' + esc(h.abbr) + ' TEAM PAGE</button>' +
+    '</div>';
+  }
+
+  /* MATCHUP opens the sheet: the head block, then this game's team totals,
+     the current line, the opener, and the past meetings. */
+  function tabMatchup(s, g, ev, base, headCards) {
+    var sub = gameSub(s, 'matchup');
+    var out = (headCards || '') + gamePills(s, 'matchup');
+    if (sub === 'ai') return out + tabScout(s, g, base, { hideProb: true });
+    /* The line now already sits in the card above the pills, so this page
+       adds the opener and the past meetings rather than the same numbers. */
+    return out + thisGameCards(g, base) + lineOpenCard(g, ev, base) +
+      h2hCta(s, base) + h2hPanel(s, base) + teamPageBtns(base);
+  }
+
+  /* --------------------------------------------------- past matchups (H2H) */
+
+  var MX_MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+
+  /* The panel keeps its own little store on the sheet: which list is showing,
+     whether it is open, and the one response that holds both teams' recent
+     games and their meetings. */
+  function h2hState(s, base) {
+    if (!s.h2h) {
+      s.h2h = {
+        open: false,
+        tab: 'h2h',
+        loading: false,
+        error: null,
+        data: null,
+        aId: String((base && base.away && base.away.id) || ''),
+        bId: String((base && base.home && base.home.id) || ''),
+        nameA: (base && base.away && base.away.abbr) || 'AWAY',
+        nameB: (base && base.home && base.home.abbr) || 'HOME'
+      };
+    }
+    return s.h2h;
+  }
+
+  function h2hLoad(s) {
+    var hx = s.h2h;
+    if (!hx || hx.loading || hx.data || !hx.aId || !hx.bId) return;
+    hx.loading = true;
+    hx.error = null;
+    DK.loadMatchup(s.league, hx.aId, hx.bId).then(function (d) {
+      hx.loading = false;
+      hx.data = d;
+      if (state.sheet === s) renderGameSheet(true);
+    }).catch(function (err) {
+      hx.loading = false;
+      hx.error = err.message || 'feed unavailable';
+      if (state.sheet === s) renderGameSheet(true);
+    });
+  }
+
+  function h2hCta(s, base) {
+    var hx = h2hState(s, base);
+    return '<div class="mx-cta">' +
+        '<div class="mx-cta-l">' +
+          '<div class="mx-cta-k">PAST MATCHUPS</div>' +
+          '<div class="mx-cta-t">Last meetings, the price they closed at and the total</div>' +
+        '</div>' +
+        '<button class="btn sm' + (hx.open ? '' : ' primary') + '" data-action="h2h-toggle">' +
+          (hx.open ? 'HIDE' : 'VIEW') + '</button>' +
       '</div>';
+  }
+
+  function h2hDay(iso) {
+    var d = new Date(iso || 0);
+    if (!isFinite(d.getTime())) return '';
+    return MX_MONTHS[d.getMonth()] + ' ' + d.getDate();
+  }
+
+  function h2hTabs(hx, base) {
+    var a = base.away || {};
+    var h = base.home || {};
+    var tab = function (v, abbr, logo) {
+      return '<button class="mx-tab' + (hx.tab === v ? ' on' : '') + '" data-action="h2h-tab" data-v="' + v + '">' +
+        (logo ? logoImg(logo, 'mx-tab-logo', abbr) : '') + '<span>' + esc(abbr) + '</span></button>';
+    };
+    return tab('a', hx.nameA, a.logo) + tab('h2h', 'H2H', null) + tab('b', hx.nameB, h.logo);
+  }
+
+  /* Win/loss and cover counts for one team across a list of rows. Cover flags
+     are three state, so a whole-number push is counted apart from a cover. */
+  function h2hRecord(rows, id) {
+    var rec = { games: 0, w: 0, l: 0, d: 0, covers: 0, misses: 0, atsPush: 0, over: 0, under: 0, ouPush: 0 };
+    (rows || []).forEach(function (r) {
+      if (!r.home || !r.away || r.home.score == null || r.away.score == null) return;
+      var home = String(r.home.id) === String(id);
+      var mine = home ? r.home : r.away;
+      var opp = home ? r.away : r.home;
+      rec.games += 1;
+      if (mine.score > opp.score) rec.w += 1;
+      else if (mine.score < opp.score) rec.l += 1;
+      else rec.d += 1;
+      if (r.cover) {
+        var cov = home ? r.cover.home : r.cover.away;
+        if (cov === true) rec.covers += 1;
+        else if (cov === false) rec.misses += 1;
+        else rec.atsPush += 1;
+      }
+      if (r.ou === 'over') rec.over += 1;
+      else if (r.ou === 'under') rec.under += 1;
+      else if (r.ou === 'push') rec.ouPush += 1;
+    });
+    return rec;
+  }
+
+  function h2hTally(rec) {
+    var bits = [rec.w + '\u2013' + rec.l + (rec.d ? '\u2013' + rec.d : '')];
+    var priced = rec.covers + rec.misses + rec.atsPush;
+    if (priced) bits.push('ATS ' + rec.covers + '\u2013' + rec.misses + (rec.atsPush ? '\u2013' + rec.atsPush : ''));
+    var totals = rec.over + rec.under + rec.ouPush;
+    if (totals) bits.push('O/U ' + rec.over + '\u2013' + rec.under + (rec.ouPush ? '\u2013' + rec.ouPush : ''));
+    return bits.join(' \u00B7 ');
+  }
+
+  function h2hSummary(hx, rows) {
+    if (hx.tab === 'h2h') {
+      var ra = h2hRecord(rows, hx.aId);
+      var rb = h2hRecord(rows, hx.bId);
+      if (!ra.games) return '';
+      return esc(hx.nameA + ' ' + ra.w + '\u2013' + ra.l + (ra.d ? '\u2013' + ra.d : '') +
+        ' \u00B7 ' + hx.nameB + ' ' + rb.w + '\u2013' + rb.l + (rb.d ? '\u2013' + rb.d : '')) +
+        (ra.over + ra.under ? ' \u00B7 O/U ' + ra.over + '\u2013' + ra.under : '');
+    }
+    var rec = h2hRecord(rows, hx.tab === 'b' ? hx.bId : hx.aId);
+    if (!rec.games) return '';
+    return esc(h2hTally(rec));
+  }
+
+  /* One row: when, how it finished, the number it closed at and whether the
+     number was covered, then the total and which side of it the game landed. */
+  function h2hRowHTML(r, hx) {
+    var home = r.home || {};
+    var away = r.away || {};
+    /* A team's own list follows the team, not the seat it took in this game:
+       the same club is home in one row and away in the next. */
+    var side = null;
+    if (hx.tab === 'a' || hx.tab === 'b') {
+      var myId = hx.tab === 'b' ? hx.bId : hx.aId;
+      side = String(home.id) === String(myId) ? 'home' : String(away.id) === String(myId) ? 'away' : null;
+    }
+    var mine = side ? (side === 'home' ? home : away) : null;
+    var opp = side ? (side === 'home' ? away : home) : null;
+    var known = home.score != null && away.score != null;
+
+    var venue = mine ? (side === 'home' ? 'vs ' : '@ ') + (opp.abbr || '') : '@ ' + (home.abbr || '');
+    var head = '<div class="mx-d"><b>' + esc(h2hDay(r.date)) + '</b><span>' + esc(venue) + '</span></div>';
+
+    var res;
+    if (!known) {
+      res = '<div class="mx-cell"><b>\u2014</b></div>';
+    } else if (mine) {
+      var won = mine.score > opp.score;
+      var drawn = mine.score === opp.score;
+      res = '<div class="mx-res ' + (drawn ? 'mx-draw' : won ? 'mx-w' : 'mx-l') + '">' +
+          logoImg(opp.logo, 'mx-lg', opp.abbr) +
+          '<span class="mx-c"><b>' + (drawn ? 'DRAW' : won ? 'WON' : 'LOST') + '</b>' +
+            esc(mine.score + '\u2013' + opp.score) + '</span></div>';
+    } else {
+      var top = home.score > away.score ? home : away.score > home.score ? away : null;
+      res = '<div class="mx-res">' +
+          (top ? logoImg(top.logo, 'mx-lg', top.abbr) : '') +
+          '<span class="mx-c"><b>' + esc(away.score + '\u2013' + home.score) + '</b>' +
+            '<i>' + esc(top ? top.abbr : 'TIE') + '</i></span></div>';
+    }
+
+    /* The spread is written from the listed side: the selected team's own
+       line in its list, and the favourite's line in the neutral meeting list. */
+    var spVal = null;
+    var spTeam = null;
+    var spCover = null;
+    if (r.spread) {
+      if (side) {
+        spVal = r.spread[side];
+        spTeam = mine;
+        spCover = r.cover ? r.cover[side] : null;
+      } else if (r.spread.home != null || r.spread.away != null) {
+        var homeFav = r.spread.home != null && (r.spread.away == null || r.spread.home < r.spread.away);
+        spVal = homeFav ? r.spread.home : r.spread.away;
+        spTeam = homeFav ? home : away;
+        spCover = r.cover ? (homeFav ? r.cover.home : r.cover.away) : null;
+      }
+    }
+    var sp;
+    if (spVal == null) {
+      sp = '<div class="mx-cell"><b>\u2014</b></div>';
+    } else {
+      sp = '<div class="mx-sp' + (spCover === true ? ' mx-hit' : spCover === false ? ' mx-miss' : '') + '">' +
+          logoImg(spTeam && spTeam.logo, 'mx-lg', spTeam && spTeam.abbr) +
+          '<span class="mx-c"><b>' + esc(oddsLine(spVal)) + '</b>' +
+            (spCover === true ? '<i class="mx-ok">\u2713</i>'
+              : spCover === false ? '<i class="mx-bad">\u2715</i>'
+              : spCover === null ? '<i class="mx-push">PUSH</i>' : '') +
+          '</span></div>';
+    }
+
+    var ou = '<div class="mx-cell"><b>\u2014</b></div>';
+    if (r.total != null) {
+      ou = '<div class="mx-ou' + (r.ou ? ' mx-' + r.ou : '') + '">' +
+          '<b>' + esc(r.ou ? r.ou.toUpperCase() : 'TOTAL') + '</b>' +
+          '<span>' + esc(String(r.total)) + '</span></div>';
+    }
+
+    return '<div class="mx-row">' + head + res + sp + ou + '</div>';
+  }
+
+  /* Shape of a series: how many points the meetings average, how close they
+     were, and how the home side did. It reads only the rows on screen. */
+  function seriesShape(rows) {
+    var totalSum = 0, totalN = 0, marginSum = 0, marginN = 0, homeW = 0, homeL = 0;
+    (rows || []).forEach(function (r) {
+      if (!r.home || !r.away) return;
+      if (r.home.score != null && r.away.score != null) {
+        var hs = Number(r.home.score), as = Number(r.away.score);
+        if (isFinite(hs) && isFinite(as)) {
+          marginSum += Math.abs(hs - as);
+          marginN += 1;
+          if (hs > as) homeW += 1;
+          else if (hs < as) homeL += 1;
+        }
+      }
+      if (r.total != null && isFinite(Number(r.total))) {
+        totalSum += Number(r.total);
+        totalN += 1;
+      }
+    });
+    if (!marginN) return '';
+    var bits = [];
+    if (totalN) bits.push('AVG TOTAL ' + (totalSum / totalN).toFixed(1));
+    bits.push('AVG MARGIN ' + (marginSum / marginN).toFixed(1));
+    bits.push('HOME ' + homeW + '-' + homeL);
+    return bits.join(' · ');
+  }
+
+  function h2hPanel(s, base) {
+    var hx = h2hState(s, base);
+    if (!hx.open) return '';
+    /* Without both team ids there is no pair to look up, and a spinner would
+       never resolve. */
+    if (!hx.aId || !hx.bId) {
+      return '<div class="mx"><div class="mx-msg">Past meetings need both teams from the game feed.</div></div>';
+    }
+    var top = '<div class="mx-top"><span class="mx-k">PAST MATCHUPS</span>' +
+      '<button class="mx-x" data-action="h2h-toggle">HIDE</button></div>';
+    var tabs = '<div class="mx-tabs">' + h2hTabs(hx, base) + '</div>';
+    if (hx.error) {
+      return '<div class="mx">' + top + tabs +
+        '<div class="mx-msg">' + esc(hx.error) +
+          ' <button class="btn sm" data-action="h2h-retry">RETRY</button></div>' +
+      '</div>';
+    }
+    if (hx.loading || !hx.data) {
+      return '<div class="mx">' + top + tabs +
+        '<div class="mx-msg">Reading the last meetings…</div>' +
+        '<div class="skeleton-row"><span></span><span></span><span></span></div>' +
+      '</div>';
+    }
+    var d = hx.data;
+    var rows = hx.tab === 'a' ? (d.aGames || []) : hx.tab === 'b' ? (d.bGames || []) : (d.h2h || []);
+    /* A single meeting is common in football and in smaller basketball
+       conferences, so the count reads as a word rather than "LAST 1". */
+    var one = rows.length === 1;
+    var label = hx.tab === 'h2h'
+      ? 'LAST ' + rows.length + (one ? ' MEETING' : ' MEETINGS')
+      : 'LAST ' + rows.length + (one ? ' GAME' : ' GAMES') + ' \u00B7 ' +
+        (hx.tab === 'a' ? hx.nameA : hx.nameB);
+    var sum = h2hSummary(hx, rows);
+    var shape = hx.tab === 'h2h' ? seriesShape(rows) : '';
+    return '<div class="mx">' +
+      '<div class="mx-top"><span class="mx-k">' + esc(label) + '</span>' +
+        '<button class="mx-x" data-action="h2h-toggle">HIDE</button></div>' +
+      tabs +
+      (sum ? '<div class="mx-sum">' + sum + '</div>' : '') +
+      (shape ? '<div class="mx-shape">' + esc(shape) + '</div>' : '') +
+      '<div class="mx-cols"><span>DATE</span><span>RESULT</span><span>SPREAD</span><span>TOTAL</span></div>' +
+      (rows.length
+        ? rows.map(function (r) { return h2hRowHTML(r, hx); }).join('')
+        : '<div class="empty">The feed has no completed games for this list yet.</div>') +
+      '<div class="mx-note">Spread and total are the closing numbers the feed kept for that game. A dash means no line was posted.</div>' +
+    '</div>';
+  }
+
+  /* ------------------------------------------------------- MARKET & TRENDS */
+
+  /* The page needs the same one response the past-matchups panel uses, so the
+     two can never show a different record for the same club. */
+  function hxData(s, base) {
+    var hx = h2hState(s, base);
+    if (!hx.data && !hx.loading && !hx.error) h2hLoad(s);
+    return hx;
+  }
+  function hxWait(hx) {
+    if (hx.error) {
+      return '<div class="gnote" style="padding:12px 16px">' + esc(hx.error) +
+        ' <button class="btn sm" data-action="h2h-retry">RETRY</button></div>';
+    }
+    return '<div class="skeleton-row"><span></span><span></span><span></span></div>';
+  }
+  function hxTeam(d, key) {
+    var t = (d && d[key]) || {};
+    return { team: t.team || t, betting: t.betting || {} };
+  }
+  /* A game still in play is not a past game, so a list leaves it out. A
+     finished game is a played game and stays in. */
+  function skipThisGame(x, base) {
+    if (!base || !base.id || String(x.id) !== String(base.id)) return false;
+    return !base.status || base.status.state !== 'final';
+  }
+  function dayLabel(iso) {
+    var d = new Date(iso || 0);
+    return isFinite(d.getTime()) ? MX_MONTHS[d.getMonth()] + ' ' + d.getDate() : '—';
+  }
+  function coverChip(res) {
+    if (res === 'cover' || res === true) return gChip('COVER', 'cov');
+    if (res === 'miss' || res === false) return gChip('MISS', 'mis');
+    if (res === 'push' || res === null) return gChip('PUSH', 'ev');
+    return '';
+  }
+  function ouChip(v) {
+    if (v === 'over') return gChip('OVER', 'over');
+    if (v === 'under') return gChip('UNDER', 'under');
+    if (v === 'push') return gChip('PUSH', 'ev');
+    return '';
+  }
+
+  /* How far each of the last games beat or missed its spread: the real margin
+     plus the real line for that game. */
+  function coverMargins(d, key, n, base) {
+    var teamId = String((d[key] || {}).id || ((d[key] || {}).team || {}).id || '');
+    var list = (key === 'a' ? d.aGames : d.bGames) || [];
+    var out = [];
+    list.forEach(function (x) {
+      if (out.length >= n || !x.home || !x.away) return;
+      if (String(x.home.id) !== teamId && String(x.away.id) !== teamId) return;
+      if (skipThisGame(x, base)) return;
+      var home = String(x.home.id) === teamId;
+      var mine = home ? x.home : x.away;
+      var opp = home ? x.away : x.home;
+      var line = x.spread ? x.spread[home ? 'home' : 'away'] : null;
+      if (line == null || !x.cover || mine.score == null || opp.score == null) return;
+      out.push((Number(mine.score) - Number(opp.score)) + Number(line));
+    });
+    return out;
+  }
+
+  /* One node per game, with a stem to the zero line. */
+  function coverChart(vals) {
+    if (!vals.length) return '<span class="gsum-none">No graded games yet</span>';
+    var w = 138, h = 52, mid = h / 2, pad = 9;
+    var maxAbs = 1;
+    vals.forEach(function (v) { maxAbs = Math.max(maxAbs, Math.abs(v)); });
+    var step = vals.length > 1 ? (w - pad * 2) / (vals.length - 1) : 0;
+    var xs = vals.map(function (v, i) { return pad + i * step; });
+    var ys = vals.map(function (v) { return mid - (v / maxAbs) * (mid - 7); });
+    var out = '<svg class="gcchart" viewBox="0 0 ' + w + ' ' + h + '" aria-hidden="true">' +
+      '<line class="gcmid" x1="0" y1="' + mid + '" x2="' + w + '" y2="' + mid + '"></line>';
+    vals.forEach(function (v, i) {
+      out += '<line class="gcstem ' + (v >= 0 ? 'up' : 'dn') + '" x1="' + xs[i] + '" y1="' + mid +
+        '" x2="' + xs[i] + '" y2="' + ys[i] + '"></line>';
+    });
+    out += '<polyline class="gcline" points="' +
+      xs.map(function (x, i) { return x + ',' + ys[i]; }).join(' ') + '"></polyline>';
+    vals.forEach(function (v, i) {
+      out += '<circle class="gcdot ' + (v >= 0 ? 'up' : 'dn') + '" cx="' + xs[i] + '" cy="' + ys[i] + '" r="3"></circle>';
+    });
+    return out + '</svg>';
+  }
+
+  function atsSummaryCard(d, td, base) {
+    function row(key) {
+      var t = hxTeam(d, key);
+      t.betting = (td[key] || {}).betting || {};
+      return '<div class="gsum-row">' +
+        '<span class="gsum-nm">' + logoImg(t.team.logo, 'gsum-lg', t.team.abbr) +
+          esc(t.team.name || t.team.abbr || '') + ' ATS</span>' +
+        '<b class="gsum-rec">' + (t.betting.covers || 0) + '-' + (t.betting.misses || 0) + '-' +
+          (t.betting.pushes || 0) + ' <i>(' + gPct(t.betting.covers, t.betting.misses) + ')</i></b>' +
+        '<span class="gsum-ch">' + coverChart(coverMargins(d, key, 5, base)) + '</span></div>';
+    }
+    return gCard('AGAINST THE SPREAD (ATS) SUMMARY', '<div class="gsum">' + row('a') + row('b') +
+      '<div class="gsum-cap">Cover margin, last 5 games</div></div>');
+  }
+
+  function marketSpreadCard(g, ev, base) {
+    var o = firstOdds(g, ev);
+    if (!o) return '';
+    var open = o.open || {};
+    var isFinal = base.status.state === 'final';
+    var a = base.away, h = base.home;
+    var r = (g && g.lineResult) || (ev && ev.lineResult) || null;
+    var rows = [];
+    var both = function (line) {
+      return '<b class="gta">' + esc(a.abbr) + ' ' + oddsLine(line.away) + '</b> · <b class="gth">' +
+        esc(h.abbr) + ' ' + oddsLine(line.home) + '</b>';
+    };
+    if (open.awaySpread != null || open.homeSpread != null) {
+      rows.push(gKeyRow('Opening line', both({ away: open.awaySpread, home: open.homeSpread })));
+    }
+    if (o.awaySpread != null || o.homeSpread != null) {
+      rows.push(gKeyRow(isFinal ? 'Closing line' : 'Line now', both({ away: o.awaySpread, home: o.homeSpread })));
+    }
+    if (open.awaySpread != null && o.awaySpread != null) {
+      rows.push(gKeyRow('Move', Math.abs(Number(o.awaySpread) - Number(open.awaySpread)).toFixed(1) + ' pts'));
+    }
+    if (open.total != null) rows.push(gKeyRow('Opening total', String(open.total)));
+    if (o.total != null) rows.push(gKeyRow(isFinal ? 'Closing total' : 'Total now', String(o.total)));
+    if (isFinal && r) {
+      var cover = (r.ats && r.ats.homeCover === true) ? gChip(h.abbr + ' COVERED', 'cov')
+        : (r.ats && r.ats.awayCover === true) ? gChip(a.abbr + ' COVERED', 'cov')
+        : (r.ats && r.homeLine != null) ? gChip('SPREAD PUSH', 'ev') : '';
+      rows.push(gKeyRow('Final result',
+        esc(a.abbr) + ' ' + r.awayScore + ' – ' + r.homeScore + ' ' + esc(h.abbr) + ' ' + cover +
+        (r.ou ? ' ' + gChip(String(r.ou.result).toUpperCase(), r.ou.result === 'over' ? 'over'
+          : r.ou.result === 'under' ? 'under' : 'ev') : '')));
+    } else if (isFinal && base.away.score != null && base.home.score != null) {
+      rows.push(gKeyRow('Final result', esc(a.abbr) + ' ' + base.away.score + ' – ' + base.home.score + ' ' + esc(h.abbr)));
+    }
+    return gCard('SPREAD · THIS GAME', rows.join(''));
+  }
+
+  function teamAtsCards(d, td, key, base) {
+    var t = hxTeam(d, key);
+    t.betting = (td[key] || {}).betting || {};
+    var name = t.team.name || t.team.abbr || '';
+    var strip = (t.betting.strip || []).filter(function (x) { return x.cover; });
+    function rowsFor(n) {
+      return strip.slice(0, n).map(function (x) {
+        return gKeyRow(dayLabel(x.date) + ' · ' + (x.home ? 'vs ' : 'at ') + (x.abbr || ''),
+          esc(t.team.abbr || '') + ' ' + oddsLine(x.line) + ' ' + coverChip(x.cover));
+      }).join('') || gNote('No graded games in the feed yet.');
+    }
+    var n5 = Math.min(5, strip.length), n10 = Math.min(10, strip.length);
+    var out = gCard('LAST ' + n5 + ' ATS · ' + esc(name), rowsFor(n5));
+    out += gCard('LAST ' + n10 + ' ATS · ' + esc(name), rowsFor(n10));
+    out += gCard('ATS RECORD · ' + esc(name),
+      gKeyRow('Record (W-L-P)', (t.betting.covers || 0) + '-' + (t.betting.misses || 0) + '-' + (t.betting.pushes || 0)) +
+      gKeyRow('Cover rate', gPct(t.betting.covers, t.betting.misses)) +
+      gKeyRow('Over / under', (t.betting.overs || 0) + ' / ' + (t.betting.unders || 0) +
+        (t.betting.ouPushes ? ' / ' + t.betting.ouPushes : '')) +
+      gKeyRow('Games graded', String(t.betting.games || 0)));
+
+    if (t.betting.splits && t.betting.splits.length) {
+      out += gCard('SPLITS · ' + esc(name),
+        '<div class="gthead"><span>Situation</span><span>Record</span><span>Cover %</span></div>' +
+        t.betting.splits.map(function (sp) {
+          return '<div class="gtrow"><span>' + esc(sp.label) + '</span><span>' + (sp.covers || 0) + '-' +
+            (sp.misses || 0) + (sp.pushes ? '-' + sp.pushes : '') + '</span><span>' +
+            gPct(sp.covers, sp.misses) + '</span></div>';
+        }).join(''));
+    }
+
+    var meet = (d.h2h || []).filter(function (x) { return !skipThisGame(x, base); });
+    out += gCard('HEAD TO HEAD ATS · ' + esc(name), meet.length ? meet.map(function (x) {
+      var away = x.away || {}, home = x.home || {};
+      var side = String(away.id) === String(t.team.id) ? 'away' : 'home';
+      var line = x.spread ? x.spread[side] : null;
+      var res = x.cover ? x.cover[side] : null;
+      return gKeyRow(dayLabel(x.date) + ' · ' + (away.abbr || '') + ' ' + away.score + '-' +
+        home.score + ' ' + (home.abbr || ''),
+        esc(t.team.abbr || '') + ' ' + oddsLine(line) + ' ' +
+        coverChip(res === true ? 'cover' : res === false ? 'miss' : 'push'));
+    }).join('') : gNote('No earlier meetings in the feed.'));
+    return out;
+  }
+
+  function totalsCards(d, td) {
+    return ['a', 'b'].map(function (key) {
+      var t = hxTeam(d, key);
+      var bet = (td[key] || {}).betting || {};
+      var buckets = (bet.totals && bet.totals.buckets) || [];
+      return gCard(esc(t.team.name || t.team.abbr || '') + ' · OVER / UNDER BY TOTAL',
+        buckets.length ? buckets.map(function (k) {
+          return gKeyRow(k.label, (k.overs || 0) + ' over · ' + (k.unders || 0) + ' under' +
+            (k.pushes ? ' · ' + k.pushes + ' push' : ''));
+        }).join('') : gNote('No graded totals in the feed yet.'));
+    }).join('');
+  }
+
+  /* Opening and closing are the two points the feed really has, so the path
+     draws two points and says why there is no third. */
+  function lineTimelineCard(g, ev, base) {
+    var o = firstOdds(g, ev);
+    var open = o && o.open;
+    if (!o || !open || open.awaySpread == null || o.awaySpread == null) return '';
+    var from = Number(open.awaySpread), to = Number(o.awaySpread);
+    var w = 326, h = 84, x1 = 34, x2 = 250, top = 16, bot = 58;
+    var lo = Math.min(from, to), hi = Math.max(from, to), span = (hi - lo) || 1;
+    function y(v) { return bot - ((v - lo) / span) * (bot - top); }
+    function total(v) { return v == null ? '—' : String(v); }
+    return gCard('LINE MOVEMENT TIMELINE',
+      '<div class="gtl">' +
+        '<svg class="gtl-svg" viewBox="0 0 ' + w + ' ' + h + '" aria-hidden="true">' +
+          '<defs><linearGradient id="gtlg" x1="0" y1="0" x2="1" y2="0">' +
+            '<stop offset="0" stop-color="#ff5c6e"></stop><stop offset="0.55" stop-color="#8f9bb0"></stop>' +
+            '<stop offset="1" stop-color="#7ef2c0"></stop></linearGradient></defs>' +
+          '<line class="gtl-guide" x1="' + x1 + '" y1="' + top + '" x2="' + x1 + '" y2="' + bot + '"></line>' +
+          '<line class="gtl-guide" x1="' + x2 + '" y1="' + top + '" x2="' + x2 + '" y2="' + bot + '"></line>' +
+          '<line class="gtl-line" x1="' + x1 + '" y1="' + y(from) + '" x2="' + x2 + '" y2="' + y(to) +
+            '" stroke="url(#gtlg)"></line>' +
+          '<circle class="gtl-dot from" cx="' + x1 + '" cy="' + y(from) + '" r="5"></circle>' +
+          '<circle class="gtl-dot to" cx="' + x2 + '" cy="' + y(to) + '" r="5"></circle>' +
+        '</svg>' +
+        '<div class="gtl-lbl"><span><i>Opening</i>' + esc(base.away.abbr) + ' ' + oddsLine(open.awaySpread) +
+          ' <em>(O/U ' + total(open.total) + ')</em></span>' +
+          '<span class="r"><i>' + (base.status.state === 'final' ? 'Closing' : 'Current') + '</i>' +
+          esc(base.away.abbr) + ' ' + oddsLine(o.awaySpread) + ' <em>(O/U ' + total(o.total) + ')</em></span></div>' +
+        '<div class="gtl-note">The feed posts no mid-week snapshot, so the path has two points.</div>' +
+      '</div>');
+  }
+
+  /* Every price on the game pages is a tap target for the side bet slip. */
+  function quickPicksHTML(ev, base) {
+    if (!ev || !ev.odds || ev.status.state === 'final') return '';
+    var picks = marketPicker(ev, (base && base.odds) || hubOddsFor(ev));
+    if (!picks) return '';
+    return '<div class="lb-head"><span class="t">ADD A LEG</span><span class="s">LIVE · TAP A PRICE</span></div>' + picks;
+  }
+
+  function tabMarket(s, g, ev, base) {
+    var sub = gameSub(s, 'market');
+    var out = gamePills(s, 'market');
+    var qp = quickPicksHTML(ev, base);
+    if (sub === 'mv') return out + qp + lineTimelineCard(g, ev, base) + tabLines(s, g, ev, base);
+    var hx = hxData(s, base);
+    if (!hx.data) return out + qp + hxWait(hx);
+    var d = hx.data;
+    /* The ATS record, the splits and the buckets live on each team's own feed,
+       so this page reads the same response the team page reads. */
+    var td = teamStats(s, base);
+    if (!td.a || !td.b) return out + qp + '<div class="skeleton-row"><span></span><span></span><span></span></div>';
+    if (sub === 'tot') return out + qp + totalsCards(d, td);
+    var which = s.mteam === 'b' ? 'b' : 'a';
+    return out + qp +
+      '<div class="gpills teams">' +
+        '<button class="' + (which === 'a' ? 'on' : '') + '" data-action="market-team" data-v="a">' +
+          esc((d.a && (d.a.name || d.a.abbr)) || 'AWAY') + '</button>' +
+        '<button class="' + (which === 'b' ? 'on' : '') + '" data-action="market-team" data-v="b">' +
+          esc((d.b && (d.b.name || d.b.abbr)) || 'HOME') + '</button>' +
+      '</div>' +
+      atsSummaryCard(d, td, base) + marketSpreadCard(g, ev, base) + teamAtsCards(d, td, which, base);
+  }
+
+  /* -------------------------------------------------------- TEAM ANALYTICS */
+
+  /* Season and recent averages come from each team's own feed, which is the
+     same response the team page reads, so the two can never disagree. */
+  function teamStats(s, base) {
+    s.teamData = s.teamData || {};
+    var out = {};
+    [['a', base.away], ['b', base.home]].forEach(function (pair) {
+      var t = pair[1];
+      if (!t || !t.id) return;
+      var id = String(t.id);
+      var rec = s.teamData[id];
+      if (!rec) {
+        rec = s.teamData[id] = { loading: true };
+        DK.loadTeam(s.league, id).then(function (d) {
+          rec.loading = false;
+          rec.data = d;
+          if (state.sheet === s) renderGameSheet(true);
+        }).catch(function () {
+          rec.loading = false;
+          rec.error = true;
+          if (state.sheet === s) renderGameSheet(true);
+        });
+      }
+      if (rec.data) out[pair[0]] = rec.data;
+    });
+    return out;
+  }
+
+  function statPairs(da, db, which) {
+    function pick(d) {
+      if (which === 'season') return (d.statsSeason && d.statsSeason.length) ? d.statsSeason : (d.stats10 || []);
+      return (which === 'l10' ? d.stats10 : d.stats5) || [];
+    }
+    var A = pick(da), B = pick(db);
+    if (!A.length) return null;
+    var mapB = {};
+    B.forEach(function (x) { mapB[x.label] = x.value; });
+    return A.map(function (x) {
+      return { label: x.label, a: String(x.value), h: mapB[x.label] != null ? String(mapB[x.label]) : '—' };
+    });
+  }
+
+  function avgCards(td, which, base) {
+    var rows = statPairs(td.a, td.b, which);
+    if (!rows) return '';
+    var buckets = { off: [], def: [], sit: [] };
+    rows.forEach(function (r) { buckets[statBucket(r.label)].push(r); });
+    var titles = { off: 'OFFENSE', def: 'DEFENSE', sit: 'SITUATIONAL &amp; PACE' };
+    var range = which === 'season' ? 'Season' : which === 'l10' ? 'Last 10' : 'Last 5';
+    var head = gHead(base.away, base.home);
+    if (!buckets.off.length) {
+      return gCard(range + ' · TEAM AVERAGES (average per game)', head +
+        rows.map(function (r) { return gRow(r.label, r.a, r.h); }).join(''));
+    }
+    var out = '';
+    ['off', 'def', 'sit'].forEach(function (k) {
+      if (!buckets[k].length) return;
+      out += gCard(range + ' · ' + titles[k] + ' (average per game)', head +
+        buckets[k].map(function (r) { return gRow(r.label, r.a, r.h); }).join(''));
+    });
+    return out;
+  }
+
+  /* One row per game, with the opponent named. */
+  function matchupCards(d, n, base) {
+    return ['a', 'b'].map(function (key) {
+      var t = hxTeam(d, key);
+      var teamId = String(t.team.id || '');
+      var list = (key === 'a' ? d.aGames : d.bGames) || [];
+      var rows = [];
+      list.forEach(function (x) {
+        if (rows.length >= n || !x.home || !x.away) return;
+        var home = String(x.home.id) === teamId;
+        if (!home && String(x.away.id) !== teamId) return;
+        if (skipThisGame(x, base)) return;
+        var mine = home ? x.home : x.away;
+        var opp = home ? x.away : x.home;
+        if (mine.score == null || opp.score == null) return;
+        var win = Number(mine.score) > Number(opp.score);
+        var cov = x.cover ? x.cover[home ? 'home' : 'away'] : null;
+        rows.push(gKeyRow(dayLabel(x.date) + ' · ' + (home ? 'vs ' : 'at ') + (opp.abbr || ''),
+          esc(t.team.abbr || '') + ' ' + mine.score + '–' + opp.score + ' ' + gChip(win ? 'W' : 'L', win ? 'ok' : 'no') +
+          (cov == null ? '' : ' ' + coverChip(cov === true ? 'cover' : cov === false ? 'miss' : 'push')) +
+          (x.ou ? ' ' + ouChip(x.ou) : '')));
+      });
+      return gCard('LAST ' + Math.min(n, rows.length) + ' GAMES · ' + esc(t.team.name || t.team.abbr || ''),
+        rows.join('') || gNote('No completed games in the feed yet.'));
+    }).join('');
+  }
+
+  /* This page reads the timeframe under the head: the last five, the last ten,
+     the season, the meetings between the two clubs, or their home and away
+     splits. */
+  function tabTeamAnalytics(s, g, ev, base) {
+    var tf = gameTf(s);
+    var wait = '<div class="skeleton-row"><span></span><span></span><span></span></div>';
+    if (tf === 'H2H') {
+      var hm = hxData(s, base);
+      if (!hm.data) return hxWait(hm);
+      return h2hMeetingsCard(hm.data, base);
+    }
+    var td = teamStats(s, base);
+    if (!td.a || !td.b) return wait;
+    if (tf === 'Home/Away') return splitsCards(td, base);
+    var which = tf === 'L5' ? 'l5' : tf === 'L10' ? 'l10' : 'season';
+    var out = avgCards(td, which, base) ||
+      gCard((which === 'season' ? 'Season' : tf) + ' · TEAM AVERAGES',
+        gNote('Team averages appear once the team feed has games.'));
+    if (which === 'season') return out;
+    /* The game lists for both teams sit above the averages on L5 and L10, so
+       the tap answers how each club played before how it averages. */
+    var hx = hxData(s, base);
+    if (!hx.data) return hxWait(hx) + out;
+    return matchupCards(hx.data, which === 'l5' ? 5 : 10, base) + out;
+  }
+
+  /* The meetings both clubs share, with the line and the total of each. */
+  function h2hMeetingsCard(d, base) {
+    var meet = (d.h2h || []).filter(function (x) { return !skipThisGame(x, base); });
+    var rows = meet.map(function (x) {
+      var a = x.away || {}, h = x.home || {};
+      var cov = x.cover || {};
+      var bits = '';
+      if (x.spread && x.spread.away != null) {
+        bits += esc(a.abbr || '') + ' ' + oddsLine(x.spread.away) + ' ' +
+          coverChip(cov.away === true ? 'cover' : cov.away === false ? 'miss' : 'push');
+      }
+      if (x.spread && x.spread.home != null) {
+        bits += (bits ? ' · ' : '') + esc(h.abbr || '') + ' ' + oddsLine(x.spread.home) + ' ' +
+          coverChip(cov.home === true ? 'cover' : cov.home === false ? 'miss' : 'push');
+      }
+      return gKeyRow(dayLabel(x.date) + ' · ' + (a.abbr || '') + ' ' + a.score + '-' + h.score + ' ' + (h.abbr || ''),
+        bits + (x.ou ? ' ' + ouChip(x.ou) : ''));
+    }).join('');
+    return gCard('HEAD TO HEAD · LAST ' + meet.length + (meet.length === 1 ? ' MEETING' : ' MEETINGS'),
+      rows || gNote('No earlier meetings in the feed.'));
+  }
+
+  /* Home and away are the two splits a bettor checks first, so this view keeps
+     them apart from the rest of the season. */
+  function splitsCards(td, base) {
+    return ['a', 'b'].map(function (key) {
+      var d = td[key] || {};
+      var team = d.team || {};
+      var rows = ((d.betting || {}).splits || []).filter(function (sp) {
+        return /home|away/i.test(sp.label || '');
+      });
+      return gCard('HOME / AWAY · ' + esc(team.name || team.abbr || ''),
+        rows.length
+          ? '<div class="gthead"><span>Situation</span><span>Record</span><span>Cover %</span></div>' +
+            rows.map(function (sp) {
+              return '<div class="gtrow"><span>' + esc(sp.label) + '</span><span>' + (sp.covers || 0) + '-' +
+                (sp.misses || 0) + (sp.pushes ? '-' + sp.pushes : '') + '</span><span>' +
+                gPct(sp.covers, sp.misses) + '</span></div>';
+            }).join('')
+          : gNote('The feed has no home or away splits for this team yet.'));
+    }).join('');
+  }
+
+  /* ----------------------------------------------------------- PLAYER DATA */
+
+  var PLAYER_GROUPS = {
+    qb: ['PASSING'], rb: ['RUSHING'], wr: ['RECEIVING'],
+    def: ['DEFENSIVE', 'INTERCEPTIONS', 'FUMBLES', 'KICKRETURNS', 'PUNTRETURNS', 'KICKING', 'PUNTING']
+  };
+
+  function statIndex(labels, want) {
+    for (var i = 0; i < labels.length; i++) if (String(labels[i]).toUpperCase() === want) return i;
+    return -1;
+  }
+  function statValue(p, labels, want) {
+    if (!p || !p.stats) return null;
+    var i = statIndex(labels || [], want);
+    if (i < 0 || p.stats[i] == null) return null;
+    return String(p.stats[i]);
+  }
+
+  /* The first passer on each side, and the same player's rushing line. */
+  function qbOf(g, side) {
+    if (!g || !g.boxPlayers || !g.boxPlayers[side]) return null;
+    var team = g.boxPlayers[side];
+    var pass = null, rush = null;
+    (team.groups || []).forEach(function (grp) {
+      var name = String(grp.label || grp.name || '').toUpperCase();
+      if (name === 'PASSING' && !pass) pass = grp;
+      if (name === 'RUSHING' && !rush) rush = grp;
+    });
+    var ath = pass && pass.athletes && pass.athletes[0];
+    if (!ath) return null;
+    var rushAth = null;
+    ((rush && rush.athletes) || []).forEach(function (p) { if (p.name === ath.name) rushAth = p; });
+    return {
+      name: ath.name, team: (team.team && team.team.abbr) || '',
+      pass: ath, passLabels: pass.labels || [],
+      rush: rushAth, rushLabels: (rush && rush.labels) || []
+    };
+  }
+
+  function qbCompareCard(g) {
+    var A = qbOf(g, 0), H = qbOf(g, 1);
+    if (!A || !H) return '';
+    function comp(q) {
+      var v = statValue(q.pass, q.passLabels, 'C/ATT');
+      if (v && v.indexOf('/') >= 0) return v;
+      var c = statValue(q.pass, q.passLabels, 'CMP');
+      if (c == null) return null;
+      var a = statValue(q.pass, q.passLabels, 'ATT');
+      return c + '/' + (a == null ? '0' : a);
+    }
+    function share(q) {
+      var v = comp(q);
+      if (!v) return '—';
+      var bits = v.split('/');
+      var c = Number(bits[0]), a = Number(bits[1]);
+      return a > 0 ? ((c / a) * 100).toFixed(1) + '%' : '—';
+    }
+    function pair(q) { return comp(q) ? comp(q) + ' (' + share(q) + ')' : null; }
+    function passNum(q, label) {
+      var v = statValue(q.pass, q.passLabels, label);
+      return v == null ? null : Number(v);
+    }
+    function rushNum(q, label) {
+      var v = statValue(q.rush, q.rushLabels, label);
+      return v == null ? null : Number(v);
+    }
+    var rows = '';
+    rows += gRow('Completions', pair(A) || '—', pair(H) || '—', passNum(A, 'CMP'), passNum(H, 'CMP'));
+    rows += gRow('Passing yards', statValue(A.pass, A.passLabels, 'YDS') || '—',
+      statValue(H.pass, H.passLabels, 'YDS') || '—');
+    rows += gRow('Passing TDs', statValue(A.pass, A.passLabels, 'TD') || '—',
+      statValue(H.pass, H.passLabels, 'TD') || '—');
+    rows += gRow('Interceptions', statValue(A.pass, A.passLabels, 'INT') || '—',
+      statValue(H.pass, H.passLabels, 'INT') || '—');
+    rows += gRow('Passer rating', statValue(A.pass, A.passLabels, 'RTG') || '—',
+      statValue(H.pass, H.passLabels, 'RTG') || '—');
+    rows += gRow('Rushing yards', statValue(A.rush, A.rushLabels, 'YDS') || '—',
+      statValue(H.rush, H.rushLabels, 'YDS') || '—');
+    rows += gRow('Rushing TDs', statValue(A.rush, A.rushLabels, 'TD') || '—',
+      statValue(H.rush, H.rushLabels, 'TD') || '—', rushNum(A, 'TD'), rushNum(H, 'TD'));
+    return gCard('QUARTERBACK COMPARISON',
+      '<div class="gqb"><div class="gqb-side"><div class="gqb-nm">' + esc(A.name) +
+        '<i>' + esc(A.team) + '</i></div></div><div class="gqb-vs">VS</div>' +
+        '<div class="gqb-side r"><div class="gqb-nm">' + esc(H.name) + '<i>' + esc(H.team) + '</i></div></div></div>' +
+      rows);
+  }
+
+  /* Football names its pills after the positions. Every other sport shows one
+     pill per group the box score really has, so the labels always match the
+     numbers under them. */
+  function playerSubList(g, base) {
+    var seen = {}, found = [];
+    ((g && g.boxPlayers) || []).forEach(function (t) {
+      (t.groups || []).forEach(function (gr) {
+        var name = String(gr.label || gr.name || 'STATS').toUpperCase();
+        var any = (gr.athletes || []).some(function (p) { return p.dnp || (p.stats && p.stats.length); });
+        if (seen[name] || !any) return;
+        seen[name] = 1;
+        found.push(name);
+      });
+    });
+    /* Before a game starts there is no box score, so there is no position to
+       filter on: the roster keeps one pill and the trends keep their own. */
+    if (!found.length) return [['all', 'Roster'], ['tr', 'Trends']];
+    if (isFootballLeague((g && g.league) || (base && base.league))) return GAME_SUBS.players;
+    var out = found.map(function (name) {
+      return [name, name.charAt(0) + name.slice(1).toLowerCase()];
+    });
+    out.push(['tr', 'Trends']);
+    return out;
+  }
+
+  function tabPlayerData(s, g, ev, base) {
+    var list = playerSubList(g, base);
+    var sub = gameSubFor(s, 'players', list);
+    var out = gamePills(s, 'players', list);
+    if (sub === 'tr') return out + playerTrendsHTML(g);
+    if (sub === 'qb') out += qbCompareCard(g);
+    return out + tabBoxScore(g, base, PLAYER_GROUPS[sub] || (sub === 'all' ? null : [sub]));
+  }
+
+  /* ------------------------------------------------------------- STANDINGS */
+
+  function tabStandings(s, base) {
+    var sub = gameSub(s, 'standings');
+    var out = gamePills(s, 'standings');
+    if (sub === 'div') {
+      return out + gCard('DIVISION', gNote('The app has only the conference table today, so no division rows are shown here.'));
+    }
+    if (sub === 'play') {
+      return out + gCard('PLAYOFF PICTURE', gNote('The app has no playoff standings feed today, so no seed rows are shown here.'));
+    }
+    return out + tabRankings(base);
   }
 
   function tabRankings(base) {
@@ -3318,7 +6114,7 @@
       standingsTable(groups, 0, base.league);
   }
 
-  function tabScout(s, g, base) {
+  function tabScout(s, g, base, opts) {
     var isLive = base.status.state === 'live';
     var o = (g && g.oddsAll && g.oddsAll[0]) || null;
     var mp = marketProbs(o);
@@ -3341,15 +6137,15 @@
       source = base.status.state === 'final' ? 'Closing moneyline' : 'Current moneyline';
     }
 
-    return '<div class="lb-head"><span class="t">AI SCOUT</span><span class="s">' +
+    return '<div class="lb-head"><span class="t">AI READ</span><span class="s">' +
         (isLive ? 'LIVE READ' : 'PRE-GAME READ') + '</span></div>' +
       '<div class="lb-list">' +
-        '<div class="lb-row"><span class="lb-who"><span class="lb-name">' +
+        ((opts && opts.hideProb) ? '' : '<div class="lb-row"><span class="lb-who"><span class="lb-name">' +
           (isLive ? 'Win probability' : 'Pre-game probability') + '</span>' +
           '<span class="lb-meta">' + (awayP == null ? 'not published'
             : linkTeam(base.home.id, base.home.abbr, base.league) + ' ' + homeP + '% · ' +
               linkTeam(base.away.id, base.away.abbr, base.league) + ' ' + awayP + '%') + '</span></span>' +
-          '<span class="lb-val">' + (homeP == null ? '—' : homeP + '%') + '</span></div>' +
+          '<span class="lb-val">' + (homeP == null ? '—' : homeP + '%') + '</span></div>') +
         '<div class="lb-row"><span class="lb-who"><span class="lb-name">ESPN projection</span>' +
           '<span class="lb-meta">home side</span></span>' +
           '<span class="lb-val">' + (pred && pred.home != null ? Math.round(pred.home * 1000) / 10 + '%' : '—') + '</span></div>' +
@@ -3454,38 +6250,19 @@
     return out;
   }
 
-  function tabTeamStats(g) {
-    if (!g || !g.boxTeams || !g.boxTeams.length) return '<div class="empty">Box score not posted yet.</div>';
-    var a = g.boxTeams[0], h = g.boxTeams[1] || g.boxTeams[0];
-    var mapH = {};
-    h.stats.forEach(function (st) { mapH[st.name] = st; });
-    var recA = g.away && g.away.record ? g.away.record : '';
-    var recH = g.home && g.home.record ? g.home.record : '';
-    return '<div class="statcmp">' +
-        '<div class="statcmp-head"><span class="st">TEAM STATS</span>' +
-          '<span class="tm a lname" role="button" tabindex="0" data-action="open-team" data-id="' + esc(g.away.id) +
-            '" data-abbr="' + esc(a.abbr) + '" data-league="' + esc(g.league) +
-            '" data-name="' + esc(g.away.name || a.abbr) + '">' + esc(a.abbr) + (recA ? ' ' + esc(recA) : '') + '</span>' +
-          '<span class="tm h lname" role="button" tabindex="0" data-action="open-team" data-id="' + esc(g.home.id) +
-            '" data-abbr="' + esc(h.abbr) + '" data-league="' + esc(g.league) +
-            '" data-name="' + esc(g.home.name || h.abbr) + '">' + esc(h.abbr) + (recH ? ' ' + esc(recH) : '') + '</span></div>' +
-        a.stats.map(function (st) {
-          var other = mapH[st.name];
-          return '<div class="statcmp-row"><span class="k">' + esc(st.label) + '</span>' +
-            '<span class="v">' + esc(st.value) + '</span>' +
-            '<span class="v">' + esc(other ? other.value : '—') + '</span></div>';
-        }).join('') +
-      '</div>' +
-      '<div class="wrap" style="margin-top:12px;display:flex;gap:8px">' +
-        '<button class="btn" style="flex:1" data-action="open-team" data-id="' + esc(g.away.id) + '" data-abbr="' + esc(g.away.abbr) + '" data-league="' + esc(g.league) + '" data-name="' + esc(g.away.name) + '">' + esc(g.away.abbr) + ' PAGE</button>' +
-        '<button class="btn" style="flex:1" data-action="open-team" data-id="' + esc(g.home.id) + '" data-abbr="' + esc(g.home.abbr) + '" data-league="' + esc(g.league) + '" data-name="' + esc(g.home.name) + '">' + esc(h.abbr) + ' PAGE</button>' +
-      '</div>' +
-      '<div class="wrap" style="margin-top:10px"><p class="muted" style="font-size:10px">Team box score, live from the feed. Updates each poll.</p></div>' +
-      (isFootballLeague(g.league)
-        ? '<div class="wrap" style="margin-top:6px"><p class="muted" style="font-size:10px;line-height:1.55">' +
-          'Comp/Att is completions / attempts, Rushing Attempts is carries, Total Plays is snaps, and Sacks-Yards Lost is sacks for yards lost. ' +
-          'Open PLAYERS for every passer, runner and receiver\'s live line.</p></div>'
-        : '');
+  /* A value built from two numbers ("5/8", "5-8", "19:49", "21/26") is read
+     as a rate, so the bar compares the two rates instead of the raw digits. */
+  function statWeight(v) {
+    var s = String(v == null ? '' : v).trim();
+    /* Clock values ("20:40", "30:12") are minutes and seconds, not a rate. */
+    var clock = s.match(/^(\d{1,3}):([0-5]\d)$/);
+    if (clock) return Number(clock[1]) + Number(clock[2]) / 60;
+    var m = s.match(/^(\d+(?:\.\d+)?)\s*[\/-]\s*(\d+(?:\.\d+)?)$/);
+    if (m) {
+      var top = Number(m[1]), bot = Number(m[2]);
+      return isFinite(top) && isFinite(bot) && bot > 0 ? top / bot : null;
+    }
+    return /^\d+(?:\.\d+)?$/.test(s) ? Number(s) : null;
   }
 
   function isFootballLeague(league) {
@@ -3583,22 +6360,40 @@
       '<span class="rc">' + (count == null ? '' : count + ' PLAYERS · ') + (expanded ? '▲' : '▼') + '</span></button>';
   }
 
-  /* Player cards from a live/complete box score. Football games open with
-     both teams already expanded, because the live stat lines (carries,
-     completions, attempts, targets) are the reason to be here. */
-  function tabPlayers(g, base) {
+  /* BOX SCORE: every player on both teams with their line for this game.
+     Football games open with both teams already expanded, because the live
+     stat lines (carries, completions, attempts, targets) are the reason to
+     be here. */
+  function tabBoxScore(g, base, groups) {
     if (!g || !g.boxPlayers || !g.boxPlayers.some(function (team) {
       return team.groups.some(function (group) { return group.athletes.length; });
     })) return rosterPlayers(g || base);
     var football = isFootballLeague(g.league || (base && base.league));
     var expanded = (state.sheet && state.sheet.rosterExpanded) || {};
+    /* A pill on PLAYER DATA names the groups it shows. If no group in this
+       sport matches, every group stays: a filter must never empty the page. */
+    var wanted = (groups && groups.length) ? groups : null;
+    if (wanted) {
+      var hit = false;
+      g.boxPlayers.forEach(function (t) {
+        (t.groups || []).forEach(function (gr) {
+          var nm = String(gr.label || gr.name || '').toUpperCase();
+          if (wanted.indexOf(nm) >= 0 && (gr.athletes || []).length) hit = true;
+        });
+      });
+      if (!hit) wanted = null;
+    }
     return g.boxPlayers.map(function (team) {
       var isHome = g.home && String(team.team.id) === String(g.home.id);
-      var open = expanded[team.team.id] === undefined ? football : !!expanded[team.team.id];
+      /* Both teams show their players at once: the reason to open this page is
+         to read the two lineups against each other. */
+      var open = expanded[team.team.id] === undefined ? true : !!expanded[team.team.id];
       return '<div class="roster-team">' +
         rosterTeamHead(team.team, isHome, team.groups.reduce(function (n, gr) { return n + gr.athletes.length; }, 0), open) +
         (!open ? '' :
         team.groups.map(function (grp) {
+          var gtitle = String(grp.label || grp.name || 'STATS').toUpperCase();
+          if (wanted && wanted.indexOf(gtitle) < 0) return '';
           var athletes = (grp.athletes || []).filter(function (p) { return p.dnp || (p.stats && p.stats.length); });
           if (!athletes.length) return '';
           var labels = grp.labels || [];
@@ -3608,7 +6403,7 @@
           var cls = cols.length === 5 ? ' five' : cols.length === 6 ? ' six'
             : cols.length === 8 ? ' eight' : cols.length === 9 ? ' nine' : '';
           var note = fcols ? (FOOTBALL_GROUP_NOTES[grp.name] || '') : '';
-          var title = String(grp.label || grp.name || 'STATS').toUpperCase();
+          var title = gtitle;
           return '<div class="pc-group">' +
             '<div class="pcg-head"><span class="pcg-t">' + esc(title) + '</span>' +
               (note ? '<span class="pcg-n">' + esc(note) + '</span>' : '') + '</div>' +
@@ -3642,8 +6437,8 @@
     }).join('') +
     '<div class="wrap" style="margin-top:10px"><p class="muted" style="font-size:10px">' +
       (football
-        ? 'Live box score, refreshed every 10 seconds while open. CMP/ATT are completions and attempts, CAR is carries, TGTS is targets. Tap a player for their profile.'
-        : 'Tap a team to show its box-score players, then tap a player for their profile.') +
+        ? 'Live box score, refreshed every 2 seconds while open. CMP/ATT are completions and attempts, CAR is carries, TGTS is targets. Tap a player for their profile.'
+        : 'Tap a team to fold its players away, then tap a player for their profile.') +
     '</p></div>';
   }
 
@@ -4065,18 +6860,23 @@
     return '<div class="trbox">' + inner + '</div>';
   }
 
-  function tabTrends(g) {
-    if (!g) return '<div class="empty">Trends load with the box score.</div>';
+  /* One load serves both pages: TRENDS reads the two clubs, PLAYER DATA reads
+     the tracked players. */
+  function trendsState(g) {
     var key = trendsKey(g);
     var store = state.trends[key];
     if (!store) {
       loadGameTrends(g);
       store = state.trends[key];
     }
+    return store;
+  }
 
+  /* TRENDS holds this game's series, then the two clubs' live form. */
+  function tabTrends(g) {
+    if (!g) return '<div class="empty">Trends load with the box score.</div>';
+    var store = trendsState(g);
     var out = '';
-
-    /* head to head from the game feed */
     if (g.series && g.series.length) {
       out += '<div class="sec-head" style="padding:0 14px"><h3 class="sec-title">HEAD TO HEAD</h3>' +
         '<span class="badge b-gold">SEASON</span></div>' +
@@ -4084,19 +6884,21 @@
           return trendBox((x.title ? x.title + ': ' : '') + x.summary, 'mid');
         }).join('') + '</div>';
     }
+    out += teamTrendsHTML(g, store);
+    out += '<div class="wrap" style="margin-top:12px"><p class="muted" style="font-size:10px">' +
+      'Trends are computed from each team\'s real schedule, refreshed with the feed. ' +
+      'Player trends are on PLAYER DATA.</p></div>';
+    return out;
+  }
 
+  function teamTrendsHTML(g, store) {
     if (!store || (!store.done && !store.loading)) {
-      out += '<div class="skeleton-row"><span></span><span></span><span></span></div>';
-      return out;
+      return '<div class="skeleton-row"><span></span><span></span><span></span></div>';
     }
-
     if (store.loading && !Object.keys(store.teams).length) {
-      out += '<div class="sec-head" style="padding:0 14px"><h3 class="sec-title">TEAM TRENDS</h3></div>' +
+      return '<div class="sec-head" style="padding:0 14px"><h3 class="sec-title">TEAM TRENDS</h3></div>' +
         '<div class="skeleton-row"><span></span><span></span></div>';
-      return out;
     }
-
-    /* ---- team trends ---- */
     var teamHtml = '';
     [g.away, g.home].forEach(function (t) {
       if (!t || !t.id) return;
@@ -4116,11 +6918,21 @@
         }).join('') + '</div>' +
       '</div>';
     });
-    out += '<div class="sec-head" style="padding:0 14px;margin-top:' + (out ? '14px' : '0') + '"><h3 class="sec-title">TEAM TRENDS</h3>' +
+    return '<div class="sec-head" style="padding:0 14px;margin-top:14px"><h3 class="sec-title">TEAM TRENDS</h3>' +
       '<span class="badge b-cyan">LIVE FORM</span></div>' +
       (teamHtml || '<div class="empty">No team trends yet — the schedule feed has no completed games.</div>');
+  }
 
-    /* ---- player trends ---- */
+  function playerTrendsHTML(g) {
+    if (!g) return '<div class="empty">Player trends load with the box score.</div>';
+    var store = trendsState(g);
+    var tracked = store ? store.players.filter(function (p) { return p.lines && p.lines.length; }).length : 0;
+    var head = '<div class="sec-head" style="padding:0 14px"><h3 class="sec-title">PLAYER TRENDS</h3>' +
+      '<span class="badge b-mag">' + tracked + ' TRACKED</span></div>';
+    if (!store) return head + '<div class="skeleton-row"><span></span><span></span></div>';
+    if (store.loading && !store.players.length) {
+      return head + '<div class="skeleton-row"><span></span><span></span></div>';
+    }
     var playerHtml = '';
     store.players.forEach(function (p) {
       if (!p.lines || !p.lines.length) return;
@@ -4141,32 +6953,17 @@
         }).join('') + '</div>' +
       '</div>';
     });
-
-    out += '<div class="sec-head" style="padding:0 14px;margin-top:14px"><h3 class="sec-title">PLAYER TRENDS</h3>' +
-      '<span class="badge b-mag">' + store.players.filter(function (p) { return p.lines && p.lines.length; }).length + ' TRACKED</span></div>' +
-      (playerHtml || (store.loading
-        ? '<div class="skeleton-row"><span></span><span></span></div>'
-        : '<div class="empty">No player logs published for this game yet.</div>'));
-
-    /* ---- ATS ---- */
-    var rows = [];
-    (g.ats || []).forEach(function (t) {
-      (t.records || []).forEach(function (r) {
-        rows.push({ team: t.abbr, name: r.name || r.type, summary: r.summary });
-      });
-    });
-    if (rows.length) {
-      out += '<div class="sec-head" style="padding:0 14px;margin-top:14px"><h3 class="sec-title">AGAINST THE SPREAD</h3>' +
-        '<span class="badge b-gold">SEASON</span></div>' +
-        '<div class="box-grid tight">' + rows.map(function (r) {
-          return trendBox(r.team + ' · ' + r.name + ': ' + r.summary, 'mid');
-        }).join('') + '</div>';
-    }
-
-    out += '<div class="wrap" style="margin-top:12px"><p class="muted" style="font-size:10px">' +
-      'Trends are computed from each team\'s real schedule and each player\'s real game log, refreshed with the feed.</p></div>';
-    return out;
+    return head + (playerHtml || (store.loading
+      ? '<div class="skeleton-row"><span></span><span></span></div>'
+      : '<div class="empty">No player logs published for this game yet.</div>'));
   }
+
+  /* A finished game has one closing line, and the feed keeps it in the record
+     list too, so the ATS card and the market card read the same numbers. */
+  function gameClosingLine(g, ev) {
+    return (g && g.lineResult) || (ev && ev.lineResult) || null;
+  }
+
 
   function tabNews(g) {
     if (!g || !g.news || !g.news.length) return '<div class="empty">No related headlines yet.</div>';
@@ -4265,7 +7062,7 @@
     '</button>';
   }
 
-  var TEAM_TABS = [['overview', 'OVERVIEW'], ['props', 'PROPS'], ['last5', 'LAST 5'], ['last10', 'LAST 10'], ['season', 'SEASON'], ['roster', 'ROSTER'], ['news', 'NEWS']];
+  var TEAM_TABS = [['overview', 'OVERVIEW'], ['betting', 'BETTING'], ['props', 'PROPS'], ['last5', 'LAST 5'], ['last10', 'LAST 10'], ['season', 'SEASON'], ['roster', 'ROSTER'], ['news', 'NEWS']];
 
   function openTeam(league, id, abbr, name) {
     if (!id) { toast('No team id for that team'); return; }
@@ -4304,7 +7101,7 @@
       '</div>' +
     '</div>';
 
-    var tabs = '<div class="team-tabs">' + TEAM_TABS.map(function (x) {
+    var tabs = '<div class="team-tabs t8">' + TEAM_TABS.map(function (x) {
       return '<button class="' + (s.tab === x[0] ? 'on' : '') + '" data-action="team-tab" data-v="' + x[0] + '">' + x[1] + '</button>';
     }).join('') + '</div>';
 
@@ -4315,6 +7112,7 @@
       body = '<div class="skeleton-row"><span></span><span></span><span></span></div>';
     } else if (d) {
       if (s.tab === 'overview') body = teamOverview(d, s.league);
+      else if (s.tab === 'betting') body = teamBetting(d, s.league);
       else if (s.tab === 'props') body = teamPropsTab(d, s);
       else if (s.tab === 'last5') body = teamGames(d, s.league, 5);
       else if (s.tab === 'last10') body = teamGames(d, s.league, 10);
@@ -4342,7 +7140,8 @@
       '</div>' +
       '<div class="wrap" style="margin-top:12px"><p class="muted" style="font-size:10.5px;line-height:1.5">' +
         'Props are computed from each player\'s last ten real games: the projection is a recency-weighted ' +
-        'average, the line is their median, and the matchup grade compares those games against this opponent. ' +
+        'average, and the matchup grade compares those games against this opponent. The line is the ' +
+        'DraftKings number when the book has posted one, and the player\'s median otherwise. ' +
         'A market only appears when the log has enough games to grade it.</p></div>' +
       (d && d.roster && d.roster.length
         ? '<div class="lb-head"><span class="t">ROSTER</span><span class="s">TAP A PLAYER</span></div>' +
@@ -4387,7 +7186,150 @@
       '<button class="btn" style="flex:1" data-action="team-tab" data-v="season">SEASON</button>' +
       '<button class="btn" style="flex:1" data-action="team-tab" data-v="last10">LAST 10</button>' +
       '<button class="btn primary" style="flex:1" data-action="team-tab" data-v="roster">ROSTER</button>' +
-    '</div>';
+    '</div>' +
+    '<div class="wrap" style="margin-top:8px"><button class="btn wide" data-action="open-divisions" data-league="' +
+      esc(league) + '" data-id="' + esc((state.sheet && state.sheet.id) || '') + '">' +
+      esc(divisionButtonLabel(league)) + '</button></div>';
+    return out;
+  }
+
+  /* ------------------------------------------------------------- BETTING TAB */
+
+  /* ATS or over/under record from one split. A push is kept apart from a cover
+     and a miss, exactly as the server tallies it. */
+  function bettingRec(t, ou) {
+    if (!t.games) return '—';
+    return ou
+      ? t.overs + '-' + t.unders + (t.ouPushes ? '-' + t.ouPushes : '')
+      : t.covers + '-' + t.misses + (t.pushes ? '-' + t.pushes : '');
+  }
+
+  /* One tile of the cover strip: the opponent's mark inside a ring whose colour
+     is the grade. A game with no close yet is dashed and says so, because a
+     blank would read as a miss. */
+  function coverTile(r, league) {
+    var date = r.date ? new Date(r.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
+    var value;
+    if (r.pending) value = r.state === 'live' ? 'live' : 'next';
+    else value = r.line != null ? oddsLine(r.line) : '—';
+
+    var aria = (date ? date + ' ' : '') + (r.home ? 'vs ' : 'at ') + (r.abbr || '') +
+      (r.pending
+        ? ' · no closing line yet'
+        : ' · closed ' + (r.line != null ? oddsLine(r.line) : '—') +
+          (r.cover === 'cover' ? ' · covered' : r.cover === 'miss' ? ' · no cover' : r.cover === 'push' ? ' · push' : ''));
+
+    return '<button class="lk-sq ' + (r.cover ? 'is-' + r.cover : 'is-tbd') + (r.logo ? '' : ' nologo') + '"' +
+        ' data-action="open-game" data-game="' + esc(r.id) + '" data-league="' + esc(r.league || league) +
+        '" data-gtab="stats" aria-label="' + esc(aria) + '">' +
+      '<span class="lk-ring">' +
+        (r.logo
+          ? '<img src="' + esc(r.logo) + '" alt="" loading="lazy" onerror="this.remove();this.parentNode.parentNode.classList.add(\'nologo\')" />'
+          : '') +
+        '<span class="lk-ab">' + esc(r.abbr || '') + '</span>' +
+      '</span>' +
+      '<span class="lk-ln">' + esc(value) + '</span>' +
+    '</button>';
+  }
+
+  function teamBetting(d, league) {
+    var b = d && d.betting;
+    if (!b || !b.strip || !b.strip.length) {
+      return '<div class="empty">No completed game has a closing line yet, so there is nothing to grade.</div>';
+    }
+
+    var graded = 0, covers = 0, misses = 0, pushes = 0, pending = 0;
+    b.strip.forEach(function (r) {
+      if (r.pending) { pending += 1; return; }
+      if (!r.cover) return;
+      graded += 1;
+      if (r.cover === 'cover') covers += 1;
+      else if (r.cover === 'miss') misses += 1;
+      else pushes += 1;
+    });
+    var short = b.games < 10;
+    var out = '';
+
+    out += '<div class="lk-card">' +
+        '<div class="lk-top">' +
+          '<span class="lk-k">Cover strip</span>' +
+          '<span class="lk-s">' + esc(covers + '-' + misses + (pushes ? '-' + pushes : '') + ' · last ' + graded) + '</span>' +
+        '</div>' +
+        '<div class="lk-strip">' + b.strip.map(function (r) { return coverTile(r, league); }).join('') + '</div>' +
+        '<div class="lk-legend">' +
+          '<span class="lk-dot cov"></span>covered' +
+          '<span class="lk-dot miss"></span>no cover' +
+          '<span class="lk-dot push"></span>push' +
+          (pending ? '<span class="lk-dot tbd"></span>no close yet' : '') +
+          '<span class="lk-legend-x">tap a chip</span>' +
+        '</div>' +
+      '</div>';
+
+    out += '<div class="lk-card">' +
+        '<div class="lk-top"><span class="lk-k">Situational splits</span>' +
+          '<span class="lk-s">' + esc(b.season || 'This season') + '</span></div>' +
+        (short
+          ? '<div class="lk-small"><b>Small sample</b><span>Only ' + b.games + ' graded game' + (b.games === 1 ? '' : 's') +
+            ' so far, so the rows keep full weight and the counts carry the warning.</span></div>'
+          : '') +
+        '<div class="lk-hd"><span>Situation</span><span>ATS</span><span>O/U</span></div>' +
+        (b.splits || []).map(function (sp) {
+          var dim = !short && sp.games < 5;
+          var atsCls = !sp.games ? '' : sp.covers > sp.misses ? ' lk-win' : sp.misses > sp.covers ? ' lk-loss' : '';
+          var ouCls = !sp.games ? '' : sp.overs > sp.unders ? ' lk-win' : sp.unders > sp.overs ? ' lk-loss' : '';
+          return '<div class="lk-tr' + (dim ? ' dim' : '') + '">' +
+            '<span class="lkt-n">' + esc(sp.label) + '<em>' + sp.games + '</em></span>' +
+            '<span class="lkt-v' + atsCls + '">' + esc(bettingRec(sp, false)) + '</span>' +
+            '<span class="lkt-v' + ouCls + '">' + esc(bettingRec(sp, true)) + '</span>' +
+          '</div>';
+        }).join('') +
+      '</div>';
+
+    var buckets = (b.totals && b.totals.buckets) || [];
+    var busiest = null;
+    buckets.forEach(function (x) { if (!busiest || x.games > busiest.games) busiest = x; });
+    var meta = b.noClose
+      ? b.games + ' graded · ' + b.noClose + ' no close'
+      : b.games + ' games' + (busiest && busiest.games ? ' · ' + busiest.label + ' most' : '');
+
+    out += '<div class="lk-card tight">' +
+        '<button class="lk-disc" data-action="lk-toggle" aria-expanded="false" aria-controls="lk-totals">' +
+          '<span class="lk-k">Closing totals</span>' +
+          '<span class="lk-meta">' + esc(meta) + '</span>' +
+          '<svg class="lk-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9.5l6 6 6-6" /></svg>' +
+        '</button>' +
+        '<div class="lk-open" id="lk-totals"><div class="lk-pad">' +
+          '<div class="lk-hd tot"><span>Closing total</span><span>Games</span><span>O–U</span></div>' +
+          (buckets.length
+            ? buckets.map(function (x) {
+                var cls = x.games && x.overs > x.unders ? ' lk-win' : x.games && x.unders > x.overs ? ' lk-loss' : '';
+                return '<div class="lk-tr tot">' +
+                  '<span class="lkt-n">' + esc(x.label) + '</span>' +
+                  '<span class="lkt-v">' + x.games + '</span>' +
+                  '<span class="lkt-v' + cls + '">' +
+                    (x.games ? esc(x.overs + '-' + x.unders + (x.pushes ? '-' + x.pushes : '')) : '—') + '</span>' +
+                '</div>';
+              }).join('')
+            : '<div class="lk-tr tot"><span class="lkt-n">No closing total graded yet</span>' +
+              '<span class="lkt-v">0</span><span class="lkt-v">—</span></div>') +
+        '</div></div>' +
+      '</div>';
+
+    if (b.noClose) {
+      out += '<div class="lk-card">' +
+          '<div class="lk-top"><span class="lk-k">Why so few</span>' +
+            '<span class="lk-s">' + b.played + ' played</span></div>' +
+          '<div class="lk-small"><b>Missing closes</b><span>' + b.noClose + ' completed game' +
+            (b.noClose === 1 ? '' : 's') + ' arrived with no captured close, so ' +
+            (b.noClose === 1 ? 'it is' : 'they are') + ' in no bucket at all. Empty buckets stay on the list at 0 with a dash.</span></div>' +
+        '</div>';
+    }
+
+    out += '<div class="lk-note">Every row is graded against the closing pre-game line, the last number posted before the start. ' +
+      'A push is grey, not a miss — a whole number landed exactly. ' +
+      (short ? 'With this few graded games the splits describe the season so far, they do not predict it.'
+             : 'Splits under five graded games are dimmed.') +
+      ' Tap a chip to open that game.</div>';
     return out;
   }
 
@@ -4472,7 +7414,7 @@
 
   /* ----------------------------------------------------------- PLAYER SHEET */
   function openPlayer(id, league, name) {
-    if (league === 'ufc') { openUfc('fighter', id); return; }
+    if (league === 'ufc') { openUfc('fighter', id, '', name); return; }
     if (!id) { toast('No athlete id for this player'); return; }
     state.sheet = { type: 'player', id: id, league: league, name: name, tab: 'season' };
     openSheet(shell(esc(name || 'Player'), leagueLogo(league, 'chip') + esc(lgOf(league).name) + ' · loading…',
@@ -4762,9 +7704,77 @@
     openSheet(shell(esc(s.name), sub, body));
   }
 
+  /* The tile tag names the state of the game in the sport's own words:
+     "2ND" while a hockey game runs, "FNL · OT" after overtime, "DRAW" for a
+     soccer tie. The date line then carries the number a bettor needs next. */
+  function finalSuffix(status) {
+    var d = String((status && status.detail) || '') + ' ' + String((status && status.short) || '');
+    if (/\/\s*so\b|shootout/i.test(d)) return ' · SO';
+    if (/\/\s*ot\b|overtime/i.test(d)) return ' · OT';
+    return '';
+  }
+  function tileTag(ev) {
+    var st = ev.status || {};
+    if (st.state === 'live') {
+      var d = String(st.detail || '');
+      var m = d.match(/^(\d+)(st|nd|rd|th)/i);
+      if (m) return m[1] + m[2].toUpperCase();
+      if (/half|intermission/i.test(d)) return 'HALF';
+      if (/ot|overtime/i.test(d)) return 'OT';
+      return 'LIVE';
+    }
+    if (st.state === 'final') {
+      if (ev.league === 'soccer' && ev.away.score != null && ev.home.score != null &&
+          Number(ev.away.score) === Number(ev.home.score)) return 'DRAW';
+      return 'FNL' + finalSuffix(st);
+    }
+    return 'NEXT';
+  }
+  function tileDateLine(ev) {
+    var st = ev.status || {};
+    if (st.state === 'up') {
+      var bits = [];
+      if (ev.odds && ev.odds.total != null) bits.push('O/U ' + ev.odds.total);
+      bits.push(DK.clockLabel(st));
+      return bits.join(' · ');
+    }
+    if (st.state === 'final') return String(st.detail || 'FINAL').replace(/^final/i, 'FINAL').replace(/\//g, ' / ');
+    return DK.clockLabel(st);
+  }
+
+  /* Table place for a soccer club, taken from the standings the app already
+     holds. It is read once per minute, not once per tile. */
+  var rankCache = { league: null, at: 0, map: null };
+  function leagueRankMap(league) {
+    if (rankCache.league === league && Date.now() - rankCache.at < 60000) return rankCache.map;
+    var groups = DK.store.standings[league];
+    if (!groups) return null;
+    var map = {}, n = 0;
+    groups.forEach(function (g) {
+      rankedRows(g).forEach(function (r) {
+        n += 1;
+        if (r.team && r.team.id) map[String(r.team.id)] = n;
+      });
+    });
+    rankCache = { league: league, at: Date.now(), map: map };
+    return map;
+  }
+
   function boardGameBox(ev, league) {
     var live = ev.status.state === 'live';
     var final = ev.status.state === 'final';
+    var tag = tileTag(ev);
+    var tone = tag === 'DRAW' ? 'var(--violet)' : live ? 'var(--red)' : final ? 'var(--muted)' : 'var(--gold)';
+    var rankLine = '';
+    if (league === 'soccer') {
+      var ranks = leagueRankMap(league);
+      var ra = ranks && ev.away.id ? ranks[String(ev.away.id)] : null;
+      var rh = ranks && ev.home.id ? ranks[String(ev.home.id)] : null;
+      if (ra || rh) {
+        rankLine = '<span class="gbox-rank">' +
+          (ra ? '#' + ra : '—') + ' · ' + (rh ? '#' + rh : '—') + ' table</span>';
+      }
+    }
     /* Both teams get their mark AND their abbreviation: a logo that fails to
        load used to leave the tile looking like it only had one team on it. */
     var awayMark = '<span class="gbox-team">' +
@@ -4773,353 +7783,1565 @@
     var homeMark = '<span class="gbox-team">' +
       logoImg(ev.home.logo, 'gbox-logo', ev.home.abbr) +
       '<i>' + esc(ev.home.abbr) + '</i></span>';
+    /* The tile wears both teams' colours: away on the left, home on the right,
+       the same way a division box wears the colour of its team. */
+    var tintAway = matchupTint(ev.away);
+    var tintHome = matchupTint(ev.home);
     return '<div class="gbox" role="button" tabindex="0" data-action="open-game" data-game="' + esc(ev.id) +
         '" data-league="' + esc(league) + '" data-gtab="stats"' +
+        ' style="--tca:' + tintAway + ';--tch:' + tintHome + '"' +
         ' data-name="' + esc(ev.away.abbr + ' at ' + ev.home.abbr) + '">' +
       '<span class="gbox-top">' +
         '<span class="gbox-logos">' + awayMark + homeMark + '</span>' +
-        '<span class="gbox-tag" style="color:' + (live ? 'var(--red)' : final ? 'var(--muted)' : 'var(--gold)') + '">' +
-        (live ? 'LIVE' : final ? 'FNL' : 'NEXT') + '</span></span>' +
+        '<span class="gbox-tag" style="color:' + tone + '">' + esc(tag) + '</span></span>' +
       '<span class="gbox-opp">' + linkTeam(ev.away.id, ev.away.abbr, league) + ' @ ' +
         linkTeam(ev.home.id, ev.home.abbr, league) + '</span>' +
       '<span class="gbox-score">' + (ev.status.state === 'up'
         ? oddsLine(ev.odds ? ev.odds.awaySpread : null)
         : ((ev.away.score == null ? '' : ev.away.score) + '-' + (ev.home.score == null ? '' : ev.home.score))) + '</span>' +
-      '<span class="gbox-date">' + esc(DK.clockLabel(ev.status)) + '</span>' +
+      '<span class="gbox-date">' + esc(tileDateLine(ev)) + '</span>' +
+      rankLine +
     '</div>';
   }
 
-  /* ------------------------------------------------------------ BOXING HUB */
+  /* ------------------------------------------------- COMBAT SPORTS SHARED */
+  var boxingPhotoCache = {};
+  var boxingPhotoAsked = {};
+  var boxingMetaCache = null;
+  var ufcPhotoCache = {};
+  var ufcPhotoAsked = {};
+
+  function boxingInitials(name) {
+    var p = String(name || '').trim().split(/\s+/).filter(Boolean);
+    if (!p.length) return '?';
+    if (p.length === 1) return p[0].slice(0, 2).toUpperCase();
+    return (p[0][0] + p[p.length - 1][0]).toUpperCase();
+  }
+
+  function fxAvatar(name, photo, cls) {
+    var extra = cls ? ' ' + cls : '';
+    return '<span class="fx-ava' + extra + '">' +
+      '<span class="fx-ava-ini" aria-hidden="true">' + esc(boxingInitials(name)) + '</span>' +
+      (photo ? '<img src="' + esc(photo) + '" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()" />' : '') +
+    '</span>';
+  }
+
+  function fxStamp(value) {
+    if (!value) return '';
+    var s = String(value);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+      var p = s.split('-');
+      var d = new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
+      if (isNaN(d.getTime())) return s;
+      return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+    }
+    var d2 = new Date(value);
+    if (isNaN(d2.getTime())) return s;
+    return d2.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  }
+
+  function fxTime(value) {
+    if (!value) return '';
+    var d = new Date(value);
+    if (isNaN(d.getTime())) return '';
+    return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  }
+
   function boxingDate(value) {
-    if (!value) return 'Date to be announced';
-    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-      var parts = value.split('-');
-      return new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+    if (!value) return '';
+    var s = String(value);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+      var p = s.split('-');
+      var d = new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
+      if (isNaN(d.getTime())) return s;
+      return d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
     }
     return ufcDate(value);
   }
-  function boxingCredit(data) {
-    var url = data && (data.url || (data.attribution && data.attribution.url));
-    if (!url || !/^https:\/\/boxerbook\.com\//i.test(url)) url = 'https://boxerbook.com/';
-    return '<div class="wrap"><p class="muted">Data from <a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">Boxerbook</a>' +
-      (data && data.as_of ? ' · fetched ' + esc(boxingDate(data.as_of)) : '') +
-      ' · Fighter photos from <a href="https://en.wikipedia.org/" target="_blank" rel="noopener noreferrer">Wikipedia</a></p></div>';
+
+  function ufcDate(value) {
+    if (!value) return 'Date TBA';
+    var d = new Date(value);
+    if (isNaN(d.getTime())) return String(value);
+    return d.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
   }
 
-  /* Fighter portraits. Boxerbook sends no images, so photos are looked up by
-     name once, cached for the session, and shown with initials as a fallback
-     when there is no clearly matching photo. */
-  var boxingPhotoCache = {}, boxingPhotoAsked = {};
-
-  function boxingInitials(name) {
-    var parts = String(name || '').replace(/[’']/g, '').split(/\s+/).filter(Boolean);
-    if (!parts.length) return '?';
-    return (parts[0].charAt(0) + (parts.length > 1 ? parts[parts.length - 1].charAt(0) : '')).toUpperCase();
+  function fxResChip(result) {
+    var r = String(result || '').toUpperCase();
+    var cls = r === 'W' ? 'w' : (r === 'L' ? 'l' : 'd');
+    return '<span class="fx-res-chip ' + cls + '">' + esc(r || '—') + '</span>';
   }
-  function boxingAvatar(name, cls) {
-    var p = boxingPhotoCache[name];
-    var extra = cls ? ' ' + cls : '';
-    if (p && p.url) {
-      return '<img class="bz-avatar' + extra + '" src="' + esc(p.url) + '" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()" />';
+
+  function fxSheetHTML(inner, s, backAction) {
+    return '<div class="sheet-grab"></div>' +
+      '<button class="sheet-x gh-x" data-action="close-sheet" aria-label="Close">✕</button>' +
+      (s && s.previous && backAction ? '<button class="fx-back" data-action="' + backAction + '">← BACK</button>' : '') +
+      '<div class="sheet-body">' + inner + '</div>';
+  }
+
+  function paintCombatSheet(html, keepScroll) {
+    var bodyEl = sheetEl.querySelector('.sheet-body');
+    var top = bodyEl ? bodyEl.scrollTop : 0;
+    var same = keepScroll && sheetEl.__sig === html;
+    if (!same) {
+      sheetEl.__sig = html;
+      sheetEl.innerHTML = html;
     }
-    return '<span class="bz-avatar bz-initials' + extra + '" aria-hidden="true">' + esc(boxingInitials(name)) + '</span>';
+    sheetRoot.classList.add('open');
+    sheetRoot.setAttribute('aria-hidden', 'false');
+    if (!same) {
+      var nb = sheetEl.querySelector('.sheet-body');
+      if (nb) nb.scrollTop = keepScroll ? top : 0;
+    }
   }
+
+  function fxHead(o) {
+    var parts = [];
+    if (o.kicker) parts.push('<div class="gh-k">' + o.kicker + '</div>');
+    if (o.title) parts.push('<h2 class="gh-title">' + o.title + '</h2>');
+    if (o.badge) parts.push('<div class="gh-state"><span class="gh-badge' + (o.live ? ' is-live' : '') + '">' + (o.live ? '<i></i>' : '') + o.badge + '</span></div>');
+    if (o.faces) parts.push('<div class="fx-faceoff">' + o.faces + '</div>');
+    if (o.line) parts.push('<div class="gh-line">' + o.line + '</div>');
+    if (o.meta && o.meta.filter(Boolean).length) parts.push('<div class="gh-meta">' + o.meta.filter(Boolean).join('<span class="gh-dot">·</span>') + '</div>');
+    if (o.note) parts.push('<div class="gh-note">' + o.note + '</div>');
+    return '<div class="game-head' + (o.back ? ' fx-with-back' : '') + '">' + parts.join('') + '</div>';
+  }
+
+  function fxTabRow(tabs, active, action) {
+    return '<div class="gnav" role="tablist">' + tabs.map(function (t) {
+      return '<button role="tab" class="' + (active === t[0] ? 'on' : '') + '" data-action="' + action + '" data-v="' + t[0] + '">' + t[1] + '</button>';
+    }).join('') + '</div>';
+  }
+
+  function fxSec(label) {
+    return '<div class="fx-sec"><span>' + label + '</span></div>';
+  }
+
+  function fxError(text, action) {
+    return '<div class="empty">' + esc(text) + (action ? '<br><button class="btn sm" data-action="' + action + '">TRY AGAIN</button>' : '') + '</div>';
+  }
+
+  function fxFacts(pairs) {
+    var rows = (pairs || []).filter(function (p) { return p && p[1] != null && p[1] !== '' && p[1] !== '—'; }).map(function (p) {
+      return '<div class="fx-fact"><em>' + esc(p[0]) + '</em><b>' + esc(String(p[1])) + '</b></div>';
+    }).join('');
+    return rows ? '<div class="fx-facts">' + rows + '</div>' : '';
+  }
+
+  function fxTapeRow(label, a, b) {
+    if ((a == null || a === '') && (b == null || b === '')) return '';
+    return '<div class="fx-tape-row"><span class="fx-tape-a">' + esc(a == null || a === '' ? '—' : String(a)) + '</span>' +
+      '<span class="fx-tape-k">' + esc(label) + '</span>' +
+      '<span class="fx-tape-b">' + esc(b == null || b === '' ? '—' : String(b)) + '</span></div>';
+  }
+
+  function fxTapeCard(rows) {
+    var html = (rows || []).filter(Boolean).join('');
+    return html ? '<div class="fx-card"><div class="fx-card-head"><span class="fx-card-k">TALE OF THE TAPE</span></div><div class="fx-tape">' + html + '</div></div>' : '';
+  }
+
+  function fxCardHead(label, value) {
+    return '<div class="fx-card-head"><span class="fx-card-k">' + esc(label) + '</span>' +
+      (value ? '<span class="fx-card-v">' + esc(value) + '</span>' : '') + '</div>';
+  }
+
+  /* ------------------------------------------------------------ BOXING HUB */
+  function boxingLogo() {
+    return '<span class="lg-logo is-mono lg-xs" style="background:#ffc53d">BOX</span>';
+  }
+
+  function boxingKicker(text) {
+    return boxingLogo() + '<span>' + esc(text) + '</span>';
+  }
+
+  function boxingSourceNote() {
+    return '<div class="fx-credit">Boxing data from <a href="https://boxerbook.com" target="_blank" rel="noopener">Boxerbook</a> · fighter photos from Wikipedia.</div>';
+  }
+
+  function boxingCachedNote(data, what) {
+    if (!data || !data.stale) return '';
+    var when = [fxStamp(data.stale_at), fxTime(data.stale_at)].filter(Boolean).join(', ');
+    return '<div class="fx-note is-warn"><b>CACHED ' + esc(what) + ':</b> Boxerbook is rate-limiting right now. Showing the last saved copy' +
+      (when ? ' from ' + esc(when) : '') + '. Try again shortly for fresh data.</div>';
+  }
+
+  function fxBroadcastText(list) {
+    var out = [];
+    (list || []).forEach(function (x) {
+      var name = x && x.platform ? String(x.platform).trim() : '';
+      if (name && out.indexOf(name) === -1) out.push(name);
+    });
+    return out.slice(0, 5).join(', ');
+  }
+
+  function boxingVenueBits(f) {
+    var ev = f.event || {};
+    var venue = f.venue || ev.venue || '';
+    var city = f.city || ev.city || '';
+    var country = f.country || ev.country || '';
+    var label = [venue, city && city !== venue ? city : ''].filter(Boolean).join(', ');
+    var cityLabel = [city, country && country !== city ? country : ''].filter(Boolean).join(', ');
+    var id = f.event_id || ev.id || '';
+    return { venue: venue, city: cityLabel, label: label || (id ? 'Boxerbook card #' + id : '') };
+  }
+
+  function boxingMeta() {
+    if (boxingMetaCache) return Promise.resolve(boxingMetaCache);
+    return DK.API.boxingDivisions().then(function (d) {
+      boxingMetaCache = { divisions: d.divisions || [], publishers: d.publishers || [] };
+      return boxingMetaCache;
+    });
+  }
+
+  function boxingPhotoFor(name) {
+    var p = boxingPhotoCache[name];
+    return (p && p.url) || '';
+  }
+
   function loadBoxingPhotos(names) {
     var want = [];
     (names || []).forEach(function (n) {
       n = String(n || '').trim();
-      if (!n || boxingPhotoCache[n] || boxingPhotoAsked[n]) return;
+      if (!n || /^TBA$/i.test(n) || boxingPhotoCache[n] || boxingPhotoAsked[n]) return;
       if (want.indexOf(n) === -1) want.push(n);
     });
+    want = want.slice(0, 40);
     if (!want.length) return;
-    want = want.slice(0, 20);
     want.forEach(function (n) { boxingPhotoAsked[n] = true; });
     var s = state.sheet;
     DK.API.boxingPhotos(want).then(function (d) {
       Object.keys(d.photos || {}).forEach(function (n) { boxingPhotoCache[n] = d.photos[n]; });
-      /* A name with no matching portrait keeps its initials for this session. */
     }).catch(function () {
-      /* A failed lookup is retryable on the next visit, not cached as missing. */
       want.forEach(function (n) { delete boxingPhotoAsked[n]; });
     }).then(function () {
-      if (state.sheet === s && s && s.type === 'boxing') renderBoxing();
+      if (state.sheet === s && s && s.type === 'boxing') renderBoxing(true);
     });
   }
-  function boxingFighterChip(person) {
-    if (!person || !person.name) {
-      return '<span class="bz-side"><span class="bz-avatar bz-initials">?</span><b>TBA</b></span>';
+
+  function boxingRecText(f) {
+    var rec = f && f.record;
+    if (!rec) return '';
+    if (typeof rec === 'string') return rec;
+    if (typeof rec === 'object') {
+      if (rec.w == null) return rec.text || '';
+      return rec.w + '-' + rec.l + '-' + rec.d;
     }
-    return '<span class="bz-side">' + boxingAvatar(person.name, 'sm') + '<b>' + esc(person.name) + '</b></span>';
+    return '';
   }
-  function boxingFightRow(f) {
-    var meta = [f.title_text, f.division && f.division !== 'other' ? f.division : '', boxingDate(f.start_utc || f.date)].filter(Boolean).join(' · ');
-    return '<button class="ufc-row bz-bout" data-action="boxing-fight" data-id="' + esc(f.id) + '">' +
-      '<span class="bz-pair">' + boxingFighterChip(f.a) + '<i class="bz-vs">vs</i>' + boxingFighterChip(f.b) + '</span>' +
-      '<span class="bz-meta">' + esc(meta) + '</span></button>';
+
+  function boxingRecLine(f) {
+    var rec = f && f.record;
+    var text = boxingRecText(f);
+    if (rec && typeof rec === 'object' && rec.ko != null) text += ' · ' + rec.ko + ' KO';
+    return text;
   }
-  function openBoxing(pageName, id, event) {
+
+  function boxingDivName(code) {
+    if (!code) return '';
+    if (boxingMetaCache) {
+      var hit = (boxingMetaCache.divisions || []).filter(function (d) { return d.id === code; })[0];
+      if (hit) return hit.name;
+    }
+    return String(code).toUpperCase();
+  }
+
+  function boxingMainBout(ev) {
+    var bs = (ev && ev.bouts) || [];
+    var main = bs.filter(function (b) { return b.main_event; })[0];
+    if (main) return main;
+    var titled = bs.filter(function (b) { return b.title_text; });
+    if (titled.length) return titled.slice().sort(function (a, b) { return (b.scheduled_rounds || 0) - (a.scheduled_rounds || 0); })[0];
+    return bs.slice().sort(function (a, b) { return (b.scheduled_rounds || 0) - (a.scheduled_rounds || 0); })[0] || null;
+  }
+
+  function boxingCardBouts(ev) {
+    return ((ev && ev.bouts) || []).slice().sort(function (a, b) {
+      if (!!b.main_event !== !!a.main_event) return b.main_event ? 1 : -1;
+      if (!!b.title_text !== !!a.title_text) return b.title_text ? 1 : -1;
+      return (b.scheduled_rounds || 0) - (a.scheduled_rounds || 0);
+    });
+  }
+
+  function openBoxing(pageName, id, event, extra) {
+    extra = extra || {};
     var previous = state.sheet && state.sheet.type === 'boxing' ? state.sheet : null;
-    var page = { type: 'boxing', page: pageName, id: id || '', event: event || null, previous: previous, loading: pageName !== 'event' };
+    if (pageName === 'hub') previous = null;
+    var page = {
+      type: 'boxing', page: pageName, id: id || '', name: extra.name || '',
+      previous: previous, event: event || null, loading: true, error: null, data: null,
+      htab: 'rankings', pub: extra.pub || 'boxerbook', ftab: 'history', rtab: 'matchup',
+      resultsLimit: 12, divisionName: extra.divisionName || extra.name || ''
+    };
     state.sheet = page;
-    if (pageName === 'event') renderBoxing();
+    if (pageName === 'event') { page.loading = false; renderBoxing(false); }
     else loadBoxing(page);
   }
+
   function loadBoxing(page, offset) {
     page.loading = true;
     page.error = null;
-    if (state.sheet === page) renderBoxing();
+    if (state.sheet === page) renderBoxing(true);
     var request;
     if (page.page === 'hub') {
       request = Promise.all([
-        DK.API.boxingDivisions(),
-        DK.API.boxingSchedule().then(function (d) { return { data: d }; }, function (e) { return { error: e.message }; })
-      ]).then(function (d) { return { divisions: d[0].divisions, schedule: d[1] }; });
-    } else if (page.page === 'division') request = DK.API.boxingRankings(page.id);
-    else if (page.page === 'fighter') request = DK.API.boxingFighter(page.id, offset || 0);
-    else request = DK.API.boxingFight(page.id);
+        boxingMeta().then(function (d) { return { data: d }; }, function (e) { return { error: e.message }; }),
+        DK.API.boxingSchedule().then(function (d) { return { data: d }; }, function (e) { return { error: e.message }; }),
+        DK.API.boxingResults(14).then(function (d) { return { data: d }; }, function (e) { return { error: e.message }; })
+      ]).then(function (r) {
+        if (r[0].error) throw new Error(r[0].error);
+        return { meta: r[0].data, schedule: r[1], results: r[2] };
+      });
+    } else if (page.page === 'division') {
+      request = DK.API.boxingRankings(page.id, page.pub || 'boxerbook');
+    } else if (page.page === 'fighter') {
+      request = DK.API.boxingFighter(page.id, offset || 0, page.name);
+    } else if (page.page === 'fight') {
+      request = DK.API.boxingFight(page.id);
+    } else return;
     request.then(function (data) {
-      page.data = data;
-      page.loading = false;
-      if (state.sheet === page) renderBoxing();
+      if (state.sheet === page) { page.data = data; page.loading = false; page.error = null; renderBoxing(true); }
     }).catch(function (err) {
-      page.error = err.message || 'Feed unavailable';
-      page.loading = false;
-      if (state.sheet === page) renderBoxing();
+      if (state.sheet === page) { page.error = err.message || 'Feed unavailable'; page.loading = false; renderBoxing(true); }
     });
   }
-  function renderBoxing() {
+
+  function renderBoxing(keepScroll) {
     var s = state.sheet;
     if (!s || s.type !== 'boxing') return;
-    var back = s.previous ? '<button class="btn sm" data-action="boxing-back">← BACK</button>' : '';
-    var title = 'BOXING HUB', sub = 'Boxerbook boxing data', body = '';
-    var scheduleError = s.page === 'hub' && s.data && s.data.schedule ? s.data.schedule.error : null;
-    var feedError = s.error || scheduleError || '';
-    var keyMissing = /BOXERBOOK_API_KEY|Boxing API key/i.test(feedError);
-    var setupNotice = keyMissing
-      ? '<div class="banner" style="margin:8px 16px 4px">' +
-          'Boxing rankings and fight cards come from Boxerbook, which needs a server API key. ' +
-          'Set <b>BOXERBOOK_API_KEY</b> in the server environment, then retry. The weight classes below are always available.' +
-          '<br><button class="btn sm" style="margin-top:9px" data-action="boxing-retry">RETRY FEED</button></div>'
-      : '';
-    if (s.loading) body = '<div class="empty">Loading boxing data…</div>';
-    else if (s.error) body = setupNotice || '<div class="empty">Could not load boxing data: ' + esc(s.error) + '<br><button class="btn sm" data-action="boxing-retry">TRY AGAIN</button></div>';
-    else if (s.page === 'hub') {
-      var schedule = s.data.schedule;
-      body = '<div class="wrap"><p class="muted">Explore men’s and women’s divisions, Boxerbook ratings, upcoming cards and fighter histories.</p></div>' +
-        setupNotice +
-        ufcHeading('WEIGHT CLASSES') + '<div class="ufc-grid">' + s.data.divisions.map(function (d) {
-          return '<button class="ufc-division" data-action="boxing-division" data-id="' + esc(d.id) + '"' +
-            (keyMissing ? ' disabled aria-disabled="true"' : '') + '><b>' + esc(d.name) + '</b><span>' +
-            (keyMissing ? 'Feed not connected' : 'View rankings') + '</span></button>';
-        }).join('') + '</div>' + ufcHeading('UPCOMING BOXING EVENTS · NEXT 30 DAYS');
-      if (schedule.error) body += keyMissing ? '' : '<div class="empty">Schedule unavailable: ' + esc(schedule.error) + '<br><button class="btn sm" data-action="boxing-retry">TRY AGAIN</button></div>';
-      else {
-        var scheduleData = schedule.data;
-        body += scheduleData.truncated ? '<div class="wrap"><p class="muted">The provider indicates that this schedule may be incomplete.</p></div>' : '';
-        body += scheduleData.events.length ? '<div class="ufc-list">' + scheduleData.events.map(function (e, i) {
-          return '<button class="ufc-row" data-action="boxing-event" data-index="' + i + '"><b>' + esc([e.venue || 'Boxing event', e.city, e.country].filter(Boolean).join(' · ')) + '</b><span>' +
-            esc(boxingDate(e.start_utc || e.date)) + ' · ' + e.bouts.length + ' announced bouts</span></button>';
-        }).join('') + '</div>' : '<div class="empty">No upcoming events listed for the next 30 days.</div>';
-        body += boxingCredit(scheduleData);
+    var back = s.previous ? 'boxing-back' : '';
+    var inner;
+    if (s.loading && !s.data) {
+      if (s.page === 'division') {
+        inner = fxHead({ back: !!back, kicker: boxingKicker('BOXING · WEIGHT CLASS'), title: esc(String(s.divisionName || s.name || 'WEIGHT CLASS').toUpperCase()), meta: ['Loading rankings…'] }) +
+          '<div class="empty">Loading rankings…</div>';
+      } else if (s.page === 'fighter' && s.name) {
+        inner = fxHead({ back: !!back, kicker: boxingKicker('BOXING · FIGHTER'), title: esc(String(s.name).toUpperCase()), meta: ['Loading fighter file…'] }) +
+          '<div class="empty">Loading fighter file…</div>';
+      } else if (s.page === 'fight') {
+        inner = fxHead({ back: !!back, kicker: boxingKicker('BOXING · BOUT'), title: 'BOUT', meta: ['Loading bout file…'] }) +
+          '<div class="empty">Loading bout file…</div>';
+      } else {
+        inner = fxHead({ back: !!back, kicker: boxingKicker('BOXING'), title: 'BOXING', meta: ['Loading…'] }) +
+          '<div class="empty">Loading boxing data…</div>';
       }
-    } else if (s.page === 'division') {
-      var d = s.data;
-      title = d.division.name || 'WEIGHT CLASS';
-      if (d.division.sex === 'female') title = "Women's " + title;
-      sub = 'Boxerbook ratings' + (d.list_date ? ' · list date ' + esc(boxingDate(d.list_date)) : '');
-      body = d.items.length ? '<div class="ufc-list">' + d.items.map(function (f) {
-        var attrs = f.id ? ' data-action="boxing-fighter" data-id="' + esc(f.id) + '"' : ' disabled';
-        return '<button class="ufc-row bz-fighter"' + attrs + '>' + boxingAvatar(f.name) +
-          '<span class="bz-who"><b>' + esc('#' + f.position + ' · ' + f.name) + '</b><span class="bz-rec">' +
-          esc(f.record || (f.id ? 'View boxer' : 'Profile unavailable')) + '</span></span></button>';
-      }).join('') + '</div>' : '<div class="empty">No rankings available for this division.</div>';
-      body += boxingCredit(d);
-    } else if (s.page === 'event') {
-      var event = s.event;
-      title = [event.venue || 'BOXING EVENT', event.city].filter(Boolean).join(' · ');
-      sub = esc([boxingDate(event.start_utc || event.date), event.country, (event.broadcasts || []).map(function (b) { return b.platform; }).join(', ')].filter(Boolean).join(' · '));
-      body = event.bouts.length ? ufcHeading('FIGHT CARD') + '<div class="ufc-list">' + event.bouts.map(boxingFightRow).join('') + '</div>' : '<div class="empty">No fights listed for this event.</div>';
-      body += boxingCredit(event);
-    } else if (s.page === 'fighter') {
-      var f = s.data.fighter, history = s.data.history, record = f.record;
-      title = f.name || 'BOXER';
-      sub = esc([f.nickname, f.division, record ? record.w + '-' + record.l + '-' + record.d + (record.ko != null ? ' · ' + record.ko + ' KOs' : '') : ''].filter(Boolean).join(' · '));
-      body = '<div class="ufc-profile bz-hero">' + boxingAvatar(f.name) + '</div>' +
-        '<div class="wrap"><p class="muted">' + esc([f.country, f.stance, f.height_cm ? f.height_cm + ' cm height' : '', f.reach_cm ? f.reach_cm + ' cm reach' : ''].filter(Boolean).join(' · ')) + '</p></div>' + ufcHeading('UPCOMING FIGHT');
-      body += f.next_fight ? '<div class="ufc-list"><button class="ufc-row" data-action="boxing-fight" data-id="' + esc(f.next_fight.bout_id) + '"><b>vs ' + esc(f.next_fight.opponent && f.next_fight.opponent.name || 'TBA') + '</b><span>' + esc(boxingDate(f.next_fight.start_utc || f.next_fight.date)) + '</span></button></div>' : '<div class="empty">No upcoming fight listed by Boxerbook.</div>';
-      body += ufcHeading('PREVIOUS BOXING FIGHTS');
-      var past = history.bouts.filter(function (bout) { return !/scheduled|upcoming/i.test(bout.status || ''); });
-      body += past.length ? '<div class="ufc-list">' + past.map(function (bout) {
-        return '<button class="ufc-row" data-action="boxing-fight" data-id="' + esc(bout.id) + '"><b>' + esc([bout.result, 'vs ' + (bout.opponent && bout.opponent.name || 'TBA')].filter(Boolean).join(' · ')) + '</b><span>' +
-          esc([boxingDate(bout.date), bout.method, bout.round ? 'Round ' + bout.round : ''].filter(Boolean).join(' · ')) + '</span></button>';
-      }).join('') + '</div>' : '<div class="empty">No previous fights found in this page of the provider’s history.</div>';
-      if (history.offset > 0) body += '<div class="wrap"><button class="btn sm" data-action="boxing-more" data-offset="' + Math.max(0, history.offset - history.limit) + '">PREVIOUS PAGE</button></div>';
-      if (history.offset + history.limit < history.total && history.offset + history.limit <= 1000) body += '<div class="wrap"><button class="btn sm" data-action="boxing-more" data-offset="' + (history.offset + history.limit) + '">MORE FIGHTS</button></div>';
-      if (history.total > 1050) body += '<div class="wrap"><p class="muted">The provider limits access to the first 1,050 bouts.</p></div>';
-      body += boxingCredit(f) + boxingCredit(history);
-    } else {
-      var fight = s.data;
-      title = [fight.a && fight.a.name, fight.b && fight.b.name].filter(Boolean).join(' vs ') || 'BOXING FIGHT';
-      sub = esc([boxingDate(fight.start_utc || fight.date), fight.title_text, fight.venue, fight.city].filter(Boolean).join(' · '));
-      var outcome = fight.winner === 'a' ? fight.a && fight.a.name : fight.winner === 'b' ? fight.b && fight.b.name : fight.winner;
-      body = '<div class="bz-versus">' + boxingFighterChip(fight.a) + '<i class="bz-vs">vs</i>' + boxingFighterChip(fight.b) + '</div>' +
-        '<div class="wrap"><p class="muted">' + esc([fight.status, outcome ? 'Result: ' + outcome : '', fight.method, fight.round ? 'Round ' + fight.round : '', fight.time, fight.scheduled_rounds ? fight.scheduled_rounds + ' scheduled rounds' : ''].filter(Boolean).join(' · ')) + '</p></div>' + ufcHeading('BOXERS') + '<div class="ufc-list">' + [fight.a, fight.b].filter(Boolean).map(function (p) {
-        var attrs = p.id ? ' data-action="boxing-fighter" data-id="' + esc(p.id) + '"' : ' disabled';
-        return '<button class="ufc-row bz-fighter"' + attrs + '>' + boxingAvatar(p.name) +
-          '<span class="bz-who"><b>' + esc(p.name) + '</b><span class="bz-rec">' +
-          esc(p.record ? 'Record entering bout: ' + p.record : 'Record unavailable') + '</span></span></button>';
-      }).join('') + '</div>' + ufcHeading('FIGHT STATISTICS') + '<div class="empty">Punch-by-punch statistics are not provided by this boxing data feed.</div>' + boxingCredit(fight);
+      paintCombatSheet(fxSheetHTML(inner, s, back), !!keepScroll);
+      s.__painted = true;
+      return;
     }
-    /* Warm the portraits for whatever this page shows, then repaint. */
-    var photoNames = [];
-    if (s.page === 'hub') photoNames = [];
-    else if (s.page === 'division' && s.data && s.data.items) photoNames = s.data.items.map(function (x) { return x.name; });
-    else if (s.page === 'event' && s.event) {
-      s.event.bouts.forEach(function (b) { [b.a, b.b].forEach(function (p) { if (p && p.name) photoNames.push(p.name); }); });
-    } else if (s.page === 'fighter' && s.data) photoNames = [s.data.fighter.name];
-    else if (s.data) photoNames = [s.data.a && s.data.a.name, s.data.b && s.data.b.name].filter(Boolean);
-    if (photoNames.length && state.sheet === s) setTimeout(function () { loadBoxingPhotos(photoNames); }, 0);
-    openSheet(shell(esc(title), sub, body, back));
+    if (s.error && !s.data) {
+      inner = fxHead({ back: !!back, kicker: boxingKicker('BOXING'), title: 'BOXING' }) + fxError('Could not load boxing data: ' + s.error, 'boxing-retry');
+      paintCombatSheet(fxSheetHTML(inner, s, back), false);
+      s.__painted = true;
+      return;
+    }
+    if (s.page === 'hub') inner = boxingHubHTML(s);
+    else if (s.page === 'division') inner = boxingDivisionHTML(s);
+    else if (s.page === 'event') inner = boxingEventHTML(s);
+    else if (s.page === 'fighter') inner = boxingFighterHTML(s);
+    else inner = boxingFightHTML(s);
+    paintCombatSheet(fxSheetHTML(inner, s, back), !!keepScroll);
+    s.__painted = true;
+    boxingSchedulePhotos(s);
+  }
+
+  function boxingSchedulePhotos(s) {
+    if (!s || s.type !== 'boxing') return;
+    var names = [];
+    function add(n) {
+      n = String(n || '').trim();
+      if (n && !/^TBA$/i.test(n) && names.indexOf(n) === -1) names.push(n);
+    }
+    if (s.page === 'hub' && s.data) {
+      if (s.htab === 'schedule' && s.data.schedule && s.data.schedule.data) {
+        (s.data.schedule.data.events || []).forEach(function (ev) {
+          var m = boxingMainBout(ev);
+          if (m) { add(m.a && m.a.name); add(m.b && m.b.name); }
+        });
+      } else if (s.htab === 'results' && s.data.results && s.data.results.data) {
+        (s.data.results.data.bouts || []).slice(0, s.resultsLimit || 12).forEach(function (b) {
+          add(b.a && b.a.name); add(b.b && b.b.name);
+        });
+      }
+    } else if (s.page === 'division' && s.data && s.data.items) {
+      s.data.items.forEach(function (x) { add(x.name); });
+    } else if (s.page === 'event' && s.event) {
+      (s.event.bouts || []).forEach(function (b) { add(b.a && b.a.name); add(b.b && b.b.name); });
+    } else if (s.page === 'fighter' && s.data && s.data.fighter) {
+      var f = s.data.fighter;
+      add(f.name);
+      if (f.next_fight && f.next_fight.opponent) add(f.next_fight.opponent.name);
+      ((s.data.history && s.data.history.bouts) || []).slice(0, 8).forEach(function (b) { add(b.opponent && b.opponent.name); });
+    } else if (s.page === 'fight' && s.data) {
+      add(s.data.a && s.data.a.name);
+      add(s.data.b && s.data.b.name);
+    }
+    if (names.length) loadBoxingPhotos(names);
+  }
+
+  function boxingHubHTML(s) {
+    var meta = s.data.meta || { divisions: [], publishers: [] };
+    var schedule = s.data.schedule || {};
+    var results = s.data.results || {};
+    var divs = meta.divisions || [];
+    var scData = schedule.data;
+    var resData = results.data;
+    var tab = s.htab || 'rankings';
+    var badge = 'RANKINGS · SCHEDULE · RESULTS';
+    if (scData && scData.as_of) badge = (scData.stale ? 'CACHED · ' : 'UPDATED ') + esc(String(fxStamp(scData.as_of)).toUpperCase());
+    var metaBits = [
+      esc(divs.length + ' weight classes'),
+      scData ? esc((scData.events || []).length + ' cards · next 30 days') : '',
+      resData ? esc((resData.bouts || []).length + ' recent bouts') : ''
+    ];
+    var head = fxHead({
+      back: !!s.previous,
+      kicker: boxingKicker('BOXING'),
+      title: 'BOXING',
+      badge: badge,
+      meta: metaBits,
+      note: 'Weight-class rankings, upcoming fight cards and recent results. Open a class for the champion and top contenders, or a card for every bout.'
+    });
+    var tabs = fxTabRow([['rankings', 'RANKINGS'], ['schedule', 'SCHEDULE'], ['results', 'RESULTS']], tab, 'boxing-tab');
+    var body = '';
+    if (tab === 'rankings') body = boxingHubRankings(divs);
+    else if (tab === 'schedule') body = boxingHubSchedule(schedule, s);
+    else body = boxingHubResults(results, s);
+    return head + tabs + '<div class="gtab-body">' + body + '</div>';
+  }
+
+  function boxingHubRankings(divs) {
+    var men = (divs || []).filter(function (d) { return d.sex !== 'female'; });
+    var women = (divs || []).filter(function (d) { return d.sex === 'female'; });
+    function grid(list, label) {
+      if (!list.length) return '';
+      return fxSec(label) + '<div class="fx-div-grid">' + list.map(function (d) {
+        return '<button class="fx-div" data-action="boxing-division" data-id="' + esc(d.id) + '" data-name="' + esc(d.name) + '">' +
+          '<span class="fx-div-top"><b>' + esc(d.name) + '</b><i class="fx-div-limit">' + esc(d.limit || '') + '</i></span>' +
+          '<span class="fx-div-sub">' + (d.sex === 'female' ? "Women's division" : "Men's division") + '</span>' +
+          '<span class="fx-div-foot"><span>Champion & rankings</span><em>▸</em></span>' +
+        '</button>';
+      }).join('') + '</div>';
+    }
+    return '<div class="fx-note">Choose a weight class for the top contenders and the WBC, WBA, IBF, WBO, Ring and TBRB lists. Every list carries its publisher date.</div>' +
+      grid(men, "MEN'S WEIGHT CLASSES") + grid(women, "WOMEN'S WEIGHT CLASSES") + boxingSourceNote();
+  }
+
+  function boxingHubSchedule(schedule, s) {
+    if (!schedule.data) {
+      return schedule.error ? fxError('Schedule unavailable: ' + schedule.error, 'boxing-retry') : '<div class="empty">Loading schedule…</div>';
+    }
+    var data = schedule.data;
+    var events = data.events || [];
+    if (!events.length) return '<div class="empty">No upcoming boxing cards listed for the next 30 days.</div>';
+    var html = boxingCachedNote(data, 'SCHEDULE') + '<div class="fx-note">Upcoming cards from ' + esc(boxingDate(data.from)) + ' to ' + esc(boxingDate(data.to)) +
+      '. Main event, venue and broadcaster are shown for each card; open it for the full bout order.</div>';
+    html += '<div class="fx-event-list">' + events.map(function (ev, i) {
+      var main = boxingMainBout(ev);
+      var a = (main && main.a) || {};
+      var b = (main && main.b) || {};
+      var metaBits = [];
+      if (ev.city) metaBits.push(ev.city + (ev.country ? ', ' + ev.country : ''));
+      else if (ev.country) metaBits.push(ev.country);
+      if (ev.promoter) metaBits.push(ev.promoter);
+      if (ev.broadcasts && ev.broadcasts.length) metaBits.push(fxBroadcastText(ev.broadcasts));
+      if (main && main.title_text) metaBits.push(main.title_text);
+      return '<button class="fx-event" data-action="boxing-event" data-index="' + i + '">' +
+        '<span class="fx-event-top"><span><b class="fx-event-name">' + esc(ev.venue || ev.city || 'Boxing card') + '</b>' +
+          '<span class="fx-event-date">' + esc(fxStamp(ev.date) + (ev.start_utc ? ' · ' + fxTime(ev.start_utc) : '')) + '</span></span>' +
+          '<span class="fx-event-tag">' + esc((ev.bouts || []).length + ' bouts') + '</span></span>' +
+        (main ? '<span class="fx-vs-row">' +
+          '<span class="fx-vs-side">' + fxAvatar(a.name, boxingPhotoFor(a.name), 'sm') + '<span><b>' + esc(a.name || 'TBA') + '</b><i>' + esc(a.record || 'Record TBA') + '</i></span></span>' +
+          '<em class="fx-vs-tag">VS</em>' +
+          '<span class="fx-vs-side right">' + fxAvatar(b.name, boxingPhotoFor(b.name), 'sm') + '<span><b>' + esc(b.name || 'TBA') + '</b><i>' + esc(b.record || 'Record TBA') + '</i></span></span>' +
+        '</span>' : '') +
+        '<span class="fx-event-meta">' + metaBits.map(function (x) { return '<span>' + esc(x) + '</span>'; }).join('') + '</span>' +
+        '<span class="fx-event-go"><span>' + esc(main && main.division && main.division !== 'other' ? boxingDivName(main.division) : 'Fight card') + '</span><span>VIEW CARD ▸</span></span>' +
+      '</button>';
+    }).join('') + '</div>' + boxingSourceNote();
+    return html;
+  }
+
+  function fxBoxerLine(p, right) {
+    p = p || {};
+    return '<span class="fx-fighter-line' + (right ? ' right' : '') + '">' + fxAvatar(p.name, boxingPhotoFor(p.name), 'xs') + '<b>' + esc(p.name || 'TBA') + '</b></span>';
+  }
+
+  function boxingResultRowHTML(b) {
+    var a = b.a || {};
+    var bSide = b.b || {};
+    var winA = b.winner === 'a';
+    var winB = b.winner === 'b';
+    var method = [b.method, b.round ? 'R' + b.round : ''].filter(Boolean).join(' ');
+    var tag = b.winner === 'draw' ? 'DRAW' : b.winner === 'nc' ? 'NO CONTEST' : (method || 'RESULT');
+    var meta = [b.division && b.division !== 'other' ? boxingDivName(b.division) : '', b.title_text || ''].filter(Boolean);
+    return '<button class="fx-res" data-action="boxing-fight" data-id="' + esc(b.id) + '">' +
+      '<span class="fx-res-top"><span class="fx-res-date">' + esc(fxStamp(b.date)) + '</span><span class="fx-res-method">' + esc(tag) + '</span></span>' +
+      '<span class="fx-res-fight">' +
+        '<span class="fx-res-fighter' + (winA ? ' win' : '') + '">' + fxBoxerLine(a) + '</span>' +
+        '<span class="fx-res-vs">' + (winA || winB ? 'DEF.' : 'VS') + '</span>' +
+        '<span class="fx-res-fighter right' + (winB ? ' win' : '') + '">' + fxBoxerLine(bSide, true) + '</span>' +
+      '</span>' +
+      (meta.length ? '<span class="fx-res-meta">' + esc(meta.join(' · ')) + '</span>' : '') +
+    '</button>';
+  }
+
+  function boxingHubResults(results, s) {
+    if (!results.data) {
+      return results.error ? fxError('Results unavailable: ' + results.error, 'boxing-retry') : '<div class="empty">Loading recent results…</div>';
+    }
+    var data = results.data;
+    var bouts = data.bouts || [];
+    if (!bouts.length) return '<div class="empty">No completed boxing bouts in the last 14 days.</div>';
+    var limit = s.resultsLimit || 12;
+    var shown = bouts.slice(0, limit);
+    var html = boxingCachedNote(data, 'RESULTS') + '<div class="fx-note">Completed bouts from ' + esc(boxingDate(data.from)) + ' to ' + esc(boxingDate(data.to)) +
+      ' · newest first. Tap any bout for its result, event and sources.</div>';
+    html += '<div class="fx-result-list">' + shown.map(boxingResultRowHTML).join('') + '</div>';
+    if (bouts.length > shown.length) {
+      html += '<div class="wrap fx-more"><button class="btn wide" data-action="boxing-more-results">SHOW ' + Math.min(12, bouts.length - shown.length) + ' MORE RESULTS</button></div>';
+    }
+    return html + boxingSourceNote();
+  }
+
+  function boxingChampCard(f, silver) {
+    return '<button class="fx-champ' + (silver ? ' is-silver' : '') + '" data-action="boxing-fighter" data-id="' + esc(f.id || '') + '" data-name="' + esc(f.name || '') + '">' +
+      fxAvatar(f.name, boxingPhotoFor(f.name), 'xl') +
+      '<span class="fx-champ-main"><em>' + (silver ? 'SILVER CHAMPION' : 'CHAMPION') + '</em>' +
+      '<b>' + esc(f.name || 'Vacant') + '</b>' +
+      (f.record ? '<span class="fx-champ-meta">' + esc(f.record) + '</span>' : '') +
+      '</span><span class="fx-champ-go">▸</span></button>';
+  }
+
+  function boxingDivisionHTML(s) {
+    var d = s.data;
+    var cls = null;
+    if (boxingMetaCache) cls = (boxingMetaCache.divisions || []).filter(function (x) { return x.id === s.id; })[0] || null;
+    var name = (d && d.division && d.division.name) || s.divisionName || s.name || 'Weight class';
+    var isWomen = d && d.division && d.division.sex === 'female';
+    if (isWomen && !/^women/i.test(name)) name = "Women's " + name;
+    var pub = s.pub || (d && d.publisher) || 'boxerbook';
+    var pubObj = null;
+    if (boxingMetaCache) pubObj = (boxingMetaCache.publishers || []).filter(function (p) { return p.id === pub; })[0] || null;
+    var pubLabel = (d && d.publisherLabel) || (pubObj && pubObj.label) || pub;
+    var pubs = (boxingMetaCache && boxingMetaCache.publishers) || [];
+    var head = fxHead({
+      back: !!s.previous,
+      kicker: boxingKicker('BOXING · WEIGHT CLASS'),
+      title: esc(String(name).toUpperCase()),
+      badge: d && d.list_date ? esc(((d.stale ? 'CACHED · ' : '') + fxStamp(d.list_date)).toUpperCase()) : (d && d.stale ? 'CACHED' : 'RANKINGS'),
+      meta: [
+        esc((cls && cls.limit) || (d && d.division && d.division.limit_lbs ? d.division.limit_lbs + ' lb' : '')),
+        d && d.items ? esc(d.items.length + ' listed') : '',
+        esc(pubLabel)
+      ]
+    });
+    var pills = '<div class="gpills">' + pubs.filter(function (p) { return !p.womenOnly || isWomen; }).map(function (p) {
+      return '<button class="' + (pub === p.id ? 'on' : '') + '" data-action="boxing-publisher" data-v="' + esc(p.id) + '">' + esc(p.name) + '</button>';
+    }).join('') + '</div>';
+    if (s.error) return head + pills + fxError('Could not load rankings: ' + s.error, 'boxing-retry');
+    if (s.loading) return head + pills + '<div class="empty">Loading ' + esc(pubLabel) + ' rankings…</div>';
+    var items = (d && d.items) || [];
+    if (!items.length) return head + pills + '<div class="empty">No ranking entries listed for this class yet.</div>';
+    var champs = items.filter(function (x) { return x.position === 0; });
+    var body = boxingCachedNote(d, 'RANKINGS') + '<div class="fx-note"><b>' + esc(pubLabel) + '</b> · list date ' + esc(fxStamp(d.list_date) || 'not listed') +
+      (d.division && d.division.limit_lbs ? ' · ' + esc(d.division.limit_lbs + ' lb limit') : '') +
+      (champs.length ? '. Champion is listed first; numbered rows are the contenders.' : (pub === 'boxerbook' ? '. Ranked by Boxerbook rating; numbered rows are the top contenders.' : '. Numbered rows are the ranked contenders.')) + '</div>';
+    if (d.title_changes && d.title_changes.length) {
+      var changes = d.title_changes.map(function (c) {
+        var who = c.champion && c.champion.name ? c.champion.name : (c.champion || '');
+        return [who, c.title || '', c.how || '', c.date || ''].filter(Boolean).join(' · ');
+      }).filter(Boolean).join(' ; ');
+      if (changes) body += '<div class="fx-note is-warn"><b>Title change since this list:</b> ' + esc(changes) + '</div>';
+    }
+    if (champs.length) {
+      body += champs.map(function (f) { return boxingChampCard(f, f.champion_flag === 'silver'); }).join('');
+    }
+    var ranked = items.filter(function (x) { return x.position > 0; });
+    if (ranked.length) {
+      body += '<div class="fx-rank-list">' + ranked.map(function (f) {
+        return '<button class="fx-rank' + (f.position <= 3 ? ' top' : '') + '" data-action="boxing-fighter" data-id="' + esc(f.id || '') + '" data-name="' + esc(f.name || '') + '">' +
+          '<span class="fx-rank-no">#' + esc(f.position) + '</span>' +
+          fxAvatar(f.name, boxingPhotoFor(f.name), 'md') +
+          '<span class="fx-rank-main"><b class="fx-rank-nm">' + esc(f.name || 'Name TBA') + '</b>' +
+            '<span class="fx-rank-meta">' + esc(f.record || 'Record not listed') + (f.champion_flag && f.champion_flag !== 'champion' ? ' · ' + f.champion_flag : '') + '</span></span>' +
+          '<span class="fx-rank-side"><span class="fx-move same">VIEW ▸</span></span>' +
+        '</button>';
+      }).join('') + '</div>';
+    }
+    var credit = 'Rankings: <a href="' + esc(d.url || 'https://boxerbook.com/rankings') + '" target="_blank" rel="noopener">' + esc(pubLabel) + ' via Boxerbook</a>' +
+      (d.attribution && d.attribution.source ? ' · data from ' + esc(d.attribution.source) : '') + ' · photos from Wikipedia.';
+    return head + pills + '<div class="gtab-body">' + body + '<div class="fx-credit">' + credit + '</div></div>';
+  }
+
+  function boxingEventHTML(s) {
+    var ev = s.event;
+    if (!ev) return fxHead({ back: !!s.previous, kicker: boxingKicker('BOXING · FIGHT CARD'), title: 'FIGHT CARD' }) + fxError('Event not found.', 'boxing-hub');
+    var main = boxingMainBout(ev);
+    var a = (main && main.a) || {};
+    var b = (main && main.b) || {};
+    var title = ev.venue || ev.city || 'BOXING CARD';
+    var faces = main ? '<button class="fx-face a" data-action="boxing-fighter" data-id="' + esc(a.id || '') + '" data-name="' + esc(a.name || '') + '">' +
+        fxAvatar(a.name, boxingPhotoFor(a.name), 'lg') + '<b class="fx-face-nm">' + esc(a.name || 'TBA') + '</b>' +
+        (a.record ? '<span class="fx-face-rec">' + esc(a.record) + '</span>' : '') + '</button>' +
+      '<em class="fx-vs">VS</em>' +
+      '<button class="fx-face b" data-action="boxing-fighter" data-id="' + esc(b.id || '') + '" data-name="' + esc(b.name || '') + '">' +
+        fxAvatar(b.name, boxingPhotoFor(b.name), 'lg') + '<b class="fx-face-nm">' + esc(b.name || 'TBA') + '</b>' +
+        (b.record ? '<span class="fx-face-rec">' + esc(b.record) + '</span>' : '') + '</button>' : '';
+    var lineBits = [];
+    if (main && main.title_text) lineBits.push(main.title_text);
+    else if (main && main.division && main.division !== 'other') lineBits.push(boxingDivName(main.division));
+    if (main && main.scheduled_rounds) lineBits.push(main.scheduled_rounds + ' rounds');
+    var metaBits = [];
+    if (ev.city || ev.country) metaBits.push(esc([ev.city, ev.country].filter(Boolean).join(', ')));
+    if (ev.promoter) metaBits.push(esc(ev.promoter));
+    if (ev.broadcasts && ev.broadcasts.length) metaBits.push(esc(fxBroadcastText(ev.broadcasts)));
+    metaBits.push(esc((ev.bouts || []).length + ' bouts'));
+    var head = fxHead({
+      back: !!s.previous,
+      kicker: boxingKicker('BOXING · FIGHT CARD'),
+      title: esc(String(title).toUpperCase()),
+      badge: esc((fxStamp(ev.date) + (ev.start_utc ? ' · ' + fxTime(ev.start_utc) : '')).toUpperCase()),
+      faces: faces,
+      line: esc(lineBits.join(' · ')),
+      meta: metaBits
+    });
+    var bouts = boxingCardBouts(ev);
+    if (!bouts.length) return head + '<div class="empty">No fights listed on this card yet.</div>';
+    var list = bouts.map(function (bout) {
+      var fa = bout.a || {};
+      var fb = bout.b || {};
+      var fmeta = [];
+      if (bout.division && bout.division !== 'other') fmeta.push(boxingDivName(bout.division));
+      if (bout.scheduled_rounds) fmeta.push(bout.scheduled_rounds + ' rounds');
+      if (bout.start_utc) fmeta.push(fxTime(bout.start_utc));
+      if (bout.title_text) fmeta.push(bout.title_text);
+      var topLabel = bout.main_event ? 'MAIN EVENT' : (bout.title_text ? 'TITLE BOUT' : (bout.division && bout.division !== 'other' ? boxingDivName(bout.division) : 'BOUT'));
+      var forecast = '';
+      if (bout.forecast && bout.forecast.p_a != null) {
+        var pa = Math.round(Number(bout.forecast.p_a) * 100);
+        var pb = 100 - pa;
+        forecast = '<span class="fx-bout-forecast"><i>Boxerbook model</i><b>' + esc(String(fa.name || 'A').split(' ').slice(-1)[0]) + ' ' + pa + '%</b>' +
+          '<b>' + esc(String(fb.name || 'B').split(' ').slice(-1)[0]) + ' ' + pb + '%</b></span>';
+      }
+      return '<button class="fx-bout" data-action="boxing-fight" data-id="' + esc(bout.id) + '">' +
+        '<span class="fx-bout-top"><span class="fx-bout-div">' + esc(topLabel) + '</span>' +
+          (bout.title_text ? '<span class="fx-bout-tag">TITLE</span>' : '') + '</span>' +
+        '<span class="fx-vs-row">' +
+          '<span class="fx-vs-side">' + fxAvatar(fa.name, boxingPhotoFor(fa.name), 'sm') + '<span><b>' + esc(fa.name || 'TBA') + '</b><i>' + esc(fa.record || 'Record TBA') + '</i></span></span>' +
+          '<em class="fx-vs-tag">VS</em>' +
+          '<span class="fx-vs-side right">' + fxAvatar(fb.name, boxingPhotoFor(fb.name), 'sm') + '<span><b>' + esc(fb.name || 'TBA') + '</b><i>' + esc(fb.record || 'Record TBA') + '</i></span></span>' +
+        '</span>' + forecast +
+        (fmeta.length ? '<span class="fx-bout-meta">' + esc(fmeta.join(' · ')) + '</span>' : '') +
+      '</button>';
+    }).join('');
+    return head + fxSec('FIGHT CARD') + '<div class="fx-bout-list">' + list + '</div>' + boxingSourceNote();
+  }
+
+  function boxingHistRow(b) {
+    var opp = b.opponent && typeof b.opponent === 'object' ? b.opponent : { name: b.opponent || 'Opponent' };
+    var meta = [fxStamp(b.date), [b.method, b.round ? 'R' + b.round : ''].filter(Boolean).join(' '), b.title_text || ''].filter(Boolean).join(' · ');
+    var inner = fxResChip(b.result) +
+      fxAvatar(opp.name, boxingPhotoFor(opp.name), 'sm') +
+      '<span class="fx-hist-main"><b class="fx-hist-nm">vs ' + esc(opp.name || 'Opponent') + '</b><span class="fx-hist-meta">' + esc(meta) + '</span></span>';
+    if (b.id) {
+      return '<button class="fx-hist" data-action="boxing-fight" data-id="' + esc(b.id) + '">' + inner + '<span class="fx-hist-go">▸</span></button>';
+    }
+    return '<div class="fx-hist">' + inner + '</div>';
+  }
+
+  function boxingFightResultCard(f, winner) {
+    var isPost = !!f.winner || /complete|final/i.test(String(f.status || ''));
+    if (isPost) {
+      var res = '';
+      if (winner) res = winner.name + ' won';
+      else if (f.winner === 'draw') res = 'Draw';
+      else if (f.winner === 'nc') res = 'No contest';
+      else res = f.status || 'Result not listed';
+      var vbPost = boxingVenueBits(f);
+      return '<div class="fx-card">' + fxCardHead('RESULT', f.confirmation || '') +
+        fxFacts([
+          ['Winner', res],
+          ['Method', f.method || ''],
+          ['Round', f.round ? 'Round ' + f.round : ''],
+          ['Time', f.time || ''],
+          ['Division', f.division && f.division !== 'other' ? boxingDivName(f.division) : ''],
+          ['Title', f.title_text || ''],
+          ['Event', f.event || f.venue || f.city ? vbPost.label : '']
+        ]) + '</div>';
+    }
+    var vbPre = boxingVenueBits(f);
+    return '<div class="fx-card">' + fxCardHead('BOUT INFO', /live|in.?progress/i.test(String(f.status || '')) ? 'LIVE' : 'SCHEDULED') +
+      fxFacts([
+        ['Date', f.date ? fxStamp(f.date) : (f.start_utc ? fxStamp(f.start_utc) : '')],
+        ['Start', f.start_utc ? fxTime(f.start_utc) : ''],
+        ['Event', f.event || f.venue || f.city ? vbPre.label : ''],
+        ['Venue', vbPre.venue],
+        ['City', vbPre.city && vbPre.city !== vbPre.label ? vbPre.city : ''],
+        ['Promoter', f.promoter || (f.event && f.event.promoter) || ''],
+        ['Rounds', f.scheduled_rounds ? f.scheduled_rounds : ''],
+        ['Title', f.title_text || '']
+      ]) + '</div>';
+  }
+
+  function boxingFightForecast(f, a, b) {
+    var cards = '';
+    var pa = null;
+    var label = '';
+    if (f.forecast && f.forecast.p_a != null) {
+      pa = Math.round(Number(f.forecast.p_a) * 100);
+      label = 'Boxerbook model';
+    } else if (f.market && f.market.p_a != null) {
+      pa = Math.round(Number(f.market.p_a) * 100);
+      label = 'Market consensus';
+    }
+    if (pa != null && isFinite(pa)) {
+      var pb = 100 - pa;
+      cards += '<div class="fx-card">' + fxCardHead('FORECAST', label) +
+        '<div class="fx-forecast">' +
+          '<span class="fx-fc-side a"><b>' + esc(a.name || 'Side A') + '</b><em>' + pa + '%</em></span>' +
+          '<span class="fx-fc-bar"><i style="width:' + Math.max(0, Math.min(100, pa)) + '%"></i></span>' +
+          '<span class="fx-fc-side b"><b>' + esc(b.name || 'Side B') + '</b><em>' + pb + '%</em></span>' +
+        '</div>' +
+        (f.forecast && f.forecast.as_of ? '<div class="fx-card-foot">Model as of ' + esc(f.forecast.as_of) + '. This is a win probability, not a guarantee.</div>' : '') +
+      '</div>';
+    }
+    if (f.market) {
+      var bits = [];
+      if (f.market.books != null) bits.push(f.market.books + ' books');
+      if (f.market.as_of) bits.push('as of ' + f.market.as_of);
+      if (f.market.consensus) bits.push(String(f.market.consensus));
+      if (bits.length) {
+        cards += '<div class="fx-note"><b>Market:</b> ' + esc(bits.join(' · ')) + '</div>';
+      }
+    }
+    return cards;
+  }
+
+  function boxingFightTape(f, a, b) {
+    var sa = (f.signals && f.signals.a) || {};
+    var sb = (f.signals && f.signals.b) || {};
+    var wa = (f.weighin && f.weighin.a && f.weighin.a.weight_lb) || sa.weight_lb || '';
+    var wb = (f.weighin && f.weighin.b && f.weighin.b.weight_lb) || sb.weight_lb || '';
+    var rows = [
+      fxTapeRow('Record', a.record || sa.record || '', b.record || sb.record || ''),
+      fxTapeRow('Stance', sa.stance || a.stance || '', sb.stance || b.stance || ''),
+      fxTapeRow('Height', sa.height_cm != null ? sa.height_cm + ' cm' : (a.height_cm != null ? a.height_cm + ' cm' : ''), sb.height_cm != null ? sb.height_cm + ' cm' : (b.height_cm != null ? b.height_cm + ' cm' : '')),
+      fxTapeRow('Reach', sa.reach_cm != null ? sa.reach_cm + ' cm' : (a.reach_cm != null ? a.reach_cm + ' cm' : ''), sb.reach_cm != null ? sb.reach_cm + ' cm' : (b.reach_cm != null ? b.reach_cm + ' cm' : '')),
+      fxTapeRow('Age', sa.age != null ? sa.age : (a.age != null ? a.age : ''), sb.age != null ? sb.age : (b.age != null ? b.age : '')),
+      fxTapeRow('Weight', wa ? wa + ' lb' : '', wb ? wb + ' lb' : ''),
+      fxTapeRow('Last 5', sa.last5 || '', sb.last5 || ''),
+      fxTapeRow('KO rate', sa.ko_rate != null ? Math.round(Number(sa.ko_rate) * 100) + '%' : '', sb.ko_rate != null ? Math.round(Number(sb.ko_rate) * 100) + '%' : ''),
+      fxTapeRow('Layoff', sa.layoff_days != null ? sa.layoff_days + ' days' : '', sb.layoff_days != null ? sb.layoff_days + ' days' : ''),
+      fxTapeRow('Country', a.country || '', b.country || '')
+    ];
+    var html = fxTapeCard(rows);
+    if (!html) return '<div class="empty">No tale-of-the-tape details listed for this bout.</div>';
+    if (!f.signals) html += '<div class="fx-note">These are the matchup details listed in the open Boxerbook feed. Stance, reach, form and head-to-head appear here when Boxerbook lists them for the bout.</div>';
+    return html;
+  }
+
+  function boxingFightForm(f, a, b) {
+    var lists = [];
+    var h2h = f.head_to_head || {};
+    var recent = f.recent || {};
+    lists.push({ name: a.name || 'Side A', side: 'a', list: (recent.a && recent.a.length ? recent.a : (h2h.a && h2h.a.last_fights) || []) });
+    lists.push({ name: b.name || 'Side B', side: 'b', list: (recent.b && recent.b.length ? recent.b : (h2h.b && h2h.b.last_fights) || []) });
+    return lists.map(function (item) {
+      var rows = item.list.slice(0, 8);
+      var body = rows.length ? '<div class="fx-hist-list">' + rows.map(function (b) { return boxingFormRow(b); }).join('') + '</div>'
+        : '<div class="empty">No recent fights listed for ' + esc(item.name) + ' in the open feed.</div>';
+      return '<div class="fx-card">' + fxCardHead('RECENT FORM', item.name) + body + '</div>';
+    }).join('') + (f.head_to_head && f.head_to_head.summary ? '<div class="fx-note"><b>Head to head:</b> ' + esc(f.head_to_head.summary) + '</div>' : '');
+  }
+
+  function boxingFormRow(b) {
+    var opp = b.opponent && typeof b.opponent === 'object' ? b.opponent : { name: b.opponent || 'Opponent' };
+    var meta = [fxStamp(b.date), [b.method, b.round ? 'R' + b.round : ''].filter(Boolean).join(' '), b.title_text || ''].filter(Boolean).join(' · ');
+    var inner = fxResChip(b.result) +
+      '<span class="fx-hist-main"><b class="fx-hist-nm">vs ' + esc(opp.name || 'Opponent') + '</b><span class="fx-hist-meta">' + esc(meta) + '</span></span>';
+    if (b.id) return '<button class="fx-hist" data-action="boxing-fight" data-id="' + esc(b.id) + '">' + inner + '<span class="fx-hist-go">▸</span></button>';
+    return '<div class="fx-hist">' + inner + '</div>';
+  }
+
+  function boxingFightHTML(s) {
+    if (s.error && s.data) {
+      var errHead = fxHead({ back: !!s.previous, kicker: boxingKicker('BOXING · BOUT'), title: 'BOUT' });
+      return errHead + fxError('Could not load bout: ' + s.error, 'boxing-retry');
+    }
+    var f = s.data || {};
+    var a = f.a || {};
+    var b = f.b || {};
+    var winSide = f.winner === 'a' || f.winner === 'b' ? f.winner :
+      (f.winner && String(f.winner) === String(a.name) ? 'a' : (f.winner && String(f.winner) === String(b.name) ? 'b' : ''));
+    var winner = winSide === 'a' ? a : winSide === 'b' ? b : null;
+    var isPost = !!winSide || f.winner === 'draw' || f.winner === 'nc' || /complete|final/i.test(String(f.status || ''));
+    var isLive = /live|in.?progress/i.test(String(f.status || ''));
+    var badge = isPost ? 'FINAL' : isLive ? 'LIVE' : 'UPCOMING' + (f.date ? ' · ' + fxStamp(f.date).toUpperCase() : '');
+    var faces = '<button class="fx-face a' + (winSide === 'a' ? ' is-win' : '') + '" data-action="boxing-fighter" data-id="' + esc(a.id || '') + '" data-name="' + esc(a.name || '') + '">' +
+        fxAvatar(a.name, boxingPhotoFor(a.name), 'lg') + '<b class="fx-face-nm">' + esc(a.name || 'TBA') + '</b>' +
+        (a.record ? '<span class="fx-face-rec">' + esc(a.record) + '</span>' : '') + '</button>' +
+      '<em class="fx-vs">' + (isPost ? 'VS' : 'VS') + '</em>' +
+      '<button class="fx-face b' + (winSide === 'b' ? ' is-win' : '') + '" data-action="boxing-fighter" data-id="' + esc(b.id || '') + '" data-name="' + esc(b.name || '') + '">' +
+        fxAvatar(b.name, boxingPhotoFor(b.name), 'lg') + '<b class="fx-face-nm">' + esc(b.name || 'TBA') + '</b>' +
+        (b.record ? '<span class="fx-face-rec">' + esc(b.record) + '</span>' : '') + '</button>';
+    var lineBits = [];
+    if (f.title_text) lineBits.push(f.title_text);
+    if (f.division && f.division !== 'other') lineBits.push(boxingDivName(f.division));
+    if (f.scheduled_rounds) lineBits.push(f.scheduled_rounds + ' rounds');
+    if (isPost && winner) lineBits.push(winner.name + ' wins');
+    else if (isPost && (f.winner === 'draw' || f.winner === 'nc')) lineBits.push(f.winner === 'draw' ? 'Draw' : 'No contest');
+    var metaBits = [];
+    if (f.date) metaBits.push(esc(fxStamp(f.date)));
+    if (f.start_utc) metaBits.push(esc(fxTime(f.start_utc)));
+    if (f.venue) metaBits.push(esc(f.venue));
+    else if (f.event && f.event.venue) metaBits.push(esc(f.event.venue));
+    if (f.city) metaBits.push(esc(f.city));
+    else if (f.event && f.event.city) metaBits.push(esc(f.event.city));
+    if (f.country) metaBits.push(esc(f.country));
+    else if (f.event && f.event.country) metaBits.push(esc(f.event.country));
+    if (isPost) {
+      metaBits = [];
+      if (f.date) metaBits.push(esc(fxStamp(f.date)));
+      if (f.method) metaBits.push(esc(f.method));
+      if (f.round) metaBits.push('Round ' + esc(f.round));
+      if (f.time) metaBits.push(esc(f.time));
+      if (f.confirmation) metaBits.push(esc(f.confirmation));
+    }
+    var head = fxHead({
+      back: !!s.previous,
+      kicker: boxingKicker('BOXING · BOUT'),
+      title: esc([a.name || 'TBA', b.name || 'TBA'].join(' vs ').toUpperCase()),
+      badge: esc(badge),
+      live: isLive,
+      faces: faces,
+      line: esc(lineBits.join(' · ')),
+      meta: metaBits
+    });
+    var tab = s.rtab || 'matchup';
+    var tabs = fxTabRow([['matchup', 'MATCHUP'], ['form', 'RECENT FORM'], ['info', 'EVENT INFO']], tab, 'boxing-tab');
+    var body = '';
+    if (tab === 'matchup') {
+      body = boxingFightResultCard(f, winner) + boxingFightForecast(f, a, b) + boxingFightTape(f, a, b);
+      if (f.head_to_head && f.head_to_head.summary) {
+        body += '<div class="fx-card">' + fxCardHead('PAST MEETINGS') + '<div class="fx-note" style="margin:0;border:0;border-radius:0;background:none">' + esc(f.head_to_head.summary) + '</div></div>';
+      }
+    } else if (tab === 'form') {
+      body = boxingFightForm(f, a, b);
+    } else {
+        var vb = boxingVenueBits(f);
+      var facts = [
+        ['Event', vb.label],
+        ['Date', f.date ? fxStamp(f.date) : (f.start_utc ? fxStamp(f.start_utc) : '')],
+        ['Start', f.start_utc ? fxTime(f.start_utc) : ''],
+        ['Venue', vb.venue],
+        ['City', vb.city && vb.city !== vb.label ? vb.city : ''],
+        ['Promoter', f.promoter || (f.event && f.event.promoter) || ''],
+        ['Broadcast', fxBroadcastText(f.broadcasts)],
+        ['Division', f.division && f.division !== 'other' ? boxingDivName(f.division) : ''],
+        ['Rounds', f.scheduled_rounds ? String(f.scheduled_rounds) : ''],
+        ['Title', f.title_text || ''],
+        ['Confirmation', f.confirmation || '']
+      ];
+      body = '<div class="fx-card">' + fxCardHead('BOUT INFO', f.source || '') + fxFacts(facts) + '</div>';
+      var links = [];
+      if (f.url) links.push('<a href="' + esc(f.url) + '" target="_blank" rel="noopener">Boxerbook bout page</a>');
+      var sources = (f.sources || []).slice(0, 4).map(function (src) {
+        if (!src || !src.url) return '';
+        return '<a href="' + esc(src.url) + '" target="_blank" rel="noopener">' + esc(src.name || 'Source') + '</a>';
+      }).filter(Boolean);
+      if (sources.length) body += '<div class="fx-card">' + fxCardHead('SOURCES') + '<div class="fx-source-list">' + sources.join('') + '</div></div>';
+      if (links.length) body += '<div class="fx-card">' + fxCardHead('EXTERNAL') + '<div class="fx-source-list">' + links.join('') + '</div></div>';
+      body += boxingSourceNote();
+    }
+    return head + tabs + '<div class="gtab-body">' + body + '</div>';
+  }
+
+  function boxingFighterHTML(s) {
+    if (s.error && s.data) {
+      var errHead = fxHead({ back: !!s.previous, kicker: boxingKicker('BOXING · FIGHTER'), title: esc(String(s.name || (s.data.fighter && s.data.fighter.name) || 'BOXER').toUpperCase()) });
+      return errHead + fxError('Could not load fighter: ' + s.error, 'boxing-retry');
+    }
+    var data = s.data || {};
+    var f = data.fighter || {};
+    var hist = data.history || { bouts: [] };
+    var recText = boxingRecLine(f);
+    var divName = boxingDivName(f.division);
+    var nick = f.nickname ? String(f.nickname).replace(/,/g, ' · ') : '';
+    var head = fxHead({
+      back: !!s.previous,
+      kicker: boxingKicker('BOXING · ' + (divName || 'FIGHTER')),
+      title: esc(String(f.name || s.name || 'BOXER').toUpperCase()),
+      badge: esc(recText || (data.profileMissing ? 'NO PROFILE' : 'BOXER')),
+      faces: '<span class="fx-face solo">' + fxAvatar(f.name || s.name, boxingPhotoFor(f.name || s.name), 'xl') +
+        (nick ? '<b class="fx-face-nm">' + esc(nick) + '</b>' : '') + '</span>',
+      line: esc([divName, f.country].filter(Boolean).join(' · ')),
+      meta: [
+        f.stance ? esc(f.stance) : '',
+        f.height_cm != null ? 'Height ' + esc(f.height_cm) + ' cm' : '',
+        f.reach_cm != null ? 'Reach ' + esc(f.reach_cm) + ' cm' : '',
+        f.rating && f.rating.division_rank ? 'Rank #' + esc(f.rating.division_rank) : ''
+      ]
+    });
+    var tab = s.ftab || 'history';
+    var tabs = fxTabRow([['history', 'FIGHT HISTORY'], ['upcoming', 'UPCOMING'], ['profile', 'PROFILE']], tab, 'boxing-tab');
+    var body = '';
+    if (tab === 'history') {
+      if (s.loading) {
+        body = '<div class="empty">Loading fight history…</div>';
+      } else {
+        var bouts = hist.bouts || [];
+        if (data.profileMissing) {
+          body += '<div class="fx-note"><b>No Boxerbook profile yet.</b> Bout details for this fighter are on the card or results page. Use the official Boxerbook search if you need a different spelling.</div>';
+        } else if (hist.partial) {
+          body += '<div class="fx-note"><b>Recent fights from Boxerbook.</b> Showing the last result and any fights in the current results window. Open the official boxer page below for the full career record.</div>';
+        }
+        if (!bouts.length && !data.profileMissing) body += '<div class="empty">No fights listed for this boxer in the open feed.</div>';
+        else body += '<div class="fx-hist-list">' + bouts.map(boxingHistRow).join('') + '</div>';
+        if (data.fullHistory) {
+          var offset = hist.offset || 0;
+          var limit = hist.limit || 50;
+          var total = hist.total || 0;
+          if (offset > 0 || offset + limit < total) {
+            body += '<div class="wrap fx-more">' +
+              (offset > 0 ? '<button class="btn sm" data-action="boxing-more" data-offset="' + Math.max(0, offset - limit) + '">← PREVIOUS</button>' : '') +
+              (offset + limit < total ? '<button class="btn sm" data-action="boxing-more" data-offset="' + (offset + limit) + '">MORE FIGHTS →</button>' : '') +
+            '</div>';
+          }
+        }
+        body += '<div class="fx-credit">' + (f.url || (hist && hist.url) ? '<a href="' + esc(f.url || hist.url) + '" target="_blank" rel="noopener">Boxerbook boxer page</a> · ' : '') + 'photos from Wikipedia.</div>';
+      }
+    } else if (tab === 'upcoming') {
+      var nf = f.next_fight;
+      if (nf) {
+        var opp = (nf.opponent && nf.opponent.name) || nf.opponent || 'Opponent to be announced';
+        var nfMeta = [fxStamp(nf.start_utc || nf.date), nf.start_utc ? fxTime(nf.start_utc) : '', nf.venue || '', nf.city || '', nf.country || '', nf.title_text || ''].filter(Boolean);
+        body = '<div class="fx-card">' + fxCardHead('NEXT FIGHT', fxStamp(nf.start_utc || nf.date) || 'TBA') +
+          '<div class="fx-card-pad"><button class="fx-bout" data-action="boxing-fight" data-id="' + esc(nf.bout_id || '') + '">' +
+            '<span class="fx-vs-row">' +
+              '<span class="fx-vs-side">' + fxAvatar(f.name || s.name, boxingPhotoFor(f.name || s.name), 'sm') + '<span><b>' + esc(f.name || s.name || 'Boxer') + '</b><i>' + esc(boxingRecText(f) || '') + '</i></span></span>' +
+              '<em class="fx-vs-tag">VS</em>' +
+              '<span class="fx-vs-side right">' + fxAvatar(opp, boxingPhotoFor(opp), 'sm') + '<span><b>' + esc(opp) + '</b><i>Opponent</i></span></span>' +
+            '</span>' +
+            (nfMeta.length ? '<span class="fx-bout-meta">' + esc(nfMeta.join(' · ')) + '</span>' : '') +
+          '</button></div></div>';
+      } else {
+        body = '<div class="empty">No upcoming fight listed for ' + esc(f.name || s.name || 'this boxer') + ' by Boxerbook.</div>';
+      }
+      if (f.announced_appearance) {
+        body += '<div class="fx-note"><b>Announced appearance:</b> ' + esc(typeof f.announced_appearance === 'string' ? f.announced_appearance : JSON.stringify(f.announced_appearance)) + '</div>';
+      }
+    } else {
+      var facts = [
+        ['Division', divName],
+        ['Country', f.country || ''],
+        ['Record', boxingRecText(f) || ''],
+        ['Knockouts', f.record && typeof f.record === 'object' && f.record.ko != null ? String(f.record.ko) : ''],
+        ['Stance', f.stance || ''],
+        ['Height', f.height_cm != null ? f.height_cm + ' cm' : ''],
+        ['Reach', f.reach_cm != null ? f.reach_cm + ' cm' : ''],
+        ['Born', f.birth_date || ''],
+        ['Nickname', nick],
+        ['Rating', f.rating && f.rating.mu != null ? Math.round(f.rating.mu) + ' (' + (f.rating.division_rank ? '#' + f.rating.division_rank : 'unranked') + ')' : ''],
+        ['Record source', f.record_source || ''],
+        ['Official page', f.url ? 'Boxerbook profile' : '']
+      ];
+      body = '<div class="fx-card">' + fxCardHead('BOXER PROFILE', data.source || '') + fxFacts(facts) +
+        (f.url ? '<div class="fx-card-pad"><a class="fx-link" href="' + esc(f.url) + '" target="_blank" rel="noopener">Open Boxerbook boxer page →</a></div>' : '') + '</div>';
+      if (f.record_source === 'search') body += '<div class="fx-note">Profile summary from Boxerbook search. Open the official boxer page for the complete record and history.</div>';
+      body += boxingSourceNote();
+    }
+    return head + tabs + '<div class="gtab-body">' + body + '</div>';
   }
 
   /* --------------------------------------------------------------- UFC HUB */
-  function ufcDate(value) {
-    if (!value) return 'Date to be announced';
-    var d = new Date(value);
-    return isNaN(d.getTime()) ? 'Date to be announced' : d.toLocaleString(undefined, {
-      weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit'
+  function ufcKicker(text) {
+    return leagueLogo('ufc', 'xs') + '<span>' + esc(text) + '</span>';
+  }
+
+  function ufcSourceNote() {
+    return '<div class="fx-credit">Rankings: <a href="https://en.wikipedia.org/wiki/UFC_rankings" target="_blank" rel="noopener">official UFC media rankings</a> · Schedules, results and fighter files: ESPN.</div>';
+  }
+
+  function ufcPhotoFor(name, fallback) {
+    var p = ufcPhotoCache[name];
+    return (p && p.headshot) || fallback || '';
+  }
+
+  function ufcIdFor(name) {
+    var p = ufcPhotoCache[name];
+    return (p && p.id) || '';
+  }
+
+  function loadUfcPhotos(names) {
+    var want = [];
+    (names || []).forEach(function (n) {
+      n = String(n || '').trim();
+      if (!n || /^TBA$/i.test(n) || ufcPhotoCache[n] || ufcPhotoAsked[n]) return;
+      if (want.indexOf(n) === -1) want.push(n);
+    });
+    want = want.slice(0, 32);
+    if (!want.length) return;
+    want.forEach(function (n) { ufcPhotoAsked[n] = true; });
+    var s = state.sheet;
+    DK.API.ufcPhotos(want).then(function (d) {
+      Object.keys(d.photos || {}).forEach(function (n) { ufcPhotoCache[n] = d.photos[n]; });
+    }).catch(function () {
+      want.forEach(function (n) { delete ufcPhotoAsked[n]; });
+    }).then(function () {
+      if (state.sheet === s && s && s.type === 'ufc') renderUfc(true);
     });
   }
 
-  function ufcHeading(text) {
-    return '<div class="sec-head ufc-section"><h3 class="sec-title">' + esc(text) + '</h3></div>';
-  }
-
-  function ufcFightRow(fight, eventName) {
-    var names = (fight.fighters || []).map(function (f) { return f.name; }).join(' vs ') || 'Fight card to be announced';
-    return '<button class="ufc-row" data-action="ufc-fight" data-id="' + esc(fight.id) + '" data-event="' + esc(fight.eventId) + '">' +
-      '<b>' + esc(names) + '</b><span>' + esc([fight.division, eventName, ufcDate(fight.date)].filter(Boolean).join(' · ')) + '</span></button>';
+  function ufcMove(move) {
+    var m = String(move || '');
+    if (!m || /steady/i.test(m)) return { txt: '', cls: 'same' };
+    if (/new/i.test(m)) return { txt: 'NEW', cls: 'new' };
+    var mm = /up\s*(\d+)?/i.exec(m);
+    if (mm) return { txt: '▲' + (mm[1] || ''), cls: 'up' };
+    var md = /down\s*(\d+)?/i.exec(m);
+    if (md) return { txt: '▼' + (md[1] || ''), cls: 'down' };
+    return { txt: m.toUpperCase(), cls: 'same' };
   }
 
   function openUfc(type, id, eventId, name) {
     var previous = state.sheet && state.sheet.type === 'ufc' ? state.sheet : null;
-    var page = { type: 'ufc', page: type, id: id || '', eventId: eventId || '', name: name || '', previous: previous, loading: true };
+    if (type === 'hub') previous = null;
+    var page = {
+      type: 'ufc', page: type, id: id || '', eventId: eventId || '', name: name || '',
+      previous: previous, loading: true, error: null, data: null,
+      htab: 'rankings', ftab: 'history', rtab: 'matchup', resultsLimit: 12
+    };
     state.sheet = page;
-    renderUfc();
     loadUfc(page);
   }
 
   function loadUfc(page) {
     page.loading = true;
     page.error = null;
-    if (state.sheet === page) renderUfc();
+    if (state.sheet === page) renderUfc(true);
     var request;
     if (page.page === 'hub') {
       request = Promise.all([
         DK.API.ufcRankings().then(function (d) { return { data: d }; }, function (e) { return { error: e.message }; }),
         DK.API.ufcEvents().then(function (d) { return { data: d }; }, function (e) { return { error: e.message }; })
-      ]).then(function (results) { return { rankings: results[0], events: results[1] }; });
-    } else if (page.page === 'division') request = DK.API.ufcRankings();
-    else if (page.page === 'event') request = DK.API.ufcEvents();
-    else if (page.page === 'fighter') request = page.id ? DK.API.ufcFighter(page.id) : DK.API.ufcFighterByName(page.name);
-    else request = DK.API.ufcFight(page.eventId, page.id);
+      ]).then(function (r) { return { rankings: r[0], events: r[1] }; });
+    } else if (page.page === 'division') {
+      request = DK.API.ufcRankings();
+    } else if (page.page === 'event') {
+      request = DK.API.ufcEvent(page.id);
+    } else if (page.page === 'fighter') {
+      request = page.id ? DK.API.ufcFighter(page.id) : DK.API.ufcFighterByName(page.name);
+    } else if (page.page === 'fight') {
+      request = DK.API.ufcFight(page.eventId, page.id);
+    } else return;
     request.then(function (data) {
-      page.data = data;
-      page.loading = false;
-      if (state.sheet === page) renderUfc();
+      if (state.sheet === page) { page.data = data; page.loading = false; page.error = null; renderUfc(true); }
     }).catch(function (err) {
-      page.error = err.message || 'Feed unavailable';
-      page.loading = false;
-      if (state.sheet === page) renderUfc();
+      if (state.sheet === page) { page.error = err.message || 'Feed unavailable'; page.loading = false; renderUfc(true); }
     });
   }
 
-  function renderUfc() {
+  function renderUfc(keepScroll) {
     var s = state.sheet;
     if (!s || s.type !== 'ufc') return;
-    var back = s.previous ? '<button class="btn sm" data-action="ufc-back">← BACK</button>' : '';
-    var title = 'UFC HUB';
-    var sub = 'ESPN MMA data';
-    var body = '';
-    if (s.loading) {
-      body = '<div class="empty">Loading UFC data…</div>';
-    } else if (s.error) {
-      body = '<div class="empty">Could not load UFC data: ' + esc(s.error) + '<br><button class="btn sm" data-action="ufc-retry">TRY AGAIN</button></div>';
-    } else if (s.page === 'hub') {
-      var ranks = s.data.rankings, events = s.data.events;
-      sub = ranks.data && ranks.data.updated ? 'Rankings released ' + esc(ranks.data.updated) : 'UFC rankings';
-      body = '<div class="wrap"><p class="muted">Official UFC media rankings for every weight class, upcoming cards and fight histories.' +
-          (ranks.data && ranks.data.updated ? ' Rankings released ' + esc(ranks.data.updated) + '.' : '') +
-          ' The panel’s list is published by ufc.com and mirrored from Wikipedia’s UFC rankings article.</p></div>' +
-        ufcHeading('WEIGHT CLASSES') +
-        (ranks.error ? '<div class="empty">Rankings unavailable: ' + esc(ranks.error) + '</div>' :
-          ranks.data.divisions.length ? '<div class="ufc-grid">' + ranks.data.divisions.map(function (d) {
-            return '<button class="ufc-division" data-action="ufc-division" data-id="' + esc(d.id) + '"><b>' + esc(d.name) + '</b><span>' + d.fighters.length + ' fighters · UFC rankings</span></button>';
-          }).join('') + '</div>' : '<div class="empty">No divisional rankings are available right now.</div>') +
-        ufcHeading('UPCOMING UFC EVENTS') +
-        (events.error ? '<div class="empty">Schedule unavailable: ' + esc(events.error) + '</div>' :
-          events.data.events.length ? '<div class="ufc-list">' + events.data.events.map(function (e) {
-            return '<button class="ufc-row" data-action="ufc-event" data-id="' + esc(e.id) + '"><b>' + esc(e.name) + '</b><span>' +
-              esc([ufcDate(e.date), e.venue, e.city].filter(Boolean).join(' · ')) + '</span><span>' + e.fights.length + ' announced bouts</span></button>';
-          }).join('') + '</div>' : '<div class="empty">No upcoming UFC events listed by ESPN in the next six months.</div>') +
-        ((ranks.error || events.error) ? '<div class="wrap"><button class="btn wide" data-action="ufc-retry">RETRY FEEDS</button></div>' : '');
-    } else if (s.page === 'division') {
-      var division = s.data.divisions.filter(function (d) { return d.id === s.id; })[0];
-      title = division ? division.name : 'WEIGHT CLASS';
-      sub = 'Official UFC media rankings' + (s.data.updated ? ' · released ' + s.data.updated : '');
-      body = division && division.fighters.length ? '<div class="ufc-list">' + division.fighters.map(function (f) {
-        var label = f.champion ? 'Champion' : '#' + f.rank;
-        if (f.record) label += ' · ' + f.record;
-        return '<button class="ufc-row ufc-fighter" data-action="ufc-fighter" data-id="' + esc(f.id || '') + '" data-name="' + esc(f.name) + '">' +
-          (f.headshot ? '<img src="' + esc(f.headshot) + '" alt="" loading="lazy" onerror="this.style.display=\'none\'" />' : '') +
-          '<span><b>' + esc(f.name) + '</b><span>' + esc(label) + '</span></span></button>';
-      }).join('') + '</div>' : '<div class="empty">Rankings unavailable for this class.</div>';
-    } else if (s.page === 'event') {
-      var event = s.data.events.filter(function (e) { return e.id === s.id; })[0];
-      title = event ? event.name : 'UFC EVENT';
-      sub = event ? esc([ufcDate(event.date), event.venue, event.city].filter(Boolean).join(' · ')) : 'ESPN schedule';
-      body = event && event.fights.length ? ufcHeading('FIGHT CARD') + '<div class="ufc-list">' + event.fights.map(function (f) { return ufcFightRow(f); }).join('') + '</div>' :
-        '<div class="empty">No announced fights available for this event.</div>';
-    } else if (s.page === 'fighter') {
-      var fighter = s.data;
-      title = fighter.name || 'FIGHTER';
-      sub = esc([fighter.nickname, fighter.division, fighter.record].filter(Boolean).join(' · '));
-      body = (fighter.headshot ? '<div class="ufc-profile"><img src="' + esc(fighter.headshot) + '" alt="" onerror="this.style.display=\'none\'" /></div>' : '') +
-        ufcHeading('UPCOMING FIGHT') +
-        (fighter.scheduleError ? '<div class="empty">Upcoming schedule unavailable. Please retry.</div>' : fighter.upcoming ?
-          '<div class="ufc-list">' + ufcFightRow(fighter.upcoming.fight, fighter.upcoming.event) + '</div>' :
-          '<div class="empty">No upcoming bout listed by ESPN in the next six months.</div>') +
-        ufcHeading('PREVIOUS UFC FIGHTS') +
-        (fighter.history.length ? '<div class="ufc-list">' + fighter.history.map(function (f) {
-          return '<button class="ufc-row" data-action="ufc-fight" data-event="' + esc(f.eventId) + '" data-id="' + esc(f.id) + '"><b>' +
-            esc((f.result ? f.result + ' · ' : '') + 'vs ' + f.opponent) + '</b><span>' + esc([f.event, ufcDate(f.date), f.method, f.round ? 'Round ' + f.round : ''].filter(Boolean).join(' · ')) + '</span></button>';
-        }).join('') + '</div>' : '<div class="empty">No previous UFC fights found in ESPN’s history.</div>');
-    } else {
-      var fight = s.data;
-      title = fight.fighters.map(function (f) { return f.name; }).join(' vs ') || 'UFC FIGHT';
-      sub = esc([fight.event, fight.division, ufcDate(fight.date)].filter(Boolean).join(' · '));
-      body = '<div class="wrap"><p class="muted">' + esc([fight.status, fight.method, fight.round ? 'Round ' + fight.round : '', fight.clock, fight.venue].filter(Boolean).join(' · ')) + '</p></div>' +
-        ufcHeading('FIGHTERS') + '<div class="ufc-list">' + fight.fighters.map(function (f) {
-          return '<button class="ufc-row" data-action="ufc-fighter" data-id="' + esc(f.id) + '"><b>' + esc(f.name) + (f.winner ? ' · WINNER' : '') + '</b><span>View fighter and UFC history</span></button>';
-        }).join('') + '</div>' + ufcHeading('FIGHT STATISTICS');
-      var rows = [], labels = {};
-      fight.fighters.forEach(function (f) { f.stats.forEach(function (stat) {
-        if (!labels[stat.key]) { labels[stat.key] = stat.label; rows.push(stat.key); }
-      }); });
-      if (rows.length) {
-        body += '<div class="ufc-stats"><table><thead><tr><th>Stat</th>' + fight.fighters.map(function (f) { return '<th>' + esc(f.name) + '</th>'; }).join('') +
-          '</tr></thead><tbody>' + rows.map(function (key) {
-            return '<tr><th>' + esc(labels[key]) + '</th>' + fight.fighters.map(function (f) {
-              var stat = f.stats.filter(function (x) { return x.key === key; })[0];
-              return '<td>' + esc(stat ? stat.value : '—') + '</td>';
-            }).join('') + '</tr>';
-          }).join('') + '</tbody></table></div>';
-        if (fight.fighters.some(function (f) { return !f.stats.length; })) {
-          body += '<div class="wrap"><p class="muted">Statistics for one or more fighters are unavailable from ESPN.</p></div>';
-        }
-      } else body += '<div class="empty">Fight statistics are unavailable from ESPN.</div>';
+    var back = s.previous ? 'ufc-back' : '';
+    var inner;
+    if (s.loading && !s.data) {
+      var t = s.page === 'division' ? (s.name || 'UFC DIVISION') : s.page === 'fighter' ? (s.name || 'UFC FIGHTER') : 'UFC';
+      inner = fxHead({ back: !!back, kicker: ufcKicker('UFC'), title: esc(String(t).toUpperCase()), meta: ['Loading…'] }) +
+        '<div class="empty">Loading UFC data…</div>';
+      paintCombatSheet(fxSheetHTML(inner, s, back), !!keepScroll);
+      s.__painted = true;
+      return;
     }
-    openSheet(shell(esc(title), sub, body, back));
+    if (s.error && !s.data) {
+      inner = fxHead({ back: !!back, kicker: ufcKicker('UFC'), title: 'UFC' }) + fxError('Could not load UFC data: ' + s.error, 'ufc-retry');
+      paintCombatSheet(fxSheetHTML(inner, s, back), false);
+      s.__painted = true;
+      return;
+    }
+    if (s.page === 'hub') inner = ufcHubHTML(s);
+    else if (s.page === 'division') inner = ufcDivisionHTML(s);
+    else if (s.page === 'event') inner = ufcEventHTML(s);
+    else if (s.page === 'fighter') inner = ufcFighterHTML(s);
+    else inner = ufcFightHTML(s);
+    paintCombatSheet(fxSheetHTML(inner, s, back), !!keepScroll);
+    s.__painted = true;
+    ufcSchedulePhotos(s);
+  }
+
+  function ufcSchedulePhotos(s) {
+    if (!s || s.type !== 'ufc' || !s.data) return;
+    var names = [];
+    function add(n) {
+      n = String(n || '').trim();
+      if (n && n !== 'TBA' && names.indexOf(n) === -1) names.push(n);
+    }
+    if (s.page === 'hub' && s.htab === 'rankings' && s.data.rankings && s.data.rankings.data) {
+      (s.data.rankings.data.divisions || []).forEach(function (d) {
+        (d.fighters || []).forEach(function (f) { if (f.champion) add(f.name); });
+      });
+    } else if (s.page === 'division') {
+      var d = null;
+      if (s.data.divisions) d = s.data.divisions.filter(function (x) { return x.id === s.id; })[0];
+      if (d) (d.fighters || []).forEach(function (f) { add(f.name); });
+    }
+    if (names.length) loadUfcPhotos(names);
+  }
+
+  function ufcHubHTML(s) {
+    var ranks = s.data.rankings || {};
+    var events = s.data.events || {};
+    var rd = ranks.data;
+    var ed = events.data;
+    var tab = s.htab || 'rankings';
+    var badge = rd && rd.updated ? 'RANKINGS · ' + esc(String(rd.updated).toUpperCase()) : 'RANKINGS · SCHEDULE · RESULTS';
+    var metaBits = [];
+    if (rd) metaBits.push(esc((rd.divisions || []).length + ' weight classes'));
+    if (ed) {
+      metaBits.push(esc((ed.events || []).length + ' upcoming cards'));
+      metaBits.push(esc((ed.past || []).length + ' recent events'));
+    }
+    var head = fxHead({
+      back: !!s.previous,
+      kicker: ufcKicker('UFC'),
+      title: 'UFC',
+      badge: badge,
+      meta: metaBits,
+      note: 'Official UFC media rankings, every upcoming fight card and the recent results list. Open a weight class for the champion and top 15, or an event for the full bout order.'
+    });
+    var tabs = fxTabRow([['rankings', 'WEIGHT CLASSES'], ['schedule', 'UPCOMING'], ['results', 'PAST EVENTS']], tab, 'ufc-tab');
+    var body = '';
+    if (tab === 'rankings') body = ufcHubRankings(ranks);
+    else if (tab === 'schedule') body = ufcHubSchedule(events, s);
+    else body = ufcHubResults(events, s);
+    return head + tabs + '<div class="gtab-body">' + body + '</div>';
+  }
+
+  function ufcHubRankings(ranks) {
+    if (!ranks.data) {
+      return ranks.error ? fxError('Rankings unavailable: ' + ranks.error, 'ufc-retry') : '<div class="empty">Loading rankings…</div>';
+    }
+    var data = ranks.data;
+    var divs = data.divisions || [];
+    var men = divs.filter(function (d) { return d.gender !== 'women'; });
+    var women = divs.filter(function (d) { return d.gender === 'women'; });
+    function grid(list, label) {
+      if (!list.length) return '';
+      return fxSec(label) + '<div class="fx-div-grid">' + list.map(function (d) {
+        var champ = (d.fighters || []).filter(function (f) { return f.champion; })[0] || (d.fighters || [])[0] || {};
+        var photo = ufcPhotoFor(champ.name, champ.headshot);
+        return '<button class="fx-div" data-action="ufc-division" data-id="' + esc(d.id) + '" data-name="' + esc(d.name) + '">' +
+          '<span class="fx-div-top"><b>' + esc(d.name) + '</b><i class="fx-div-limit">' + esc(d.limit || '') + '</i></span>' +
+          '<span class="fx-div-champ">' + fxAvatar(champ.name, photo, 'sm') +
+            '<span><em>CHAMPION</em><b>' + esc(champ.name || 'Vacant') + '</b></span></span>' +
+          '<span class="fx-div-foot"><span>' + esc((d.fighters || []).length + ' ranked') + '</span><em>▸</em></span>' +
+        '</button>';
+      }).join('') + '</div>';
+    }
+    return '<div class="fx-note">UFC media rankings · released ' + esc(data.updated || 'date not listed') +
+      ' · ' + esc(divs.length) + ' weight classes. Tap a weight class for the champion and ranked contenders.</div>' +
+      grid(men, "MEN'S WEIGHT CLASSES") + grid(women, "WOMEN'S WEIGHT CLASSES") + ufcSourceNote();
+  }
+
+  function ufcEventCard(ev, past) {
+    var m = ev.mainEvent || {};
+    var fs = m.fighters || [];
+    var a = fs[0] || {};
+    var b = fs[1] || {};
+    var winner = past && m.winner ? m.winner.name : '';
+    var faces = fs.length ? '<span class="fx-vs-row">' +
+        '<span class="fx-vs-side' + (winner && a.name === winner ? ' win' : '') + '">' + fxAvatar(a.name, a.headshot, 'sm') +
+          '<span><b>' + esc(a.name || 'TBA') + '</b><i>' + esc(a.record || '') + '</i></span></span>' +
+        '<em class="fx-vs-tag">VS</em>' +
+        '<span class="fx-vs-side right' + (winner && b.name === winner ? ' win' : '') + '">' + fxAvatar(b.name, b.headshot, 'sm') +
+          '<span><b>' + esc(b.name || 'TBA') + '</b><i>' + esc(b.record || '') + '</i></span></span>' +
+      '</span>' : '<span class="fx-event-meta"><span>Main event to be announced</span></span>';
+    var metaBits = [];
+    if (ev.venue) metaBits.push(ev.venue);
+    if (ev.city) metaBits.push(ev.city + (ev.region ? ', ' + ev.region : ''));
+    if (ev.broadcast) metaBits.push(ev.broadcast);
+    if (ev.fightCount) metaBits.push(ev.fightCount + ' bouts');
+    return '<button class="fx-event' + (past ? ' is-past' : '') + '" data-action="ufc-event" data-id="' + esc(ev.id) + '">' +
+      '<span class="fx-event-top"><span><b class="fx-event-name">' + esc(ev.name || ev.shortName || 'UFC event') + '</b>' +
+        '<span class="fx-event-date">' + esc(ufcDate(ev.date)) + '</span></span>' +
+        '<span class="fx-event-tag' + (past ? ' is-past' : '') + '">' + (past ? 'FINAL' : 'UPCOMING') + '</span></span>' +
+      faces +
+      '<span class="fx-event-meta">' + metaBits.map(function (x) { return '<span>' + esc(x) + '</span>'; }).join('') + '</span>' +
+      '<span class="fx-event-go"><span>' + esc(m.division || 'Fight card') + '</span><span>VIEW CARD ▸</span></span>' +
+    '</button>';
+  }
+
+  function ufcHubSchedule(events, s) {
+    if (!events.data) {
+      return events.error ? fxError('Schedule unavailable: ' + events.error, 'ufc-retry') : '<div class="empty">Loading UFC schedule…</div>';
+    }
+    var list = (events.data.events || []).slice().sort(function (a, b) { return new Date(a.date) - new Date(b.date); });
+    if (!list.length) return '<div class="empty">No upcoming UFC cards listed.</div>';
+    return '<div class="fx-note">Upcoming UFC cards with the main event, date, venue and broadcaster. Open a card for every bout on the bill.</div>' +
+      '<div class="fx-event-list">' + list.map(function (ev) { return ufcEventCard(ev, false); }).join('') + '</div>' + ufcSourceNote();
+  }
+
+  function ufcHubResults(events, s) {
+    if (!events.data) {
+      return events.error ? fxError('Results unavailable: ' + events.error, 'ufc-retry') : '<div class="empty">Loading UFC results…</div>';
+    }
+    var list = (events.data.past || []).slice().sort(function (a, b) { return new Date(b.date) - new Date(a.date); });
+    if (!list.length) return '<div class="empty">No recent UFC events listed.</div>';
+    var limit = s.resultsLimit || 12;
+    var shown = list.slice(0, limit);
+    var html = '<div class="fx-note">Recent UFC events, newest first. The winner of the main event is highlighted in mint.</div>' +
+      '<div class="fx-event-list">' + shown.map(function (ev) { return ufcEventCard(ev, true); }).join('') + '</div>';
+    if (list.length > shown.length) {
+      html += '<div class="wrap fx-more"><button class="btn wide" data-action="ufc-more-results">SHOW ' + Math.min(12, list.length - shown.length) + ' MORE EVENTS</button></div>';
+    }
+    return html + ufcSourceNote();
+  }
+
+  function ufcDivisionHTML(s) {
+    var data = s.data || {};
+    var division = null;
+    if (data.divisions) division = data.divisions.filter(function (d) { return d.id === s.id; })[0] || data.divisions[0];
+    if (!division && data.id) division = data;
+    if (!division) return fxError('Weight class not found.', 'ufc-retry');
+    var fighters = division.fighters || [];
+    var champ = fighters.filter(function (f) { return f.champion; })[0] || fighters[0] || {};
+    var ranks = fighters.filter(function (f) { return !f.champion && f.rank > 0; });
+    var head = fxHead({
+      back: !!s.previous,
+      kicker: ufcKicker('UFC · WEIGHT CLASS'),
+      title: esc(String(division.name || s.name || '').toUpperCase()),
+      badge: esc(String(division.updated || data.updated || 'CURRENT RANKINGS').toUpperCase()),
+      line: esc(division.limit ? division.limit + ' limit' : ''),
+      meta: [
+        esc('Champion: ' + (champ.name || 'Vacant')),
+        esc('Top ' + ranks.length),
+        data.source ? esc(data.source) : ''
+      ]
+    });
+    var champCard = '<button class="fx-champ" data-action="ufc-fighter" data-id="' + esc(champ.id || ufcIdFor(champ.name)) + '" data-name="' + esc(champ.name || '') + '">' +
+      fxAvatar(champ.name, ufcPhotoFor(champ.name, champ.headshot), 'xl') +
+      '<span class="fx-champ-main"><em>CHAMPION</em><b>' + esc(champ.name || 'Vacant') + '</b>' +
+      '<span class="fx-champ-meta">' + esc([champ.record, champ.country].filter(Boolean).join(' · ') || 'Record not listed') + '</span>' +
+      (champ.lastOpponent ? '<span class="fx-champ-meta">Last: ' + esc([champ.lastResult, 'vs ' + champ.lastOpponent, champ.lastEvent].filter(Boolean).join(' ')) + '</span>' : '') +
+      '</span><span class="fx-champ-go">▸</span></button>';
+    var list = ranks.map(function (f) {
+      var mv = ufcMove(f.move);
+      var meta = [f.country, f.lastResult ? [f.lastResult, f.lastOpponent ? 'vs ' + f.lastOpponent : '', f.lastEvent || ''].filter(Boolean).join(' ') : '', f.streak ? 'Streak ' + f.streak : ''].filter(Boolean).join(' · ');
+      var next = f.nextEvent ? (/^\(/.test(f.nextEvent) ? 'Note: ' + f.nextEvent : 'Next: ' + f.nextEvent) : '';
+      return '<button class="fx-rank' + (f.rank <= 3 ? ' top' : '') + '" data-action="ufc-fighter" data-id="' + esc(f.id || ufcIdFor(f.name)) + '" data-name="' + esc(f.name || '') + '">' +
+        '<span class="fx-rank-no">#' + esc(f.rank) + '</span>' +
+        fxAvatar(f.name, ufcPhotoFor(f.name, f.headshot), 'md') +
+        '<span class="fx-rank-main"><b class="fx-rank-nm">' + esc(f.name || 'Name TBA') + '</b>' +
+          '<span class="fx-rank-meta">' + esc(meta || 'Ranking details not listed') + '</span>' +
+          (next ? '<span class="fx-rank-next">' + esc(next) + '</span>' : '') + '</span>' +
+        '<span class="fx-rank-side"><span class="fx-rank-rec">' + esc(f.record || '—') + '</span>' +
+          (mv.txt ? '<span class="fx-move ' + mv.cls + '">' + esc(mv.txt) + '</span>' : '') + '</span>' +
+      '</button>';
+    }).join('');
+    var body = '<div class="fx-note">UFC media rankings for <b>' + esc(division.name || '') + '</b> · released ' + esc(division.updated || data.updated || 'date not listed') +
+      '. Rank #1 is the top contender; champion is listed first.</div>' + champCard;
+    body += ranks.length ? '<div class="fx-rank-list">' + list + '</div>' : '<div class="empty">No ranked contenders listed for this weight class.</div>';
+    body += '<div class="fx-credit">Source: <a href="' + esc(data.sourceUrl || 'https://en.wikipedia.org/wiki/UFC_rankings') + '" target="_blank" rel="noopener">UFC media rankings</a> · fighter files from ESPN.</div>';
+    return head + '<div class="gtab-body">' + body + '</div>';
+  }
+
+  function ufcFaceBtn(f, cls, win) {
+    f = f || {};
+    return '<button class="fx-face ' + cls + (win ? ' is-win' : '') + '" data-action="ufc-fighter" data-id="' + esc(f.id || '') + '" data-name="' + esc(f.name || '') + '">' +
+      fxAvatar(f.name, ufcPhotoFor(f.name, f.headshot), 'lg') +
+      '<b class="fx-face-nm">' + esc(f.name || 'TBA') + '</b>' +
+      (f.record ? '<span class="fx-face-rec">' + esc(f.record) + '</span>' : '') +
+    '</button>';
+  }
+
+  function ufcEventHTML(s) {
+    var ev = s.data;
+    if (!ev) return fxHead({ back: !!s.previous, kicker: ufcKicker('UFC · FIGHT CARD'), title: 'UFC' }) + fxError('Event not found.', 'ufc-hub');
+    var m = ev.mainEvent || {};
+    var mf = m.fighters || [];
+    var faces = '';
+    if (mf.length >= 2) {
+      faces = ufcFaceBtn(mf[0], 'a', ev.state === 'post' && mf[0].winner) + '<em class="fx-vs">' + (ev.state === 'post' ? 'DEF.' : 'VS') + '</em>' + ufcFaceBtn(mf[1], 'b', ev.state === 'post' && mf[1].winner);
+    } else {
+      faces = '<span class="fx-face solo">' + fxAvatar(ev.shortName || 'UFC', '', 'lg') + '<b class="fx-face-nm">Card to be announced</b></span>';
+    }
+    var badge = ev.state === 'in' ? 'LIVE' : ev.state === 'post' ? 'FINAL' : 'UPCOMING · ' + String(fxStamp(ev.date)).toUpperCase();
+    var lineBits = [];
+    if (m.division) lineBits.push(m.division);
+    if (ev.state === 'post' && m.winner && m.winner.name) lineBits.push('Main event: ' + m.winner.name + ' wins');
+    else if (ev.state === 'pre' && mf.length >= 2) lineBits.push('Main event');
+    var metaBits = [];
+    metaBits.push(esc(ufcDate(ev.date)));
+    if (ev.venue) metaBits.push(esc(ev.venue));
+    if (ev.city) metaBits.push(esc(ev.city + (ev.region ? ', ' + ev.region : '')));
+    if (ev.broadcast) metaBits.push(esc(ev.broadcast));
+    metaBits.push(esc((ev.fights || []).length + ' bouts'));
+    var head = fxHead({
+      back: !!s.previous,
+      kicker: ufcKicker('UFC · FIGHT CARD'),
+      title: esc(String(ev.name || ev.shortName || 'UFC EVENT').toUpperCase()),
+      badge: esc(badge),
+      faces: faces,
+      line: esc(lineBits.join(' · ')),
+      meta: metaBits
+    });
+    var fights = ev.fights || [];
+    if (!fights.length) return head + '<div class="empty">No fights listed on this card yet.</div>';
+    var list = fights.map(function (f) {
+      var fs = f.fighters || [];
+      var a = fs[0] || {};
+      var b = fs[1] || {};
+      var isFinal = f.state === 'post';
+      var isLive = f.state === 'in';
+      var tag = isLive ? 'LIVE' : isFinal ? 'FINAL' : 'UPCOMING';
+      var mmeta = [];
+      if (isFinal || isLive) {
+        if (f.status) mmeta.push(f.status);
+        if (f.round) mmeta.push('Round ' + f.round);
+        if (f.clock && f.clock !== '-') mmeta.push(f.clock);
+      } else {
+        if (f.date) mmeta.push(ufcDate(f.date));
+        if (f.broadcast) mmeta.push(f.broadcast);
+      }
+      var vs = fs.length >= 2 ?
+        '<span class="fx-vs-row">' +
+          '<span class="fx-vs-side' + (isFinal && a.winner ? ' win' : '') + '">' + fxAvatar(a.name, a.headshot, 'sm') +
+            '<span><b>' + esc(a.name || 'TBA') + '</b><i>' + esc(a.record || 'Record TBA') + '</i></span></span>' +
+          '<em class="fx-vs-tag">VS</em>' +
+          '<span class="fx-vs-side right' + (isFinal && b.winner ? ' win' : '') + '">' + fxAvatar(b.name, b.headshot, 'sm') +
+            '<span><b>' + esc(b.name || 'TBA') + '</b><i>' + esc(b.record || 'Record TBA') + '</i></span></span>' +
+        '</span>' : '<span class="fx-event-meta"><span>Fighters to be announced</span></span>';
+      return '<button class="fx-bout" data-action="ufc-fight" data-id="' + esc(f.id) + '" data-event="' + esc(f.eventId || ev.id) + '">' +
+        '<span class="fx-bout-top"><span class="fx-bout-div">' + esc(f.division || 'Bout') + '</span>' +
+          '<span class="fx-bout-tag' + (isLive ? ' is-live' : '') + '">' + esc(tag) + '</span></span>' +
+        vs +
+        (mmeta.length ? '<span class="fx-bout-meta">' + esc(mmeta.join(' · ')) + '</span>' : '') +
+      '</button>';
+    }).join('');
+    return head + fxSec('FIGHT CARD') + '<div class="fx-bout-list">' + list + '</div>' +
+      '<div class="fx-credit">Card and results from ESPN' + (ev.state === 'post' && s.previous ? ' · tap any bout for the fight file' : '') + '.</div>';
+  }
+
+  function ufcHistRow(h, asOpponent) {
+    var meta = [fxStamp(h.date), h.event || '', h.titleFight ? 'Title fight' : ''].filter(Boolean).join(' · ');
+    var name = asOpponent ? h.opponent : h.opponent;
+    return '<button class="fx-hist" data-action="ufc-fighter" data-id="' + esc(h.opponentId || '') + '" data-name="' + esc(name || '') + '">' +
+      fxResChip(h.result) +
+      fxAvatar(name, ufcPhotoFor(name, h.opponentHeadshot), 'sm') +
+      '<span class="fx-hist-main"><b class="fx-hist-nm">vs ' + esc(name || 'Opponent') + '</b><span class="fx-hist-meta">' + esc(meta || 'Event details not listed') + '</span></span>' +
+      '<span class="fx-hist-go">▸</span>' +
+    '</button>';
+  }
+
+  function ufcFighterHTML(s) {
+    if (s.error && s.data) {
+      var errHead = fxHead({ back: !!s.previous, kicker: ufcKicker('UFC · FIGHTER'), title: esc(String(s.name || (s.data && s.data.name) || 'FIGHTER').toUpperCase()) });
+      return errHead + fxError('Could not load fighter: ' + s.error, 'ufc-retry');
+    }
+    var f = s.data || {};
+    var head = fxHead({
+      back: !!s.previous,
+      kicker: ufcKicker('UFC · ' + (f.division || 'FIGHTER')),
+      title: esc(String(f.name || s.name || 'FIGHTER').toUpperCase()),
+      badge: esc(f.record || 'UFC FIGHTER'),
+      faces: '<span class="fx-face solo">' + fxAvatar(f.name || s.name, ufcPhotoFor(f.name || s.name, f.headshot), 'xl') +
+        (f.nickname ? '<b class="fx-face-nm">“' + esc(f.nickname) + '”</b>' : '') + '</span>',
+      line: esc([f.division, f.country].filter(Boolean).join(' · ')),
+      meta: [
+        f.age ? esc(f.age + ' years') : '',
+        f.stance ? esc(f.stance) : '',
+        f.height ? esc('Height ' + f.height) : '',
+        f.reach ? esc('Reach ' + f.reach) : ''
+      ],
+      note: f.active === false ? 'ESPN lists this fighter as inactive.' : ''
+    });
+    var tab = s.ftab || 'history';
+    var tabs = fxTabRow([['history', 'FIGHT HISTORY'], ['upcoming', 'UPCOMING'], ['profile', 'PROFILE']], tab, 'ufc-tab');
+    var body = '';
+    if (tab === 'history') {
+      var hist = f.history || [];
+      body = hist.length ? '<div class="fx-hist-list">' + hist.map(function (h) { return ufcHistRow(h); }).join('') + '</div>'
+        : '<div class="empty">No UFC fights listed for this athlete yet.</div>';
+      body += '<div class="fx-credit">Fight history from ESPN · ' + esc(hist.length) + ' bouts listed · tap a bout for its full fight file.</div>';
+    } else if (tab === 'upcoming') {
+      if (f.upcoming && f.upcoming.fight) {
+        var up = f.upcoming;
+        var uf = up.fight;
+        var ufs = uf.fighters || [];
+        var ua = ufs[0] || {};
+        var ub = ufs[1] || {};
+        var um = [];
+        if (uf.date) um.push(ufcDate(uf.date));
+        if (uf.division) um.push(uf.division);
+        if (uf.status) um.push(uf.status);
+        body = '<div class="fx-card">' + fxCardHead('NEXT FIGHT', up.event || 'UFC') +
+          '<div class="fx-card-pad"><button class="fx-bout" data-action="ufc-fight" data-id="' + esc(uf.id) + '" data-event="' + esc(uf.eventId || up.eventId) + '">' +
+            '<span class="fx-vs-row">' +
+              '<span class="fx-vs-side">' + fxAvatar(ua.name, ua.headshot, 'sm') + '<span><b>' + esc(ua.name || 'TBA') + '</b><i>' + esc(ua.record || '') + '</i></span></span>' +
+              '<em class="fx-vs-tag">VS</em>' +
+              '<span class="fx-vs-side right">' + fxAvatar(ub.name, ub.headshot, 'sm') + '<span><b>' + esc(ub.name || 'TBA') + '</b><i>' + esc(ub.record || '') + '</i></span></span>' +
+            '</span>' +
+            (um.length ? '<span class="fx-bout-meta">' + esc(um.join(' · ')) + '</span>' : '') +
+          '</button></div></div>';
+      } else {
+        body = '<div class="empty">No upcoming fight listed for ' + esc(f.name || 'this fighter') + ' by ESPN.</div>';
+      }
+      if (f.scheduleError) body += '<div class="fx-note">The upcoming schedule feed did not answer; try again shortly.</div>';
+    } else {
+      var facts = [
+        ['Record', f.record || ''],
+        ['Division', f.division || ''],
+        ['Nickname', f.nickname || ''],
+        ['Country', f.country || ''],
+        ['Age', f.age != null ? String(f.age) : ''],
+        ['Height', f.height || ''],
+        ['Weight', f.weight || ''],
+        ['Reach', f.reach || ''],
+        ['Stance', f.stance || ''],
+        ['Date of birth', f.dob || ''],
+        ['KO/TKO record', f.ko || ''],
+        ['Submission record', f.sub || ''],
+        ['Active', f.active === false ? 'No' : (f.active === true ? 'Yes' : '')],
+        ['ESPN id', f.id || '']
+      ];
+      body = '<div class="fx-card">' + fxCardHead('FIGHTER PROFILE', 'ESPN') + fxFacts(facts) + '</div>';
+      body += '<div class="fx-credit">Profile and record from ESPN · official ranking position is on the weight-class page.</div>';
+    }
+    return head + tabs + '<div class="gtab-body">' + body + '</div>';
+  }
+
+  function ufcFormCard(fighter, currentId) {
+    var name = fighter.name || 'Fighter';
+    var hist = (fighter.history || []).filter(function (h) { return String(h.id) !== String(currentId); }).slice(0, 5);
+    var rows = hist.length ? hist.map(function (h) {
+      return '<button class="fx-hist" data-action="ufc-fighter" data-id="' + esc(h.opponentId || '') + '" data-name="' + esc(h.opponent || '') + '">' +
+        fxResChip(h.result) +
+        fxAvatar(h.opponent, ufcPhotoFor(h.opponent, h.opponentHeadshot), 'sm') +
+        '<span class="fx-hist-main"><b class="fx-hist-nm">vs ' + esc(h.opponent || 'Opponent') + '</b>' +
+        '<span class="fx-hist-meta">' + esc([fxStamp(h.date), h.event || '', h.titleFight ? 'Title fight' : ''].filter(Boolean).join(' · ')) + '</span></span>' +
+        '<span class="fx-hist-go">▸</span></button>';
+    }).join('') : '<div class="empty">No earlier fights listed for ' + esc(name) + '.</div>';
+    return '<div class="fx-card">' + fxCardHead('RECENT FORM', name) +
+      '<div class="fx-hist-list">' + rows + '</div></div>';
+  }
+
+  function ufcFightHTML(s) {
+    if (s.error && s.data) {
+      var errHead = fxHead({ back: !!s.previous, kicker: ufcKicker('UFC · BOUT'), title: 'BOUT' });
+      return errHead + fxError('Could not load fight: ' + s.error, 'ufc-retry');
+    }
+    var f = s.data || {};
+    var fs = f.fighters || [];
+    var a = fs[0] || {};
+    var b = fs[1] || {};
+    var isPost = f.state === 'post';
+    var isLive = f.state === 'in';
+    var winner = isPost ? (a.winner ? a : (b.winner ? b : null)) : null;
+    var loser = winner === a ? b : (winner === b ? a : null);
+    var badge = isLive ? 'LIVE' : isPost ? 'FINAL' : 'UPCOMING' + (f.date ? ' · ' + String(fxStamp(f.date)).toUpperCase() : '');
+    var faces = ufcFaceBtn(a, 'a', isPost && !!a.winner) + '<em class="fx-vs">' + (isPost && winner ? 'DEF.' : 'VS') + '</em>' + ufcFaceBtn(b, 'b', isPost && !!b.winner);
+    var lineBits = [];
+    if (isPost) {
+      if (winner && loser) lineBits.push(winner.name + ' def. ' + loser.name);
+      else if (/draw/i.test(String(f.status || ''))) lineBits.push('Draw');
+      else lineBits.push(f.status || 'Final');
+      if (f.method) lineBits.push(f.method);
+      if (f.round) lineBits.push('Round ' + f.round);
+      if (f.clock) lineBits.push(f.clock);
+    } else {
+      if (f.date) lineBits.push(ufcDate(f.date));
+      if (f.venue) lineBits.push(f.venue);
+    }
+    var metaBits = [];
+    if (f.event) metaBits.push(esc(f.event));
+    if (isPost) {
+      if (f.division) metaBits.push(esc(f.division));
+      if (f.venue) metaBits.push(esc(f.venue));
+    } else {
+      if (f.division) metaBits.push(esc(f.division));
+    }
+    var head = fxHead({
+      back: !!s.previous,
+      kicker: ufcKicker('UFC · ' + (f.division || 'BOUT')),
+      title: esc([a.name || 'TBA', b.name || 'TBA'].join(' vs ').toUpperCase()),
+      badge: esc(badge),
+      live: isLive,
+      faces: faces,
+      line: esc(lineBits.join(' · ')),
+      meta: metaBits
+    });
+    var tab = s.rtab || 'matchup';
+    var tabs = fxTabRow([['matchup', 'MATCHUP'], ['form', 'FORM'], ['stats', 'FIGHT STATS']], tab, 'ufc-tab');
+    var body = '';
+    if (tab === 'matchup') {
+      if (isPost) {
+        body += '<div class="fx-card">' + fxCardHead('RESULT', f.status || 'Final') +
+          fxFacts([
+            ['Winner', winner ? winner.name : (/draw/i.test(String(f.status || '')) ? 'Draw' : (f.status || ''))],
+            ['Method', f.method || ''],
+            ['Round', f.round ? 'Round ' + f.round : ''],
+            ['Time', f.clock || ''],
+            ['Division', f.division || ''],
+            ['Event', f.event || ''],
+            ['Venue', f.venue || '']
+          ]) + '</div>';
+      } else {
+        body += '<div class="fx-card">' + fxCardHead('BOUT INFO', isLive ? 'LIVE' : 'SCHEDULED') +
+          fxFacts([
+            ['Date', f.date ? ufcDate(f.date) : ''],
+            ['Event', f.event || ''],
+            ['Venue', f.venue || ''],
+            ['Division', f.division || ''],
+            ['Round', isLive && f.round ? 'Round ' + f.round : ''],
+            ['Clock', isLive ? (f.clock || '') : '']
+          ]) + '</div>';
+      }
+      body += fxTapeCard([
+        fxTapeRow('Record', a.record || '', b.record || ''),
+        fxTapeRow('Nickname', a.nickname || '', b.nickname || ''),
+        fxTapeRow('Country', a.country || '', b.country || ''),
+        fxTapeRow('Height', a.height || '', b.height || ''),
+        fxTapeRow('Weight', a.weight || '', b.weight || ''),
+        fxTapeRow('Reach', a.reach || '', b.reach || ''),
+        fxTapeRow('Stance', a.stance || '', b.stance || ''),
+        fxTapeRow('Age', a.age != null ? String(a.age) : '', b.age != null ? String(b.age) : '')
+      ]);
+      if (!a.record && !b.record) body += '<div class="empty">Fighter profiles are not listed for this bout yet.</div>';
+    } else if (tab === 'form') {
+      body = ufcFormCard(a, f.id) + ufcFormCard(b, f.id);
+    } else {
+      var sa = a.stats || [];
+      var sb = b.stats || [];
+      if (f.state === 'pre' || (!sa.length && !sb.length)) {
+        body = '<div class="empty">Fight statistics appear here after the bout is completed.</div>';
+      } else {
+        var mapB = {};
+        sb.forEach(function (st) { mapB[st.key] = st; });
+        var seen = {};
+        var rows = [];
+        function addStat(st, other) {
+          if (!st || !st.key || seen[st.key]) return;
+          seen[st.key] = true;
+          var v1 = st.value == null ? '' : String(st.value);
+          var v2 = other && other.value != null ? String(other.value) : '';
+          if (v1 === '' && v2 === '') return;
+          var label = st.label || (other && other.label) || st.key;
+          rows.push('<div class="fx-tape-row fx-stat-row"><span class="fx-tape-a">' + esc(v1 || '—') + '</span>' +
+            '<span class="fx-tape-k">' + esc(label) + '</span>' +
+            '<span class="fx-tape-b">' + esc(v2 || '—') + '</span></div>');
+        }
+        sa.forEach(function (st) { addStat(st, mapB[st.key]); });
+        sb.forEach(function (st) { if (!seen[st.key]) addStat(st, null); });
+        body = '<div class="fx-card">' + fxCardHead('FIGHT STATS', 'ESPN') +
+          '<div class="fx-stat-legend"><span class="a">' + esc(a.name || 'Fighter A') + '</span><span class="b">' + esc(b.name || 'Fighter B') + '</span></div>' +
+          '<div class="fx-tape">' + rows.join('') + '</div></div>';
+        if (a.stats && b.stats) {
+          body += '<div class="fx-note">Per-fight statistics from ESPN. Values are listed in the same order as the official scorecard; dashes mean the feed did not list that value.</div>';
+        }
+      }
+    }
+    return head + tabs + '<div class="gtab-body">' + body + '</div>';
   }
 
   /* ------------------------------------------------------------- LEAGUE SHEET */
@@ -5130,14 +9352,426 @@
     var leagueBoard = DK.store.byLeague[id];
     var unavailable = leagueBoard && (leagueBoard.offset === 'error' || leagueBoard.offset === 'slow');
     var body = evs.length
-      ? '<div class="box-grid tight">' + evs.map(function (ev) { return boardGameBox(ev, id); }).join('') + '</div>'
+      ? '<div class="box-grid lg-games">' + evs.map(function (ev) { return boardGameBox(ev, id); }).join('') + '</div>'
       : '<div class="empty">' + (unavailable ? 'Could not load ' + esc(L.name) + ' games. Please try again.'
         : 'No games posted for ' + esc(L.name) + ' right now.') + '</div>';
 
+    /* A soccer tile shows its table place, so the sheet asks for the table if
+       this is the first time the league is opened in the session. */
+    if (id === 'soccer' && !DK.store.standings[id]) {
+      DK.loadStandings(id).then(function () {
+        if (state.sheet && state.sheet.type === 'league' && state.sheet.id === id) openLeague(id);
+      }).catch(function () {});
+    }
+
+    if (id === 'cfb') {
+      body = '<div class="wrap" style="padding:10px 14px 0"><button class="btn wide cfp-cta" ' +
+        'data-action="open-bracket">COLLEGE FOOTBALL PLAYOFF BRACKET ▸</button></div>' + body;
+    }
+
     body += '<div class="wrap" style="margin-top:12px"><button class="btn wide primary" data-action="league-today" data-v="' +
-      esc(id) + '">OPEN ON THE TODAY BOARD</button></div>';
+      esc(id) + '">OPEN ON THE TODAY BOARD</button></div>' +
+      '<div class="wrap" style="margin-top:8px"><button class="btn wide" data-action="open-divisions" data-league="' +
+      esc(id) + '">' + esc(divisionButtonLabel(id)) + '</button></div>';
     state.sheet = { type: 'league', id: id };
     openSheet(shell(leagueLogo(id, 'chip') + esc(L.name), esc(L.label) + ' · ' + evs.length + ' games', body));
+  }
+
+  /* ------------------------------------------------- TEAMS & DIVISIONS SHEET */
+  /* The standings feed stops at the conference level, so a conference is split
+     with the static DIVISIONS table. College feeds already send one group per
+     conference, and soccer sends one league table, so those sports read their
+     groups straight from the feed and need no table of their own. */
+  function divisionButtonLabel(league) {
+    if (league === 'soccer') return 'ALL CLUBS & TABLE';
+    if (league === 'cbb' || league === 'cfb') return 'TEAMS & CONFERENCES';
+    return 'TEAMS & DIVISIONS';
+  }
+
+  /* Names arrive from three places (the static table, the live board and the
+     standings feed), so compare them with punctuation and case removed. */
+  function divKey(v) {
+    return String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  }
+
+  function divisionTeamIndex(league) {
+    var idx = {};
+    function put(team, stats) {
+      if (!team) return;
+      var keys = [team.full, team.name, team.abbr];
+      for (var i = 0; i < keys.length; i++) {
+        var key = divKey(keys[i]);
+        if (!key) continue;
+        var cur = idx[key];
+        /* A team on today's board arrives with no record. Keep that hit, but
+           let a later standings row fill the record in. */
+        if (!cur) idx[key] = { team: team, stats: stats || null };
+        else if (stats && !cur.stats) cur.stats = stats;
+      }
+    }
+    (DK.store.events || []).forEach(function (e) {
+      if (league && e.league !== league) return;
+      put(e.away, null);
+      put(e.home, null);
+    });
+    ((DK.store.standings || {})[league] || []).forEach(function (g) {
+      (g.rows || []).forEach(function (r) { put(r.team, r.stats); });
+    });
+    return idx;
+  }
+
+  function divisionRecord(st) {
+    if (!st) return '';
+    var w = String(st.wins == null ? '' : st.wins).trim();
+    var l = String(st.losses == null ? '' : st.losses).trim();
+    if (w !== '' && l !== '') return w + '-' + l;
+    if (w !== '') return w + ' W';
+    if (l !== '') return l + ' L';
+    var pts = String(st.points == null ? '' : st.points).trim();
+    return pts !== '' ? pts + ' PTS' : '';
+  }
+
+  /* A team's own colour, used for the box stripe and glow. Anything that is
+     not a plain hex value is dropped so a feed value can never break the style. */
+  function teamTint(t) {
+    var c = t && t.color ? String(t.color) : '';
+    if (!/^#[0-9a-fA-F]{6}$/.test(c)) return '';
+    /* The API uses this cyan when the feed sends no team colour, so it means
+       "unknown" here and the box gets its own colour from the abbreviation. */
+    if (c.toLowerCase() === '#22e1ff') return '';
+    /* A near-black team colour (Nets black, Raiders black) would be invisible
+       on a near-black panel, so it is blended towards white. */
+    var r = parseInt(c.substr(1, 2), 16), g = parseInt(c.substr(3, 2), 16), b = parseInt(c.substr(5, 2), 16);
+    if (Math.max(r, g, b) > 84) return c;
+    function lift(v) { return Math.round(v + (255 - v) * 0.42); }
+    return 'rgb(' + lift(r) + ', ' + lift(g) + ', ' + lift(b) + ')';
+  }
+
+  /* The standings feed only sends a colour for some teams. The rest get a
+     stable colour of their own from the abbreviation, so every box still has
+     its own stripe instead of a wall of one accent. */
+  function tintFromAbbr(abbr) {
+    var s = String(abbr || '?');
+    var h = 0;
+    for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360;
+    return 'hsl(' + h + ', 62%, 46%)';
+  }
+
+  /* One team as a box in the grid: mark and record on top, short name under it,
+     and the way into the team page at the bottom. Same box language as the
+     player and team grids elsewhere in the app. */
+  function divisionTeamBox(league, entry, idx, focusId) {
+    var full = entry[0], abbr = entry[1];
+    var hit = idx[divKey(full)] || idx[divKey(abbr)] || null;
+    var team = hit ? hit.team : null;
+    var shownAbbr = (team && team.abbr) || abbr;
+    var rec = hit ? divisionRecord(hit.stats) : '';
+    var name = (team && team.name) || full;
+    var fullName = (team && (team.full || team.name)) || full;
+    var mark = logoImg(team ? team.logo : null, 'tbox-logo', shownAbbr);
+    var you = !!(focusId && team && String(team.id) === String(focusId));
+
+    /* A team that is not on today's board and not in the standings feed keeps
+       its name and mark, but the box is not a link because there is no id. */
+    if (!team || !team.id) {
+      return '<span class="tbox is-plain">' +
+        '<span class="tbox-top">' + mark + '</span>' +
+        '<span class="tbox-name">' + esc(name) + '</span>' +
+        '<span class="tbox-meta">' + esc(shownAbbr) + '</span>' +
+        '<span class="tbox-go">NO FEED</span></span>';
+    }
+    return '<button class="tbox' + (you ? ' is-you' : '') + '" style="--tc:' +
+        esc(teamTint(team) || tintFromAbbr(shownAbbr)) +
+        '" data-action="open-team" data-league="' + esc(league) +
+        '" data-id="' + esc(team.id) + '" data-abbr="' + esc(shownAbbr) + '" data-name="' + esc(fullName) + '">' +
+      '<span class="tbox-top">' + mark +
+        (rec ? '<span class="tbox-rec">' + esc(rec) + '</span>' : '') + '</span>' +
+      '<span class="tbox-name">' + esc(name) + '</span>' +
+      '<span class="tbox-meta">' + esc(shownAbbr) + '</span>' +
+      '<span class="tbox-go">' + (you ? 'THIS TEAM' : 'TEAM PAGE ▸') + '</span></button>';
+  }
+
+  function divisionFeedBox(league, row, focusId) {
+    var team = (row && row.team) || {};
+    var rec = divisionRecord(row && row.stats);
+    var name = team.name || team.full || '—';
+    var you = !!(focusId && team.id && String(team.id) === String(focusId));
+    var mark = logoImg(team.logo, 'tbox-logo', team.abbr);
+    if (!team.id) {
+      return '<span class="tbox is-plain">' +
+        '<span class="tbox-top">' + mark + '</span>' +
+        '<span class="tbox-name">' + esc(name) + '</span>' +
+        '<span class="tbox-meta">' + esc(team.abbr || '') + '</span>' +
+        '<span class="tbox-go">NO FEED</span></span>';
+    }
+    return '<button class="tbox' + (you ? ' is-you' : '') + '" style="--tc:' +
+        esc(teamTint(team) || tintFromAbbr(team.abbr)) +
+        '" data-action="open-team" data-league="' + esc(league) +
+        '" data-id="' + esc(team.id) + '" data-abbr="' + esc(team.abbr) + '" data-name="' + esc(name) + '">' +
+      '<span class="tbox-top">' + mark +
+        (rec ? '<span class="tbox-rec">' + esc(rec) + '</span>' : '') + '</span>' +
+      '<span class="tbox-name">' + esc(name) + '</span>' +
+      '<span class="tbox-meta">' + esc(team.abbr || '') + '</span>' +
+      '<span class="tbox-go">' + (you ? 'THIS TEAM' : 'TEAM PAGE ▸') + '</span></button>';
+  }
+
+  function openDivisions(league, focusId) {
+    state.sheet = { type: 'divisions', league: league, id: focusId || '', loading: !DK.store.standings[league] };
+    renderDivisions();
+    if (DK.store.standings[league]) return;
+    DK.loadStandings(league).then(function () {
+      if (!state.sheet || state.sheet.type !== 'divisions' || state.sheet.league !== league) return;
+      state.sheet.loading = false;
+      renderDivisions();
+    }).catch(function () {
+      if (!state.sheet || state.sheet.type !== 'divisions' || state.sheet.league !== league) return;
+      state.sheet.loading = false;
+      state.sheet.error = true;
+      renderDivisions();
+    });
+  }
+
+  function renderDivisions() {
+    var s = state.sheet;
+    if (!s || s.type !== 'divisions') return;
+    var L = lgOf(s.league);
+    var table = DIVISIONS[s.league] || null;
+    var groups = DK.store.standings[s.league] || [];
+    var idx = divisionTeamIndex(s.league);
+    var body = '';
+
+    if (table) {
+      body = table.map(function (conf) {
+        var total = 0;
+        conf.divisions.forEach(function (dv) { total += dv.teams.length; });
+        return '<div class="dv-conf">' +
+            '<div class="dv-conf-head"><h3 class="dv-conf-name">' + esc(conf.name) + '</h3>' +
+              '<span class="dv-conf-meta">' + total + ' TEAMS · ' + conf.divisions.length + ' DIVISIONS</span></div>' +
+            conf.divisions.map(function (dv) {
+              return '<div class="dv-div"><div class="dv-div-head">' +
+                  '<span class="dv-div-name">' + esc(dv.name) + '</span>' +
+                  '<span class="dv-div-n">' + dv.teams.length + '</span></div>' +
+                '<div class="dv-grid">' +
+                dv.teams.map(function (t) { return divisionTeamBox(s.league, t, idx, s.id); }).join('') +
+                '</div>' +
+              '</div>';
+            }).join('') +
+          '</div>';
+      }).join('') +
+      '<div class="wrap" style="margin-top:2px"><p class="muted" style="font-size:10px;line-height:1.5">' +
+        'Conference and division membership comes from the league alignment in the app. ' +
+        'Records and marks come from the live standings feed when it has the team.</p></div>';
+    } else if (groups.length) {
+      body = groups.map(function (g) {
+        var rows = g.rows || [];
+        return '<div class="dv-div" style="margin-top:10px"><div class="dv-div-head">' +
+            '<span class="dv-div-name">' + esc(g.name || 'Group') + '</span>' +
+            '<span class="dv-div-n">' + rows.length + '</span></div>' +
+          '<div class="dv-grid">' + rows.map(function (r) { return divisionFeedBox(s.league, r, s.id); }).join('') + '</div>' +
+        '</div>';
+      }).join('');
+    } else if (s.loading) {
+      body = '<div class="skeleton-row"><span></span><span></span><span></span></div>';
+    } else {
+      body = '<div class="empty">Could not load the ' + esc(L.name) + ' team list.<br>' +
+        '<button class="btn sm" style="margin-top:10px" data-action="open-divisions" data-league="' + esc(s.league) + '">TRY AGAIN</button></div>';
+    }
+
+    openSheet(shell(esc(L.name), esc(L.label), body));
+
+    /* Opened from a team page, bring that team's row into view instead of
+       leaving the reader at the top of a long list. */
+    if (s.id) {
+      /* Wait one frame so the sheet has its final height before it scrolls. */
+      requestAnimationFrame(function () {
+        var b = sheetRoot.querySelector('.sheet-body');
+        var you = sheetRoot.querySelector('.tbox.is-you');
+        if (!b || !you) return;
+        b.scrollTop = Math.max(0, you.getBoundingClientRect().top - b.getBoundingClientRect().top +
+          b.scrollTop - (b.clientHeight / 2));
+      });
+    }
+  }
+
+  /* ------------------------------------------------------- CFP BRACKET SHEET */
+  /* The bracket comes from the postseason scoreboard: every playoff game names
+     its round in the note headline, and a game that waits on an earlier result
+     arrives with a TBD team. Each box opens that game's own sheet. */
+  /* College Football Playoff tree. Seeds 1 to 4 go straight to the
+     quarterfinals, so the first round feeds the lower row of a quarterfinal
+     box. Everything is placed in one canvas, and lines join each game to the
+     round it feeds, so the whole bracket is visible at once. */
+  var CFP_QF_ORDER = [4, 1, 3, 2];              /* quarterfinal seeds, top to bottom */
+  var CFP_QF_FIRST = { 4: 5, 1: 8, 3: 6, 2: 7 }; /* first-round game that feeds it */
+  var CFP_ROW_H = 22, CFP_PAD = 4, CFP_GAP = 26;
+  var CFP_BOX_H = CFP_ROW_H * 2 + CFP_PAD * 2;
+  var CFP_ROUND_H = CFP_BOX_H + CFP_GAP;
+  var CFP_COL = {
+    first: { left: 0, width: 27 },
+    qf: { left: 30, width: 27 },
+    sf: { left: 60, width: 18.5 },
+    fin: { left: 81.5, width: 18.5 }
+  };
+
+  function cfpSeedRow(t, showScore) {
+    var known = !!(t && t.known);
+    /* An unknown slot shows only the word TBD: a seed chip and a question-mark
+       badge in a 70px box pushed the word itself into an ellipsis. */
+    var mark = known ? logoImg(t.logo, 'cfp-logo', t.abbr) : '';
+    var scored = !!(showScore && known && t.score != null && t.score !== '');
+    var cls = 'cfp-row' + (known && t.winner ? ' is-win' : '') +
+      (scored && !t.winner ? ' is-loss' : '');
+    return '<span class="' + cls + '"' + (known ? ' style="--tr:' + matchupTint(t) + '"' : '') + '>' +
+      (known && t.seed ? '<i class="cfp-seed">' + esc(String(t.seed)) + '</i>'
+        : (known ? '<i class="cfp-seed is-none">·</i>' : '')) +
+      mark +
+      '<b' + (known ? '' : ' class="cfp-tbd-name"') + '>' + esc(known ? (t.abbr || t.name || '') : 'TBD') + '</b>' +
+      (scored ? '<em>' + esc(t.score) + '</em>' : '') +
+    '</span>';
+  }
+
+  function cfpNode(g, top, col) {
+    var style = 'top:' + top + 'px;left:' + col.left + '%;width:' + col.width + '%';
+    var teams = (g && g.teams ? g.teams : []).slice(0, 2);
+    while (teams.length < 2) teams.push(null);
+    if (!g) {
+      return '<span class="cfp-node is-empty" style="' + style + '">' +
+        cfpSeedRow(null) + cfpSeedRow(null) + '</span>';
+    }
+    var live = g.state === 'in';
+    var name = teams.map(function (t) { return t && t.known ? t.abbr : 'TBD'; }).join(' @ ');
+    return '<button class="cfp-node' + (live ? ' is-live' : '') + '" style="' + style +
+      '" data-action="open-game" data-game="' + esc(g.id) + '" data-league="cfb" data-gtab="stats"' +
+      ' data-name="' + esc(name) + '">' +
+      cfpSeedRow(teams[0], live || g.state === 'post') +
+      cfpSeedRow(teams[1], live || g.state === 'post') + '</button>';
+  }
+
+  /* An elbow line: out of the feeder, across to the middle of the gap, down or
+     up to the target row, then into the next box. */
+  function cfpWire(x1, y1, x2, y2) {
+    var mid = Math.round(((x1 + x2) / 2) * 100) / 100;
+    return '<polyline points="' + x1 + ',' + y1 + ' ' + mid + ',' + y1 + ' ' +
+      mid + ',' + y2 + ' ' + x2 + ',' + y2 + '"/>';
+  }
+
+  function cfpTree(d) {
+    var rounds = {};
+    (d.rounds || []).forEach(function (r) { rounds[r.key] = r.games || []; });
+    var first = rounds.first || [];
+    var qf = rounds.quarter || [];
+    var sf = rounds.semi || [];
+    var fin = (rounds.final || [])[0] || null;
+    if (!qf.length && !first.length) return '';
+
+    var qfBySeed = {}, firstBySeed = {};
+    qf.forEach(function (g) {
+      (g.teams || []).forEach(function (t) { if (t.seed && !qfBySeed[t.seed]) qfBySeed[t.seed] = g; });
+    });
+    first.forEach(function (g) {
+      (g.teams || []).forEach(function (t) { if (t.seed && !firstBySeed[t.seed]) firstBySeed[t.seed] = g; });
+    });
+
+    var qfNodes = CFP_QF_ORDER.map(function (seed, i) { return qfBySeed[seed] || qf[i] || null; });
+    var firstNodes = CFP_QF_ORDER.map(function (seed, i) {
+      return firstBySeed[CFP_QF_FIRST[seed]] || first[i] || null;
+    });
+
+    var ROW1 = CFP_PAD + CFP_ROW_H / 2;                /* 15: upper team of a box */
+    var ROW2 = CFP_PAD + CFP_ROW_H + CFP_ROW_H / 2;    /* 37: lower team of a box */
+    function qTop(i) { return i * CFP_ROUND_H; }
+    function qCenter(i) { return qTop(i) + CFP_BOX_H / 2; }
+    function fTop(i) { return qTop(i) + ROW2 - CFP_BOX_H / 2; }
+    function sTop(j) { return (qCenter(j * 2) + qCenter(j * 2 + 1)) / 2 - CFP_BOX_H / 2; }
+    var finTop = (sTop(0) + sTop(1)) / 2;
+
+    var html = '';
+    var i;
+    for (i = 0; i < 4; i += 1) {
+      if (firstNodes[i]) html += cfpNode(firstNodes[i], fTop(i), CFP_COL.first);
+      if (qfNodes[i]) html += cfpNode(qfNodes[i], qTop(i), CFP_COL.qf);
+    }
+    for (i = 0; i < 2; i += 1) {
+      if (sf[i]) html += cfpNode(sf[i], sTop(i), CFP_COL.sf);
+    }
+    if (fin) html += cfpNode(fin, finTop, CFP_COL.fin);
+
+    var wires = '';
+    for (i = 0; i < 4; i += 1) {
+      if (firstNodes[i]) {
+        wires += cfpWire(CFP_COL.first.left + CFP_COL.first.width, fTop(i) + ROW2,
+          CFP_COL.qf.left, qTop(i) + ROW2);
+      }
+      if (qfNodes[i]) {
+        wires += cfpWire(CFP_COL.qf.left + CFP_COL.qf.width, qCenter(i),
+          CFP_COL.sf.left, sTop(Math.floor(i / 2)) + (i % 2 ? ROW2 : ROW1));
+      }
+    }
+    for (i = 0; i < 2; i += 1) {
+      wires += cfpWire(CFP_COL.sf.left + CFP_COL.sf.width, sTop(i) + CFP_BOX_H / 2,
+        CFP_COL.fin.left, finTop + (i ? ROW2 : ROW1));
+    }
+
+    var height = Math.max(fTop(3) + CFP_BOX_H, qTop(3) + CFP_BOX_H,
+      sTop(1) + CFP_BOX_H, finTop + CFP_BOX_H) + 4;
+
+    var labels = ['first', 'qf', 'sf', 'fin'].map(function (k) {
+      var c = CFP_COL[k];
+      var text = k === 'first' ? 'First Round' : k === 'qf' ? 'Quarterfinals'
+        : k === 'sf' ? 'Semifinals' : 'Final';
+      return '<span style="left:' + c.left + '%;width:' + c.width + '%">' + text + '</span>';
+    }).join('');
+
+    return '<div class="cfp-labels">' + labels + '</div>' +
+      '<div class="cfp-tree" style="height:' + height + 'px">' +
+        '<svg class="cfp-wire" viewBox="0 0 100 ' + height + '" preserveAspectRatio="none" aria-hidden="true">' +
+          wires + '</svg>' + html +
+      '</div>';
+  }
+
+  function openBracket() {
+    state.sheet = { type: 'bracket', loading: true, data: null };
+    renderBracket();
+    DK.API.cfbBracket().then(function (d) {
+      if (!state.sheet || state.sheet.type !== 'bracket') return;
+      state.sheet.loading = false;
+      state.sheet.data = d;
+      renderBracket();
+    }).catch(function (err) {
+      if (!state.sheet || state.sheet.type !== 'bracket') return;
+      state.sheet.loading = false;
+      state.sheet.error = err.message || 'bracket feed unavailable';
+      renderBracket();
+    });
+  }
+
+  function renderBracket() {
+    var s = state.sheet;
+    if (!s || s.type !== 'bracket') return;
+    var d = s.data;
+    var body;
+
+    if (s.loading) {
+      body = '<div class="skeleton-row"><span></span><span></span><span></span></div>';
+    } else if (s.error) {
+      body = '<div class="empty">Could not load the playoff bracket.<br>' +
+        '<button class="btn sm" style="margin-top:10px" data-action="open-bracket">TRY AGAIN</button></div>';
+    } else if (!d || !d.rounds || !d.rounds.length) {
+      body = '<div class="empty">The playoff bracket is not posted yet.<br>It appears here as soon as the field is set.</div>';
+    } else {
+      body = '<div class="cfp-hero">' +
+          '<div class="cfp-hero-k">12-TEAM PLAYOFF</div>' +
+          '<div class="cfp-hero-t">Road to the <em>title</em></div>' +
+          '<div class="cfp-hero-s">' + esc((d.games || 0) + ' games · ' + (d.season || '') + ' season · tap a game') + '</div>' +
+        '</div>' +
+        cfpTree(d) +
+        '<div class="wrap" style="padding:2px 14px 0"><p class="muted" style="font-size:10px;line-height:1.5">' +
+          'The seed number sits next to each team. Winners move to the box on the right, ' +
+          'and every box opens that game page with its lines, stats and players.</p></div>';
+    }
+
+    openSheet(shell(leagueLogo('cfb', 'chip') + 'College Football Playoff',
+      esc(d && d.season ? d.season + ' season · 12-team bracket' : '12-team bracket'), body));
   }
 
   /* ------------------------------------------------------- SEARCH / MISC SHEETS */
@@ -5284,7 +9918,7 @@
       '<div class="kpi-grid">' +
         '<div class="kpi"><div class="kpi-k">Games tracked</div><div class="kpi-v">' + (DK.store.counts.total || 0) + '</div><div class="kpi-s">8 leagues</div></div>' +
         '<div class="kpi"><div class="kpi-k">Live now</div><div class="kpi-v" style="color:var(--red)">' + (DK.store.counts.live || 0) + '</div><div class="kpi-s">in play</div></div>' +
-        '<div class="kpi"><div class="kpi-k">Poll interval</div><div class="kpi-v">' + Math.round(DK.store.pollMs / 1000) + 's</div><div class="kpi-s">scores + odds</div></div>' +
+        '<div class="kpi"><div class="kpi-k">Poll interval</div><div class="kpi-v">' + pollText() + 's</div><div class="kpi-s">scores + odds</div></div>' +
         '<div class="kpi"><div class="kpi-k">My teams</div><div class="kpi-v" style="font-size:15px">' +
           esc(state.today.myTeams.join(', ') || 'none') + '</div><div class="kpi-s">shortcuts</div></div>' +
       '</div>' +
@@ -5344,8 +9978,18 @@
     stats: viewStats, plus: viewPlus, cappers: viewCappers, bets: viewBets
   };
 
+  var lastViewHtml = null;
+
   function render() {
-    mainEl.innerHTML = (VIEWS[state.tab] || viewToday)();
+    var viewHtml = (VIEWS[state.tab] || viewToday)();
+    /* The 2.5s poll calls this even when the day on screen did not move.
+       Replacing identical HTML threw away every node and image, so the page
+       blinked every poll; only new HTML is written. */
+    var sameView = viewHtml === lastViewHtml;
+    if (!sameView) {
+      lastViewHtml = viewHtml;
+      mainEl.innerHTML = viewHtml;
+    }
     Array.prototype.forEach.call(tabbarEl.querySelectorAll('.tab'), function (b) {
       b.classList.toggle('active', b.dataset.tab === state.tab);
     });
@@ -5358,7 +10002,8 @@
     }
     updateSync();
     renderTicker();
-    mountCharts(mainEl);
+    renderSlipDrawer();
+    if (!sameView) mountCharts(mainEl);
     prefetchForTab();
   }
 
@@ -5397,10 +10042,10 @@
   function boxingCardHTML() {
     var bx = state.boxing || {};
     var classes = 35;
-    var cap = bx.error ? 'Boxerbook feed not connected'
+    var cap = bx.error ? 'Boxing feed unavailable right now'
       : bx.loading ? 'Loading boxing data'
       : 'Rankings, fighters & upcoming cards';
-    var slip = bx.error ? 'Set BOXERBOOK_API_KEY on the server' : 'Men’s and women’s divisions';
+    var slip = bx.error ? 'Tap to try the feed again' : 'Men’s & women’s divisions · photos';
     return '<button class="league-card" data-action="boxing-hub">' +
       '<div class="lc-top">' +
         '<span class="lg-logo is-mono lg-card" style="background:#ffc53d">BOX</span>' +
@@ -5464,6 +10109,8 @@
     closeSheet();
     render();
     window.scrollTo(0, 0);
+    startHubPropTimer();
+    hubEnsureDetails();
   }
 
   /* ------------------------------------------------------------------ EVENTS */
@@ -5478,6 +10125,25 @@
     switch (a) {
       case 'tab': setTab(el.dataset.tab); break;
       case 'close-sheet': closeSheet(); break;
+      case 'open-compare':
+        openCompare(el.dataset.league, el.dataset.game, el.dataset.away, el.dataset.home);
+        break;
+      case 'compare-retry':
+        if (state.sheet && state.sheet.type === 'compare') {
+          openCompare(state.sheet.league, state.sheet.id, state.sheet.a, state.sheet.b);
+        }
+        break;
+      case 'open-line-moves': openLineMoves(); break;
+      case 'lk-toggle': {
+        /* A disclosure inside a sheet: swap the attribute and the rows it
+           controls, so the card opens in place without re-rendering the page
+           and throwing away the reader's scroll position. */
+        var wasOpen = el.getAttribute('aria-expanded') === 'true';
+        el.setAttribute('aria-expanded', wasOpen ? 'false' : 'true');
+        var controlled = document.getElementById(el.getAttribute('aria-controls'));
+        if (controlled) controlled.classList.toggle('on', !wasOpen);
+        break;
+      }
       case 'today-league':
         if (v === 'ufc') { openUfc('hub'); break; }
         state.today.league = v;
@@ -5499,36 +10165,82 @@
         break;
       case 'boxing-hub': openBoxing('hub'); break;
       case 'boxing-back':
-        if (state.sheet && state.sheet.previous) { state.sheet = state.sheet.previous; renderBoxing(); }
+        if (state.sheet && state.sheet.previous) { state.sheet = state.sheet.previous; renderBoxing(true); }
         break;
-      case 'boxing-division': openBoxing('division', el.dataset.id); break;
+      case 'boxing-tab': {
+        var sb = state.sheet;
+        if (sb && sb.type === 'boxing') {
+          if (sb.page === 'hub') sb.htab = v;
+          else if (sb.page === 'fighter') sb.ftab = v;
+          else if (sb.page === 'fight') sb.rtab = v;
+          renderBoxing(false);
+        }
+        break;
+      }
+      case 'boxing-publisher': {
+        var sd = state.sheet;
+        if (sd && sd.type === 'boxing' && sd.page === 'division' && sd.pub !== v) {
+          sd.pub = v;
+          loadBoxing(sd);
+        }
+        break;
+      }
+      case 'boxing-division': openBoxing('division', el.dataset.id, null, { divisionName: el.dataset.name }); break;
       case 'boxing-event':
-        if (state.sheet && state.sheet.page === 'hub' && state.sheet.data.schedule.data) {
-          var boxingEvent = state.sheet.data.schedule.data.events[Number(el.dataset.index)];
+        if (state.sheet && state.sheet.page === 'hub' && state.sheet.data && state.sheet.data.schedule && state.sheet.data.schedule.data) {
+          var boxingEvent = (state.sheet.data.schedule.data.events || [])[Number(el.dataset.index)];
           if (boxingEvent) openBoxing('event', '', boxingEvent);
         }
         break;
-      case 'boxing-fighter': openBoxing('fighter', el.dataset.id); break;
+      case 'boxing-fighter': openBoxing('fighter', el.dataset.id, null, { name: el.dataset.name || '' }); break;
       case 'boxing-fight': openBoxing('fight', el.dataset.id); break;
+      case 'boxing-more-results':
+        if (state.sheet && state.sheet.page === 'hub') {
+          state.sheet.resultsLimit = (state.sheet.resultsLimit || 12) + 12;
+          renderBoxing(true);
+        }
+        break;
       case 'boxing-more':
         if (state.sheet && state.sheet.page === 'fighter') loadBoxing(state.sheet, Number(el.dataset.offset));
         break;
-      case 'boxing-retry': if (state.sheet) loadBoxing(state.sheet); break;
+      case 'boxing-retry':
+        if (state.sheet && state.sheet.type === 'boxing') loadBoxing(state.sheet);
+        break;
       case 'ufc-back':
-        if (state.sheet && state.sheet.previous) { state.sheet = state.sheet.previous; renderUfc(); }
+        if (state.sheet && state.sheet.previous) { state.sheet = state.sheet.previous; renderUfc(true); }
         break;
       case 'ufc-hub': openUfc('hub'); break;
-      case 'ufc-division': openUfc('division', el.dataset.id); break;
+      case 'ufc-tab': {
+        var su = state.sheet;
+        if (su && su.type === 'ufc') {
+          if (su.page === 'hub') su.htab = v;
+          else if (su.page === 'fighter') su.ftab = v;
+          else if (su.page === 'fight') su.rtab = v;
+          renderUfc(false);
+        }
+        break;
+      }
+      case 'ufc-more-results':
+        if (state.sheet && state.sheet.page === 'hub') {
+          state.sheet.resultsLimit = (state.sheet.resultsLimit || 12) + 12;
+          renderUfc(true);
+        }
+        break;
+      case 'ufc-division': openUfc('division', el.dataset.id, '', el.dataset.name); break;
       case 'ufc-event': openUfc('event', el.dataset.id); break;
       case 'ufc-fighter': openUfc('fighter', el.dataset.id, '', el.dataset.name); break;
       case 'ufc-fight': openUfc('fight', el.dataset.id, el.dataset.event); break;
       case 'ufc-retry':
-        if (state.sheet) loadUfc(state.sheet);
+        if (state.sheet && state.sheet.type === 'ufc') loadUfc(state.sheet);
         break;
       case 'open-book-site':
         window.open(bookOf(state.book).url, '_blank', 'noopener');
         break;
-      case 'today-status': state.today.status = v; render(); break;
+      case 'today-status':
+        state.today.status = v;
+        state.today.statusPicked = true;
+        render();
+        break;
       case 'today-team': {
         var idxT = state.today.selected.indexOf(v);
         if (idxT === -1) state.today.selected.push(v);
@@ -5560,7 +10272,55 @@
       case 'open-game': openGame(el.dataset.game, el.dataset.league, el.dataset.gtab, el.dataset.name); break;
       case 'game-tab':
         if (state.sheet && state.sheet.type === 'game') {
-          state.sheet.tab = v;
+          state.sheet.tab = gameTab(v);
+          renderGameSheet(true);
+        }
+        break;
+      case 'game-tf':
+        if (state.sheet && state.sheet.type === 'game') {
+          state.sheet.tf = GAME_TF.indexOf(v) >= 0 ? v : 'Season';
+          /* The window belongs to the team analysis, so the tap lands there
+             instead of moving a highlight with nothing under it. */
+          if (gameTab(state.sheet.tab) !== 'team') state.sheet.tab = 'team';
+          renderGameSheet(true);
+        }
+        break;
+      case 'game-sub':
+        if (state.sheet && state.sheet.type === 'game') {
+          state.sheet.gsub = state.sheet.gsub || {};
+          state.sheet.gsub[el.dataset.tab] = v;
+          renderGameSheet(true);
+        }
+        break;
+      case 'fold-card':
+        if (el.parentNode) el.parentNode.classList.toggle('closed');
+        el.setAttribute('aria-expanded', el.parentNode && el.parentNode.classList.contains('closed') ? 'false' : 'true');
+        break;
+      case 'market-team':
+        if (state.sheet && state.sheet.type === 'game') {
+          state.sheet.mteam = v === 'b' ? 'b' : 'a';
+          renderGameSheet(true);
+        }
+        break;
+      case 'h2h-toggle':
+        if (state.sheet && state.sheet.type === 'game' && state.sheet.h2h) {
+          var hs = state.sheet;
+          hs.h2h.open = !hs.h2h.open;
+          if (hs.h2h.open) h2hLoad(hs);
+          renderGameSheet(true);
+        }
+        break;
+      case 'h2h-tab':
+        if (state.sheet && state.sheet.type === 'game' && state.sheet.h2h) {
+          state.sheet.h2h.tab = v;
+          renderGameSheet(true);
+        }
+        break;
+      case 'h2h-retry':
+        if (state.sheet && state.sheet.type === 'game' && state.sheet.h2h) {
+          state.sheet.h2h.data = null;
+          state.sheet.h2h.error = null;
+          h2hLoad(state.sheet);
           renderGameSheet(true);
         }
         break;
@@ -5648,6 +10408,12 @@
       case 'open-league':
         openLeague(el.dataset.league || (state.sheet && state.sheet.league) || 'nba');
         break;
+      case 'open-divisions':
+        openDivisions(el.dataset.league || (state.sheet && state.sheet.league) || 'nba', el.dataset.id || '');
+        break;
+      case 'open-bracket':
+        openBracket();
+        break;
       case 'stats-mode':
         state.stats.mode = v;
         render();
@@ -5723,7 +10489,9 @@
       case 'props-all':
         if (state.sheet && state.sheet.type === 'props' && state.sheet.list) {
           var allBody = state.sheet.list.map(propRow).join('');
-          openSheet(shell(esc(state.sheet.title), 'All ' + state.sheet.list.length + ' graded props', '<div class="wrap"><p class="muted">Model lines, not sportsbook offers. Availability is not confirmed; check official lineups.</p></div>' + allBody));
+          openSheet(shell(esc(state.sheet.title), 'All ' + state.sheet.list.length + ' graded props', '<div class="wrap"><p class="muted">' +
+            (state.sheet.dkCount ? 'DraftKings lines and prices where the book has posted them; model lines elsewhere.' : 'Model lines, not sportsbook offers.') +
+            ' Availability is not confirmed; check official lineups.</p></div>' + allBody));
         }
         break;
       case 'prop-add-leg': {
@@ -5741,18 +10509,24 @@
             toast('Prop withheld: ' + ((result.players[0] && result.players[0].reason) || 'availability unknown'));
             return;
           }
+          /* A real DraftKings price is used as the leg price; only a model
+             line falls back to the assumed -110 and says so. */
+          var price = pd.dk && pd.dk.over != null ? pd.dk.over : -110;
           var leg = {
             key: 'prop:' + pd.gameId + ':' + pd.playerId + ':' + pd.label,
             game: pd.team + (pd.opponent ? ' vs ' + pd.opponent : ''),
-            market: pd.player + ' over ' + pd.lineText + ' ' + pd.name + ' (model line)',
-            odds: -110,
-            dec: toDecimal(-110),
+            market: pd.player + ' over ' + pd.lineText + ' ' + pd.name + (pd.dk ? ' (DraftKings)' : ' (model line)'),
+            odds: price,
+            dec: toDecimal(price),
             showOdds: true,
-            estimated: true
+            estimated: !pd.dk
           };
           if (state.slip.legs.some(function (l) { return l.key === leg.key; })) { toast('Already on the slip'); return; }
           state.slip.legs.push(leg);
-          toast(leg.market + ' added · assumed -110, not a sportsbook quote');
+          openSlipDrawer();
+          toast(leg.market + (pd.dk
+            ? ' added at ' + (pd.dk.overText || price) + ' · DraftKings price'
+            : ' added · assumed -110, not a sportsbook quote'));
           renderProps();
           var body = sheetEl.querySelector('.sheet-body');
           if (body) body.scrollTop = propsScrollY;
@@ -5993,21 +10767,328 @@
               },
           likes: 0, tails: 0
         });
-        state.slip.legs = [];
+        /* Posting to the feed keeps the bet slip: only the X confirm clears it. */
         toast('Posted to the feed');
         setTab('feed');
+        break;
+      }
+      case 'slip-hub-tab':
+        state.slipHub.tab = v === 'post' ? 'post' : 'book';
+        render();
+        window.scrollTo(0, 0);
+        startHubPropTimer();
+        hubEnsureDetails();
+        break;
+      case 'slip-hub-league':
+        state.slipHub.league = v || 'all';
+        render();
+        hubEnsureDetails();
+        break;
+      case 'slip-hub-view': {
+        var hv = el.dataset.v === 'futures' ? 'futures' : 'games';
+        if (state.slipHub.view !== hv) {
+          state.slipHub.view = hv;
+          if (hv === 'futures') loadHubFutures(state.slipHub.futuresLeague || 'nba', false);
+          render();
+          window.scrollTo(0, 0);
+        }
+        break;
+      }
+      case 'slip-hub-futures-league': {
+        var flg = el.dataset.v || 'nba';
+        if (HUB_FUTURE_LEAGUES.indexOf(flg) === -1) flg = 'nba';
+        state.slipHub.futuresLeague = flg;
+        loadHubFutures(flg, false);
+        render();
+        window.scrollTo(0, 0);
+        break;
+      }
+      case 'slip-hub-futures-retry': {
+        var rlg = state.slipHub.futuresLeague || 'nba';
+        delete state.slipHub.futures[rlg];
+        loadHubFutures(rlg, false);
+        render();
+        break;
+      }
+      case 'slip-hub-all': {
+        var allEv = DK.findEvent(el.dataset.game);
+        if (!allEv) { toast('That game left the board'); break; }
+        openDkMarketsSheet(allEv);
+        break;
+      }
+      case 'open-book-odds':
+        openBookOdds();
+        break;
+      case 'dk-market-cat': {
+        if (state.sheet && state.sheet.type === 'dkmarkets') {
+          state.sheet.category = el.dataset.v || 'all';
+          state.sheet.limit = 30;
+          renderDkMarketsSheet(false);
+        }
+        break;
+      }
+      case 'dk-market-more': {
+        if (state.sheet && state.sheet.type === 'dkmarkets') {
+          state.sheet.limit = (state.sheet.limit || 30) + 40;
+          renderDkMarketsSheet(true);
+        }
+        break;
+      }
+      case 'dk-market-retry': {
+        if (state.sheet && state.sheet.type === 'dkmarkets') {
+          var retryEv = DK.findEvent(state.sheet.id);
+          if (retryEv) {
+            state.slipHub.errors[retryEv.id] = null;
+            loadHubProps(retryEv, false, true);
+          }
+        }
+        break;
+      }
+      case 'slip-dk-add': {
+        var dkGid = el.dataset.game;
+        var dkEv = DK.findEvent(dkGid);
+        var dkGroups = state.slipHub.markets[dkGid];
+        if (!dkEv || !dkGroups) { toast('That market is no longer available'); break; }
+        var dkMg = null, dkMs = null;
+        dkGroups.forEach(function (g) {
+          if (g.key !== el.dataset.market) return;
+          dkMg = g;
+          g.selections.forEach(function (x) { if (x.key === el.dataset.sel) dkMs = x; });
+        });
+        if (!dkMg || !dkMs) { toast('That price is no longer available'); break; }
+        var dkKey = 'dk:' + dkGid + ':' + dkMg.key + ':' + dkMs.key;
+        var dkHad = false;
+        state.slip.legs.forEach(function (l) { if (l.key === dkKey) dkHad = true; });
+        if (dkHad) {
+          state.slip.legs = state.slip.legs.filter(function (l) { return l.key !== dkKey; });
+          toast('Removed from slip');
+        } else {
+          var dkOdds = Math.round(Number(dkMs.odds));
+          if (!isFinite(dkOdds) || dkOdds === 0) { toast('That price is no longer available'); break; }
+          state.slip.legs.push({
+            key: dkKey,
+            game: dkEv.away.abbr + ' @ ' + dkEv.home.abbr,
+            market: dkLegText(dkEv, dkMg, dkMs),
+            odds: dkOdds,
+            dec: toDecimal(dkOdds),
+            showOdds: true,
+            kind: 'dk',
+            estimated: false,
+            onlyBook: 'dk',
+            dkGame: dkGid,
+            dkLeague: dkEv.league,
+            dkMarket: dkMg.key,
+            dkSel: dkMs.key,
+            dkCat: dkMg.category,
+            dkFmt: dkMg.format,
+            dkGroupType: dkMg.type,
+            dkEntityType: dkMg.entityType,
+            dkEntityId: dkMg.entityId || '',
+            dkLine: dkMg.line != null ? dkMg.line : (dkMs.line != null ? dkMs.line : null),
+            dkLineText: dkMg.lineText || dkMs.lineText || '',
+            dkType: dkMg.type
+          });
+          openSlipDrawer();
+          loadHubProps(dkEv, true, true);
+          toast('Added · DraftKings ' + (dkMs.text || oddsLine(dkOdds)));
+        }
+        render();
+        if (state.sheet && state.sheet.type === 'dkmarkets') renderDkMarketsSheet(true);
+        break;
+      }
+      case 'slip-dk-future-add': {
+        var fLg = el.dataset.league;
+        var fCur = state.slipHub.futures[fLg];
+        var fData = fCur && fCur.data;
+        var fGrp = null, fSel = null;
+        ((fData && fData.groups) || []).forEach(function (g) {
+          if (g.key !== el.dataset.group) return;
+          fGrp = g;
+          g.selections.forEach(function (x) { if (x.key === el.dataset.sel) fSel = x; });
+        });
+        if (!fGrp || !fSel) { toast('That future is no longer available'); break; }
+        var fKey = 'dkf:' + fLg + ':' + fGrp.key + ':' + fSel.key;
+        var fHad = false;
+        state.slip.legs.forEach(function (l) { if (l.key === fKey) fHad = true; });
+        if (fHad) {
+          state.slip.legs = state.slip.legs.filter(function (l) { return l.key !== fKey; });
+          toast('Removed from slip');
+        } else {
+          var fOdds = Math.round(Number(fSel.odds));
+          if (!isFinite(fOdds) || fOdds === 0) { toast('That future is no longer available'); break; }
+          state.slip.legs.push({
+            key: fKey,
+            game: lgOf(fLg).name + ' FUTURES',
+            market: fGrp.name + ' · ' + fSel.label,
+            odds: fOdds,
+            dec: toDecimal(fOdds),
+            showOdds: true,
+            kind: 'future',
+            estimated: false,
+            onlyBook: 'dk',
+            dkFuture: true,
+            futureLeague: fLg,
+            futureGroup: fGrp.key,
+            futureSel: fSel.key
+          });
+          openSlipDrawer();
+          loadHubFutures(fLg, true);
+          toast('Added · DraftKings future ' + (fSel.text || oddsLine(fOdds)));
+        }
+        render();
+        break;
+      }
+      case 'slip-hub-props': {
+        var hubGid = el.dataset.game;
+        var hubEv = DK.findEvent(hubGid);
+        if (!hubEv) { toast('That game left the board'); break; }
+        if (state.slipHub.open[hubGid]) {
+          delete state.slipHub.open[hubGid];
+          render();
+        } else {
+          state.slipHub.open[hubGid] = true;
+          render();
+          loadHubProps(hubEv, false, true);
+          startHubPropTimer();
+        }
+        break;
+      }
+      case 'slip-hub-props-retry': {
+        var rGid = el.dataset.game;
+        var rEv = DK.findEvent(rGid);
+        if (!rEv) { toast('That game left the board'); break; }
+        state.slipHub.errors[rGid] = null;
+        loadHubProps(rEv, false, true);
+        break;
+      }
+      case 'slip-hub-prop': {
+        var propGid = el.dataset.game;
+        var propEv = DK.findEvent(propGid);
+        var propSide = el.dataset.side === 'under' ? 'under' : 'over';
+        var propOdds = Number(el.dataset.odds);
+        if (!propEv || !isFinite(propOdds) || propOdds === 0) { toast('That price is no longer available'); break; }
+        var propType = el.dataset.type || 'Prop';
+        var propLine = el.dataset.line || '';
+        var propPid = el.dataset.player || '';
+        var propKey = 'dk:' + propGid + ':' + propPid + ':' + propType + ':' + propLine + ':' + propSide;
+        var propNames = state.slipHub.names[propGid] || {};
+        var propWho = (propNames[propPid] && propNames[propPid].name) || ('Athlete ' + propPid);
+        var propHad = false;
+        state.slip.legs.forEach(function (l) { if (l.key === propKey) propHad = true; });
+        if (propHad) {
+          state.slip.legs = state.slip.legs.filter(function (l) { return l.key !== propKey; });
+          toast('Removed from slip');
+        } else {
+          state.slip.legs.push({
+            key: propKey,
+            game: propEv.away.abbr + ' @ ' + propEv.home.abbr,
+            market: propWho + ' ' + (propSide === 'over' ? 'Over' : 'Under') + ' ' + propLine + ' ' + propType + ' (DraftKings)',
+            odds: Math.round(propOdds),
+            dec: toDecimal(propOdds),
+            showOdds: true,
+            kind: 'prop',
+            estimated: false,
+            onlyBook: 'dk',
+            propGame: propGid,
+            propId: propPid,
+            propType: propType,
+            propLine: Number(propLine),
+            propSide: propSide
+          });
+          openSlipDrawer();
+          loadHubProps(propEv, true, true);
+          toast('Added · DraftKings price ' + oddsLine(propOdds));
+        }
+        render();
         break;
       }
       case 'slip-add': {
         var sEv = DK.findEvent(el.dataset.game);
         if (!sEv) { toast('That game left the board'); break; }
-        var sLeg = legFrom(sEv, el.dataset.kind, el.dataset.side);
+        var sLeg = legFrom(sEv, el.dataset.kind, el.dataset.side, hubOddsFor(sEv));
         if (!sLeg) { toast('No line for that market'); break; }
         var at = -1;
         state.slip.legs.forEach(function (l, i) { if (l.key === sLeg.key) at = i; });
-        if (at === -1) { state.slip.legs.push(sLeg); toast(sLeg.market + ' added'); }
-        else state.slip.legs.splice(at, 1);
+        if (at === -1) {
+          state.slip.legs.push(sLeg);
+          openSlipDrawer();
+          hubEnsureDetails();
+          toast(sLeg.market + ' added');
+        } else {
+          state.slip.legs.splice(at, 1);
+        }
         render();
+        break;
+      }
+      case 'slip-save-later':
+        saveSlipForLater();
+        break;
+      case 'open-saved-slips':
+        openSavedSlips();
+        break;
+      case 'saved-slip-load': {
+        var lsp = findSavedSlip(el.dataset.id);
+        if (!lsp) { toast('That saved slip is gone'); break; }
+        var activeSig = savedSlipSignature(state.slip.legs, state.slip.stake || 100);
+        var savedSig = savedSlipSignature(lsp.legs, Number(lsp.stake) || 100);
+        if (state.slip.legs.length && activeSig !== savedSig) {
+          state.sheet.loadId = el.dataset.id;
+          state.sheet.removeId = null;
+          renderSavedSlipsSheet(true);
+          break;
+        }
+        loadSavedSlip(lsp);
+        break;
+      }
+      case 'saved-slip-load-yes': {
+        var ysp = findSavedSlip(el.dataset.id);
+        if (!ysp) { toast('That saved slip is gone'); break; }
+        loadSavedSlip(ysp);
+        break;
+      }
+      case 'saved-slip-load-no':
+        if (state.sheet && state.sheet.type === 'saved-slips') {
+          state.sheet.loadId = null;
+          renderSavedSlipsSheet(true);
+        }
+        break;
+      case 'saved-slip-tail': {
+        var tsp = findSavedSlip(el.dataset.id);
+        if (!tsp) { toast('That saved slip is gone'); break; }
+        openTransfer({
+          title: tsp.legs.length + '-leg parlay',
+          capper: 'you',
+          handle: '@degenking_rj',
+          stake: savedSlipStake(tsp),
+          legs: copyLegs(tsp.legs)
+        });
+        break;
+      }
+      case 'saved-slip-remove':
+        if (state.sheet && state.sheet.type === 'saved-slips') {
+          state.sheet.removeId = el.dataset.id;
+          state.sheet.loadId = null;
+          renderSavedSlipsSheet(true);
+        }
+        break;
+      case 'saved-slip-remove-no':
+        if (state.sheet && state.sheet.type === 'saved-slips') {
+          state.sheet.removeId = null;
+          renderSavedSlipsSheet(true);
+        }
+        break;
+      case 'saved-slip-remove-yes': {
+        var remId = el.dataset.id;
+        var nextList = state.savedSlips.filter(function (sp) { return String(sp.id) !== String(remId); });
+        if (!persistSavedSlips(nextList)) { toast('Could not update saved slips'); break; }
+        state.savedSlips = nextList;
+        if (state.sheet && state.sheet.type === 'saved-slips') {
+          state.sheet.removeId = null;
+          state.sheet.loadId = null;
+          renderSavedSlipsSheet(true);
+        }
+        softRender();
+        toast('Saved slip removed');
         break;
       }
       case 'slip-remove':
@@ -6015,8 +11096,41 @@
         render();
         break;
       case 'slip-clear':
+        state.slipDrawer.open = true;
+        state.slipDrawer.confirm = true;
+        renderSlipDrawer();
+        break;
+      case 'slip-drawer-open':
+        openSlipDrawer();
+        hubTick();
+        renderSlipDrawer();
+        break;
+      case 'slip-drawer-min':
+        state.slipDrawer.open = false;
+        state.slipDrawer.confirm = false;
+        renderSlipDrawer();
+        break;
+      case 'slip-drawer-x':
+        state.slipDrawer.confirm = !state.slipDrawer.confirm;
+        state.slipDrawer.open = true;
+        renderSlipDrawer();
+        break;
+      case 'slip-drawer-keep':
+        state.slipDrawer.confirm = false;
+        renderSlipDrawer();
+        break;
+      case 'slip-drawer-clear':
         state.slip.legs = [];
+        state.slipDrawer.open = false;
+        state.slipDrawer.confirm = false;
         render();
+        toast('Bet slip cleared');
+        break;
+      case 'slip-goto-hub':
+        state.slipDrawer.open = false;
+        state.slipDrawer.confirm = false;
+        state.slipHub.tab = 'book';
+        setTab('plus');
         break;
       case 'slip-stake':
         state.slip.stake = Number(v) || 100;
@@ -6049,6 +11163,9 @@
           renderTransfer(true);
         }
         break;
+      case 'transfer-copy':
+        if (state.transfer) copySlip(state.transfer.slip);
+        break;
       case 'transfer-stake':
         if (state.transfer) {
           state.transfer.stake = Number(v) || 100;
@@ -6061,6 +11178,7 @@
           var tfBook = bookOf(tf.book);
           var carried = tf.slip.legs.filter(function (l) { return legAvailable(l, tfBook.id); });
           state.transfer.done = true;
+          copySlip(tf.slip);
           if (carried.length) {
             var dec2 = combinedDecimal(carried);
             state.tickets.unshift({
@@ -6076,7 +11194,7 @@
           }
           renderTransfer(true);
           toast(carried.length
-            ? 'Slip sent to ' + tfBook.name
+            ? 'Legs copied for ' + tfBook.name
             : 'No legs carried by ' + tfBook.name);
         }
         break;
@@ -6101,6 +11219,11 @@
 
   document.addEventListener('input', function (e) {
     if (e.target && e.target.id === 'statsSearch') state.stats.q = e.target.value;
+    if (e.target && e.target.id === 'dkMarketSearch' && state.sheet && state.sheet.type === 'dkmarkets') {
+      state.sheet.q = e.target.value;
+      state.sheet.limit = 30;
+      renderDkMarketsSheet(true);
+    }
   });
 
   document.addEventListener('keydown', function (e) {
@@ -6119,29 +11242,107 @@
     }
   });
 
+  /* The top bar is sticky and its height depends on the safe area and the
+     icons, so the ticker has to be told where the bar ends. A fixed 53px slid
+     the strip a few pixels under the bar on some phones and cut the text. */
+  function syncBarHeights() {
+    var bar = document.querySelector('.topbar');
+    if (!bar) return;
+    var h = Math.round(bar.getBoundingClientRect().height);
+    if (h > 0) document.documentElement.style.setProperty('--topbar-h', h + 'px');
+  }
+  syncBarHeights();
+
   window.addEventListener('resize', function () {
+    syncBarHeights();
     mountCharts(mainEl);
     if (sheetRoot.classList.contains('open')) mountCharts(sheetEl);
+  });
+  window.addEventListener('orientationchange', function () {
+    setTimeout(syncBarHeights, 250);
   });
 
   /* -------------------------------------------------------------------- BOOT */
   /* The top bar follows the board: live games first, then the next matchups.
      Rebuilding it only when its text changes keeps the scroll from restarting
      on every 5-second poll. */
-  var tickerSig = null;
+  /* The strip is keyed by the games it shows. When only a score or a clock
+     changes, each item gets new words and the slide keeps its place, so the
+     ticker does not jump back to the start on every poll. */
+  var tickerIds = null;
+  var tickerEmpty = null;
 
-  function tickerItem(ev) {
+  /* The strip scrolls on scrollLeft at a fixed slow pace. A CSS transform
+     marquee over thousands of pixels became one huge layer on a phone,
+     where the text went soft and the speed grew with the game count. */
+  var tickerRaf = 0;
+  var tickerLastT = 0;
+  var tickerHalf = 0;
+  var tickerPos = 0; /* kept as a float: scrollLeft rounds to a whole pixel */
+  var tickerHoldUntil = 0;
+  var TICKER_SPEED = 22; /* px per second, whatever the number of games */
+
+  function tickerBox() { return document.querySelector('.ticker'); }
+  function tickerStill() {
+    return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  }
+  function tickerScrolls(track) {
+    return !!(track && !track.classList.contains('is-static') && track.children.length > 1);
+  }
+  function stopTickerScroll() {
+    if (tickerRaf) cancelAnimationFrame(tickerRaf);
+    tickerRaf = 0;
+    tickerLastT = 0;
+  }
+  function tickerStep(now) {
+    var box = tickerBox();
+    var track = document.getElementById('tickerTrack');
+    if (!box || !track || document.hidden || tickerStill() || !tickerScrolls(track)) {
+      tickerRaf = 0;
+      tickerLastT = 0;
+      return;
+    }
+    if (!tickerLastT) tickerLastT = now;
+    var dt = Math.min(80, Math.max(0, now - tickerLastT));
+    tickerLastT = now;
+    var held = Date.now() < tickerHoldUntil || box.contains(document.activeElement) ||
+      !!(box.matches && box.matches(':hover'));
+    if (!held) {
+      if (!tickerHalf) tickerHalf = track.scrollWidth / 2;
+      if (tickerHalf > box.clientWidth + 4) {
+        /* A swipe by the reader moves scrollLeft away from our float; follow it. */
+        if (Math.abs(box.scrollLeft - tickerPos) > 2) tickerPos = box.scrollLeft;
+        tickerPos += TICKER_SPEED * dt / 1000;
+        if (tickerPos >= tickerHalf) tickerPos -= tickerHalf;
+        box.scrollLeft = tickerPos;
+      }
+    }
+    tickerRaf = requestAnimationFrame(tickerStep);
+  }
+  function startTickerScroll() {
+    var track = document.getElementById('tickerTrack');
+    if (tickerRaf || tickerStill() || !tickerScrolls(track) || !window.requestAnimationFrame) return;
+    tickerLastT = 0;
+    tickerRaf = requestAnimationFrame(tickerStep);
+  }
+
+  function tickerText(ev) {
     var live = ev.status.state === 'live';
     var a = ev.away, h = ev.home;
     var when = DK.clockLabel(ev.status);
-    var text = live
+    return live
       ? '<i>LIVE</i> ' + esc(a.abbr) + ' <b>' + esc(a.score == null ? '–' : a.score) + '</b> @ ' +
         esc(h.abbr) + ' <b>' + esc(h.score == null ? '–' : h.score) + '</b>' +
         (when ? ' <em>' + esc(when) + '</em>' : '')
       : esc(a.abbr) + ' @ ' + esc(h.abbr) + (when ? ' <em>' + esc(when) + '</em>' : '');
-    var name = a.abbr + ' @ ' + h.abbr;
+  }
+
+  function tickerItem(ev) {
+    var live = ev.status.state === 'live';
+    var name = ev.away.abbr + ' @ ' + ev.home.abbr;
     return '<button type="button" class="tick-item' + (live ? ' is-live' : '') + '" data-action="open-game" data-game="' +
-      esc(ev.id) + '" data-league="' + esc(ev.league) + '" data-name="' + esc(name) + '" title="' + esc(name) + '">' + text + '</button>';
+      esc(ev.id) + '" data-league="' + esc(ev.league) + '" data-name="' + esc(name) + '" title="' + esc(name) + '">' +
+      tickerText(ev) + '</button>';
   }
 
   function renderTicker() {
@@ -6151,13 +11352,72 @@
     var live = events.filter(function (e) { return e.status && e.status.state === 'live'; }).slice(0, 10);
     var up = events.filter(function (e) { return e.status && e.status.state === 'up'; }).slice(0, 10);
     var list = live.concat(up);
-    var html = list.length
-      ? list.map(tickerItem).join('')
-      : '<span class="tick-empty">' + esc(DK.store.boardError ? 'Schedule unavailable' : 'No games scheduled right now') + '</span>';
-    if (html === tickerSig) return;
-    tickerSig = html;
-    track.innerHTML = html + (html.length > 420 ? html : '');
-    track.classList.toggle('is-static', html.length <= 420);
+    var items = list.map(tickerItem);
+    if (!items.length) {
+      var empty = '<span class="tick-empty">' + esc(DK.store.boardError ? 'Schedule unavailable' : 'No games scheduled right now') + '</span>';
+      if (empty === tickerEmpty) return;
+      tickerEmpty = empty;
+      tickerIds = null;
+      tickerHalf = 0;
+      tickerPos = 0;
+      stopTickerScroll();
+      track.innerHTML = empty;
+      track.classList.toggle('is-static', true);
+      return;
+    }
+    tickerEmpty = null;
+    var html = items.join('');
+    var ids = list.map(function (e) { return e.id; }).join('|');
+    var dup = html.length > 420;
+    if (ids === tickerIds) {
+      var kids = track.children;
+      if (kids.length === (dup ? items.length * 2 : items.length)) {
+        var moved = false;
+        for (var i = 0; i < kids.length; i++) {
+          var ev = list[i % items.length];
+          var text = tickerText(ev);
+          var cls = 'tick-item' + (ev.status.state === 'live' ? ' is-live' : '');
+          if (kids[i].__tickText !== text) { kids[i].__tickText = text; kids[i].innerHTML = text; moved = true; }
+          if (kids[i].className !== cls) kids[i].className = cls;
+        }
+        if (moved) tickerHalf = 0;
+        startTickerScroll();
+        return;
+      }
+    }
+    tickerIds = ids;
+    tickerHalf = 0;
+    tickerPos = 0;
+    var tbox = tickerBox();
+    if (tbox) tbox.scrollLeft = 0;
+    track.innerHTML = html + (dup ? html : '');
+    track.classList.toggle('is-static', !dup);
+    startTickerScroll();
+  }
+
+  /* A finger on the strip takes over: hold the slow scroll for a few seconds
+     so the reader can swipe it, then carry on from where they left it. */
+  (function initTickerMotion() {
+    var box = tickerBox();
+    if (!box) return;
+    var hold = function () { tickerHoldUntil = Date.now() + 4000; };
+    box.addEventListener('touchstart', hold, { passive: true });
+    box.addEventListener('pointerdown', hold);
+    box.addEventListener('wheel', hold, { passive: true });
+    window.addEventListener('resize', function () { tickerHalf = 0; });
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) stopTickerScroll(); else startTickerScroll();
+    });
+  })();
+
+  /* The board opens on the live games. When the day has none, the page moves
+     to the next matchups, then to the finals, so nobody lands on an empty
+     list. A status the reader tapped is left alone. */
+  function settleTodayStatus() {
+    var t = state.today;
+    if (t.statusPicked || t.loading || DK.store.boardError) return;
+    var c = DK.store.counts || {};
+    if (!c[t.status]) t.status = c.live ? 'live' : c.up ? 'up' : c.final ? 'final' : t.status;
   }
 
   renderTicker();
@@ -6167,13 +11427,16 @@
 
   DK.on(function (evt, payload) {
     if (evt === 'board-error') {
-      tickerSig = null;
+      tickerIds = null;
+      tickerEmpty = null;
       updateSync();
       renderTicker();
       return;
     }
     if (evt === 'board') {
+      settleTodayStatus();
       DK.store.events.forEach(recordProb);
+      pruneSavedSlips();
       if (state.sheet && state.sheet.type === 'game') renderGameSheet(true);
       softRender();
       return;
@@ -6195,8 +11458,43 @@
     }
   });
 
+  /* The launch splash holds still for a moment, then hides itself in CSS.
+     This only takes the node out of the document once its fade has ended. */
+  var splashEl = document.getElementById('splash');
+  if (splashEl) {
+    window.setTimeout(function () {
+      if (splashEl.parentNode) splashEl.parentNode.removeChild(splashEl);
+    }, 2400);
+  }
+
+  startHubPropTimer();
+
+  /* Swipe the open drawer to the right to slide it back. The rail on the
+     right edge opens it again and keeps every pick. */
+  (function initSlipSwipe() {
+    var panel = document.getElementById('slipDrawer');
+    if (!panel) return;
+    var sx = 0, sy = 0, active = false;
+    panel.addEventListener('touchstart', function (e) {
+      if (!e.touches || e.touches.length !== 1) return;
+      sx = e.touches[0].clientX; sy = e.touches[0].clientY; active = true;
+    }, { passive: true });
+    panel.addEventListener('touchmove', function (e) {
+      if (!active || !e.touches || e.touches.length !== 1) return;
+      var dx = e.touches[0].clientX - sx, dy = e.touches[0].clientY - sy;
+      if (dx > 64 && dx > Math.abs(dy) * 1.5 && !state.slipDrawer.confirm) {
+        active = false;
+        state.slipDrawer.open = false;
+        state.slipDrawer.confirm = false;
+        renderSlipDrawer();
+      }
+    }, { passive: true });
+    panel.addEventListener('touchend', function () { active = false; }, { passive: true });
+  })();
+
   render();
   DK.refreshBoard().then(function () {
+    settleTodayStatus();
     DK.startPolling();
     DK.store.events.forEach(recordProb);
     softRender();

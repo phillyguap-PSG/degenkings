@@ -6,5 +6,6 @@ reference/
 .env.*
 *.pem
 
-# Runtime slip store
+# Runtime slip store and boxing feed cache
 .slips.store.json
+.boxing.cache.json

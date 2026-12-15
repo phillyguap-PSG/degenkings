@@ -98,7 +98,7 @@ var PROPS = (function () {
   /* Build every gradable prop for one player's log.
      data = the shape /api/player returns: { gameLabels, games, ... }
      ctx  = { name, team, opponent, league } */
-  function build(data, ctx) {
+  function build(data, ctx, lines) {
     var games = (data && data.games) || [];
     var labels = (data && data.gameLabels) || [];
     if (!games.length || !labels.length) return [];
@@ -126,8 +126,15 @@ var PROPS = (function () {
       }
       var projection = wval / wsum;
 
+      /* A real sportsbook line wins over the median estimate. When one is
+         supplied every number that depends on the line — hit rate, edge and
+         the grade — is measured against that same real number, so a card can
+         never mix a sportsbook line with a model hit rate. */
       var base = median(values);
-      var line = Math.max(0.5, Math.round(base * 2) / 2);
+      var modelLine = Math.max(0.5, Math.round(base * 2) / 2);
+      var marketLine = lines && lines[label] != null ? Number(lines[label]) : null;
+      if (marketLine != null && !(marketLine > 0)) marketLine = null;
+      var line = marketLine != null ? marketLine : modelLine;
 
       var last5 = values.slice(0, Math.min(5, n));
       var hit5 = last5.filter(function (v) { return v >= line; }).length;
@@ -172,6 +179,8 @@ var PROPS = (function () {
         values: values,
         line: line,
         lineText: lineText(line),
+        lineSource: marketLine != null ? 'DraftKings' : 'model',
+        modelLine: modelLine,
         projection: round1(projection),
         seasonAvg: round1(m),
         hit5: hit5,
@@ -200,6 +209,39 @@ var PROPS = (function () {
     }
 
     return out;
+  }
+
+  /* A market line can move while a sheet is open. Recompute everything that
+     depends on it, straight from the sample already on the card, so the hit
+     rate and the grade keep matching the number on screen. */
+  function retarget(p, line) {
+    var v = Number(line);
+    if (!isFinite(v) || !(v > 0)) return p;
+    p.line = v;
+    p.lineText = lineText(v);
+    p.lineSource = 'DraftKings';
+
+    var last5 = p.values.slice(0, Math.min(5, p.values.length));
+    p.hit5 = last5.filter(function (x) { return x >= v; }).length;
+    p.hit10 = p.values.filter(function (x) { return x >= v; }).length;
+    p.of5 = last5.length;
+    p.of10 = p.values.length;
+    p.rate5 = Math.round((p.hit5 / (p.of5 || 1)) * 100);
+    p.rate10 = Math.round((p.hit10 / (p.of10 || 1)) * 100);
+    p.edge = round1(p.projection - v);
+
+    var hitScore = (p.rate5 / 100) * 0.6 + (p.rate10 / 100) * 0.4;
+    var edgeScore = clamp(0.5 + p.edge / (Math.abs(v) * 0.55 + 2.2), 0, 1);
+    var score = 100 * (
+      hitScore * 0.45 +
+      edgeScore * 0.28 +
+      (p.consistency / 100) * 0.17 +
+      (p.matchupScore == null ? 0.5 : p.matchupScore) * 0.10
+    );
+    p.score = Math.round(clamp(score, 0, 100));
+    p.grade = gradeLetter(p.score);
+    p.tone = gradeTone(p.score);
+    return p;
   }
 
   /* A short, plain description of the sample, so the card never implies ten
@@ -254,6 +296,8 @@ var PROPS = (function () {
 
   return {
     build: build,
+    retarget: retarget,
+    lineText: lineText,
     read: read,
     rank: rank,
     sampleText: sampleText,

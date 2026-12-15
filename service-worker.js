@@ -3,9 +3,13 @@
 /* Increment for every app-shell release, including changes to any file in SHELL.
    A new worker installs a complete version before replacing the old one. */
 var CACHE_PREFIX = 'degenkings-shell-';
-var CACHE_VERSION = CACHE_PREFIX + 'v23';
+var CACHE_VERSION = CACHE_PREFIX + 'v111';
+/* Script and style URLs carry the release tag. A cached copy under an older tag
+   can sit in a proxy, so a fresh tag is the only way to be sure the browser
+   installs the bytes that were just written. Bump it with CACHE_VERSION. */
+var V = '?v=111';
 var SHELL = [
-  '/index.html', '/styles.css', '/data.js', '/props.js', '/live.js', '/app.js', '/pwa.js',
+  '/index.html', '/styles.css' + V, '/data.js' + V, '/props.js' + V, '/live.js' + V, '/app.js' + V, '/pwa.js' + V,
   '/manifest.webmanifest', '/assets/icons/apple-touch-icon.png', '/assets/icons/icon-192.png',
   '/assets/icons/icon-512.png', '/assets/icons/icon-maskable-512.png',
   '/assets/leagues/nba.png', '/assets/leagues/nfl.png', '/assets/leagues/nhl.png',
@@ -40,7 +44,7 @@ self.addEventListener('fetch', function (event) {
 
   /* Only known shell files are cached. Navigation to the app root uses the
      matching version of the shell; all other requests stay on the network. */
-  var path = url.pathname === '/' ? '/index.html' : url.pathname;
+  var path = url.pathname === '/' ? '/index.html' : url.pathname + url.search;
   if (SHELL.indexOf(path) === -1) return;
   event.respondWith(caches.open(CACHE_VERSION).then(function (cache) {
     return cache.match(path).then(function (response) {
