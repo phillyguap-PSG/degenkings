@@ -64,7 +64,12 @@
 
   var state = {
     tab: 'today',
-    book: (function () { try { return localStorage.getItem(BOOK_KEY) || 'espn'; } catch (e) { return 'espn'; } })(),
+    book: (function () {
+      var saved = '';
+      try { saved = localStorage.getItem(BOOK_KEY) || ''; } catch (e) {}
+      for (var i = 0; i < BOOKS.length; i++) if (BOOKS[i].id === saved) return saved;
+      return 'dk';
+    })(),
     today: {
       league: 'all', status: 'live', myTeams: loadTeams(), selected: [], q: '',
       /* true once the reader taps a status pill: the boot fallback must never
@@ -1815,17 +1820,18 @@
      feed shows every leg to everyone; the tail sheet re-prices the game
      markets against the live odds feed before the user opens their book. */
 
-  var SLIP_BOOK_META = {
-    dk: { key: 'dk', short: 'DK', name: 'DraftKings', cls: 'bk-dk' },
-    fd: { key: 'fd', short: 'FD', name: 'FanDuel', cls: 'bk-fd' },
-    novig: { key: 'novig', short: 'NV', name: 'Novig', cls: 'bk-nv' }
-  };
+  var SLIP_BOOK_META = {};
+  BOOKS.forEach(function (b) {
+    SLIP_BOOK_META[b.id] = { key: b.id, short: b.short, name: b.name, cls: 'bk-' + b.id };
+  });
 
   function slipBookMeta(slip) {
     var s = slip || {};
-    var key = s.bookKey || s.book || '';
-    if (key === 'fd' || key === 'FanDuel') return SLIP_BOOK_META.fd;
-    if (key === 'novig' || key === 'Novig') return SLIP_BOOK_META.novig;
+    var key = String(s.bookKey || s.book || '').toLowerCase();
+    if (SLIP_BOOK_META[key]) return SLIP_BOOK_META[key];
+    for (var i = 0; i < BOOKS.length; i++) {
+      if (key === BOOKS[i].name.toLowerCase() || key === BOOKS[i].short.toLowerCase()) return SLIP_BOOK_META[BOOKS[i].id];
+    }
     return SLIP_BOOK_META.dk;
   }
 
@@ -1859,9 +1865,9 @@
     return '<section class="sec"><div class="sec-head"><div><h2 class="sec-title">POST A BET SLIP</h2>' +
         '<p class="sec-sub">Post the link and every leg · others view it and can tail</p></div></div>' +
       '<div class="composer dk-composer">' +
-        '<div class="chip-row" style="padding:0 0 8px">' +
-          [['dk', 'DRAFTKINGS'], ['fd', 'FANDUEL'], ['novig', 'NOVIG']].map(function (b) {
-            return '<button class="pill' + (meta.key === b[0] ? ' active' : '') + '" data-action="dk-book" data-v="' + b[0] + '">' + b[1] + '</button>';
+        '<div class="chip-row" style="padding:0 0 8px;flex-wrap:wrap;overflow:visible">' +
+          BOOKS.map(function (b) {
+            return '<button class="pill' + (meta.key === b.id ? ' active' : '') + '" data-action="dk-book" data-v="' + b.id + '">' + esc(b.name.toUpperCase()) + '</button>';
           }).join('') +
         '</div>' +
         '<textarea id="dkSlipText" class="textarea" rows="5" placeholder="One leg per line, with odds — e.g.&#10;LAL @ GSW&#10;LeBron James Over 27.5 Points -115&#10;Stephen Curry Over 24.5 Points -120">' +
@@ -2251,7 +2257,7 @@
   }
   /* How often a book skips a leg. Real sportsbooks need their own feed,
      so this is a stable sample model, not live book data. */
-  var BOOK_SKIP = { espn: 10, dk: 20, fd: 25, mgm: 30, czr: 35, pin: 15, novig: 20 };
+  var BOOK_SKIP = { dk: 20, fd: 25, czr: 35, novig: 20, mgm: 30, poly: 20, kalshi: 20 };
 
   function toDecimal(a) {
     a = Number(a);
@@ -2870,14 +2876,16 @@
 
   function openBookOdds() {
     var rows = BOOKS.map(function (b) {
-      var live = b.id === 'dk';
+      var desc;
+      if (b.id === 'dk') desc = 'Live DraftKings prices: main lines, player props, milestones, specials, team and game markets, and futures.';
+      else if (b.id === 'fd' || b.id === 'mgm') desc = 'Real feed prices delayed 10+ minutes for moneyline, spread and total main lines.';
+      else if (b.id === 'novig' || b.id === 'poly' || b.id === 'kalshi') desc = 'Live best ask for moneyline, spread and total main lines, before fees. Player props are not included.';
+      else desc = 'No public live odds feed was found. Open the book to see its current odds before you place a bet.';
       return '<div class="trend-row"><div><div class="trend-name">' + esc(b.name) + '</div>' +
-        '<div class="trend-meta">' + (live
-          ? 'Live DraftKings prices: main lines, player props, milestones, specials, team and game markets, and futures.'
-          : 'No live odds feed for this book. Open the book to see its current odds before you place a bet.') + '</div></div>' +
+        '<div class="trend-meta">' + desc + '</div></div>' +
         '<a class="btn sm" href="' + esc(b.url) + '" target="_blank" rel="noopener noreferrer">OPEN</a></div>';
     }).join('');
-    var body = '<div class="wrap" style="padding-bottom:6px"><p class="muted" style="font-size:11px;line-height:1.5;margin:0">DegenKings takes no wagers. This feed carries real DraftKings prices only. Other books\' prices are not in the feed and are never guessed; TAIL copies your legs and opens your book so you can check its odds and place the bet.</p></div>' + rows;
+    var body = '<div class="wrap" style="padding-bottom:6px"><p class="muted" style="font-size:11px;line-height:1.5;margin:0">DegenKings takes no wagers. Slip overall odds use real feed prices only and never guess a missing price; TAIL copies your legs and opens your book so you can check its odds and place the bet.</p></div>' + rows;
     state.sheet = { type: 'book-odds' };
     openSheet(shell('Sportsbook odds', 'What each book shows in this app', body));
   }
@@ -3075,7 +3083,7 @@
     var top = '<section class="sec"><div class="sec-head"><div><h2 class="sec-title">DEGENKINGS SPORTSBOOK</h2>' +
         '<p class="sec-sub">Every DraftKings market · build a slip · tail it to your book</p></div>' +
         '<button class="sec-link" data-action="open-books">BOOK: ' + esc(bookOf(state.book).short) + '</button></div>' +
-      '<p class="hub-note">Main lines, spreads and totals are live DraftKings prices. Every DraftKings prop, milestone, special, team and game market and future in the ESPN feed is listed with its real DraftKings price. Other books\' odds are not in this feed. ' +
+      '<p class="hub-note">Main lines, spreads and totals are live DraftKings prices. DraftKings props, milestones, specials, team and game markets and futures use real DraftKings prices from the ESPN feed. Other books appear in the slip\'s overall odds by book where a real feed exists. ' +
         'DegenKings does not take wagers: TAIL copies the legs and opens your preferred book to place the bet.' +
         (at ? ' <span class="hub-updated">Updated ' + esc(DK.relative(at)) + ' · ' +
           (DK.store.live ? 'refreshes every ' + esc(pollText()) + 's' : 'live updates paused') + '</span>' : '') +
@@ -3366,9 +3374,21 @@
       loadBookOdds(lg);
     });
   }
-  function findRundownEvent(ev) {
-    var data = state.bookOdds.leagues[ev && ev.league];
-    if (!data || !data.events) return null;
+  function feedTeamScore(rowAbbr, rowName, abbr, names) {
+    var s = 0;
+    var ra = String(rowAbbr || '').toUpperCase();
+    var rn = String(rowName || '').toLowerCase().trim();
+    if (ra && abbr && ra === abbr) s += 4;
+    if (rn.length > 2) {
+      var hit = names.some(function (n) {
+        return n.length > 2 && (n === rn || n.indexOf(rn) >= 0 || rn.indexOf(n) >= 0);
+      });
+      if (hit) s += 2;
+    }
+    return s;
+  }
+  function findFeedEventIn(ev, list) {
+    if (!ev || !list || !list.length) return null;
     var awayAb = String(ev.away && ev.away.abbr || '').toUpperCase();
     var homeAb = String(ev.home && ev.home.abbr || '').toUpperCase();
     var namesA = teamNames(ev.away || {});
@@ -3376,29 +3396,33 @@
     var startRaw = (ev.status && ev.status.start) || ev.date || '';
     var evTime = startRaw ? new Date(startRaw).getTime() : 0;
     var best = null, bestScore = 0;
-    data.events.forEach(function (r) {
-      var ra = String(r.awayAbbr || '').toUpperCase();
-      var rh = String(r.homeAbbr || '').toUpperCase();
-      var s = 0;
-      if (ra && awayAb && ra === awayAb) s += 4;
-      else if (namesA.some(function (n) { return n.length > 2 && String(r.awayName || '').toLowerCase().indexOf(n) >= 0; })) s += 2;
-      if (rh && homeAb && rh === homeAb) s += 4;
-      else if (namesH.some(function (n) { return n.length > 2 && String(r.homeName || '').toLowerCase().indexOf(n) >= 0; })) s += 2;
-      if (s < 4) return;
-      if (evTime && r.date) {
-        var dt = Math.abs(new Date(r.date).getTime() - evTime);
-        if (dt > 48 * 3600 * 1000) return;
-        s += 1;
+    list.forEach(function (r) {
+      var sa = feedTeamScore(r.awayAbbr, r.awayName, awayAb, namesA);
+      var sh = feedTeamScore(r.homeAbbr, r.homeName, homeAb, namesH);
+      if (sa < 2 || sh < 2) return;
+      var s = sa + sh;
+      if (evTime && isFinite(evTime) && r.date) {
+        var rdTime = new Date(r.date).getTime();
+        if (isFinite(rdTime)) {
+          if (Math.abs(rdTime - evTime) > 48 * 3600 * 1000) return;
+          s += 1;
+        }
       }
       if (s > bestScore) { bestScore = s; best = r; }
     });
     return bestScore >= 4 ? best : null;
   }
-  function rundownLegPrice(leg, rd, bookId) {
-    if (!rd || !rd.books || !rd.books[bookId]) return null;
-    var ev = slipMainLegEvent(leg);
-    if (!ev) return null;
-    var bk = rd.books[bookId];
+  function findRundownEvent(ev) {
+    var data = state.bookOdds.leagues[ev && ev.league];
+    return findFeedEventIn(ev, data && data.events);
+  }
+  function findExtraEvent(ev, bookId) {
+    var data = state.bookOdds.leagues[ev && ev.league];
+    var feed = data && data[bookId];
+    return findFeedEventIn(ev, feed && feed.events);
+  }
+  function feedLegPrice(leg, ev, row) {
+    if (!row) return null;
     var side = null;
     if (leg.kind === 'ml' || leg.kind === 'spread') {
       var ta = String(leg.team || '').toUpperCase();
@@ -3408,23 +3432,29 @@
       if (!side) return null;
     }
     if (leg.kind === 'ml') {
-      var p = Number(bk.ml && bk.ml[side]);
+      var p = Number(row.ml && row.ml[side]);
       return isFinite(p) && p !== 0 ? p : null;
     }
     if (leg.kind === 'spread') {
       var sl = Number(leg.line);
       if (!isFinite(sl)) return null;
-      var sh = (bk.spreads || []).filter(function (x) { return x.side === side && Math.abs(Number(x.line) - sl) < 0.01; })[0];
-      return sh ? Number(sh.price) : null;
+      var sh = (row.spreads || []).filter(function (x) { return x.side === side && Math.abs(Number(x.line) - sl) < 0.01; })[0];
+      var sp = sh ? Number(sh.price) : null;
+      return isFinite(sp) && sp !== 0 ? sp : null;
     }
     if (leg.kind === 'total') {
       var ts = leg.side === 'under' ? 'under' : 'over';
       var tl = Number(leg.line);
       if (!isFinite(tl)) return null;
-      var th = (bk.totals || []).filter(function (x) { return x.side === ts && Math.abs(Number(x.line) - tl) < 0.01; })[0];
-      return th ? Number(th.price) : null;
+      var th = (row.totals || []).filter(function (x) { return x.side === ts && Math.abs(Number(x.line) - tl) < 0.01; })[0];
+      var tp = th ? Number(th.price) : null;
+      return isFinite(tp) && tp !== 0 ? tp : null;
     }
     return null;
+  }
+  function rundownLegPrice(leg, rd, bookId) {
+    if (!rd || !rd.books || !rd.books[bookId]) return null;
+    return feedLegPrice(leg, slipMainLegEvent(leg), rd.books[bookId]);
   }
   function slipBookTotals() {
     var legs = state.slip.legs || [];
@@ -3432,9 +3462,16 @@
     var mainLeagues = slipBookLeagues(legs);
     var anyLoading = mainLeagues.some(function (lg) { return !!bo.loading[lg]; });
     var rdCache = {};
+    var extraCache = {};
+    function extraRow(ev, bookId) {
+      var k = bookId + ':' + ev.id;
+      if (!Object.prototype.hasOwnProperty.call(extraCache, k)) extraCache[k] = findExtraEvent(ev, bookId);
+      return extraCache[k];
+    }
     return BOOKS.map(function (b) {
       var complete = legs.length > 0;
       var dec = 1, delayed = false, why = '';
+      var askBook = b.id === 'novig' || b.id === 'poly' || b.id === 'kalshi';
       if (b.id === 'dk') {
         legs.forEach(function (l) {
           var now = slipDrawerLegLive(l);
@@ -3464,6 +3501,25 @@
             }
           }
         });
+      } else if (askBook) {
+        legs.forEach(function (l) {
+          var ev = slipMainLegEvent(l);
+          var row = null, price = null;
+          if (ev) {
+            row = extraRow(ev, b.id);
+            price = row ? feedLegPrice(l, ev, row) : null;
+          }
+          if (price != null && isFinite(price) && price !== 0) {
+            dec *= toDecimal(price);
+          } else {
+            complete = false;
+            if (!why) {
+              if (!ev) why = 'no props';
+              else if (!row) why = anyLoading ? 'loading' : 'no price';
+              else why = (l.kind === 'spread' || l.kind === 'total') ? 'line differs' : 'no price';
+            }
+          }
+        });
       } else {
         complete = false;
         why = 'no feed';
@@ -3474,6 +3530,7 @@
         odds: complete && legs.length > 0 ? toAmerican(dec) : null,
         dec: complete && legs.length > 0 ? dec : null,
         delayed: delayed,
+        ask: askBook,
         why: why,
         loading: anyLoading && why === 'loading'
       };
@@ -3496,20 +3553,21 @@
         totals.map(function (t) {
           var active = state.book === t.id;
           var isBest = showBest && best && best.id === t.id;
-          var sub = t.complete ? (t.delayed ? '10m delay' : 'live') : (t.loading ? 'loading' : t.why);
-          var title = t.name + (t.complete
-            ? ' overall odds ' + oddsLine(t.odds) + (t.delayed ? ' (10+ minute delay)' : ' (live)')
-            : ' — ' + (t.loading ? 'loading' : t.why));
+          var sub = t.complete ? (t.delayed ? '10m delay' : (t.ask ? 'ask' : 'live')) : (t.loading ? 'loading' : t.why);
+          var how = t.complete
+            ? (t.delayed ? ' (10+ minute delay)' : (t.ask ? ' (live ask before fees)' : ' (live)'))
+            : ' — ' + (t.loading ? 'loading' : t.why);
+          var title = t.name + (t.complete ? ' overall odds ' + oddsLine(t.odds) + how : how);
           return '<button class="sd-book-btn' + (active ? ' active' : '') + (isBest ? ' best' : '') + (t.complete ? '' : ' off') +
             '" type="button" data-action="set-book" data-v="' + esc(t.id) + '" aria-pressed="' + (active ? 'true' : 'false') +
             '" aria-label="' + esc(title) + '" title="' + esc(title) + '">' +
             '<span class="sd-bk-top"><b>' + esc(t.short) + '</b>' + (isBest ? '<em>BEST</em>' : '') + '</span>' +
             '<span class="sd-bk-odds">' + (t.complete ? esc(oddsLine(t.odds)) : (t.loading ? '…' : '—')) + '</span>' +
-            '<span class="sd-bk-sub">' + (t.complete ? (t.delayed ? '10m delay' : 'live') : esc(sub)) + '</span>' +
+            '<span class="sd-bk-sub">' + esc(sub) + '</span>' +
           '</button>';
         }).join('') +
       '</div>' +
-      '<p class="sd-book-note">DK is live. FD and MGM are real feed prices delayed 10+ minutes and cover main lines, spreads and totals only. Other books have no live feed, so no price is guessed.</p>' +
+      '<p class="sd-book-note">DK is live. FD and MGM are 10+ minute delayed feed prices. NV, POLY and KALSHI are live asks before fees. All cover main lines, spreads and totals only; props need DK. CZR has no live feed.</p>' +
     '</div>';
   }
 

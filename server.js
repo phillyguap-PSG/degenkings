@@ -1428,14 +1428,333 @@ function normRundownPublic(data, leagueId) {
   };
 }
 
+/* Convert a prediction-market or exchange ask price (cents on the dollar) to
+   American odds. Invalid prices return null so a missing quote stays blank. */
+function americanFromProbability(p) {
+  p = Number(p);
+  if (!isFinite(p) || p <= 0 || p >= 1) return null;
+  return p >= 0.5 ? -Math.round(100 * p / (1 - p)) : Math.round(100 * (1 - p) / p);
+}
+function probability(v) {
+  const p = Number(v);
+  return isFinite(p) && p > 0 && p < 1 ? p : null;
+}
+function addUniqueLine(list, side, line, price) {
+  if (!side || line == null || !isFinite(line) || price == null || !isFinite(price) || price === 0) return;
+  if (list.some(function (x) { return x.side === side && Math.abs(Number(x.line) - line) < 0.01; })) return;
+  list.push({ side: side, line: line, price: Math.round(price) });
+}
+
+/* Novig exchange: keyless public catalog. Each outcome lists its best bid;
+   the taker price for one side is 1 minus the best bid on the other side.
+   Pregame trading has no fee; live asks are shown before any live fee. */
+const NOVIG_LEAGUES = { nba: 'NBA', nfl: 'NFL', nhl: 'NHL', mlb: 'MLB', cfb: 'NCAAF', cbb: 'NCAAB' };
+async function fetchNovigOdds(leagueId) {
+  const code = NOVIG_LEAGUES[leagueId];
+  if (!code) return { events: [] };
+  const base = 'https://api.novig.com/v3/public/catalog';
+  const q = function (path, extra) {
+    return fetchJson(base + path + '?league=' + encodeURIComponent(code) + extra, 12000).catch(function () { return { items: [] }; });
+  };
+  const [evRes, moneyRes, spreadRes, totalRes] = await Promise.all([
+    q('/events', '&limit=200'),
+    q('/markets', '&marketType=MONEY&limit=1000'),
+    q('/markets', '&marketType=SPREAD&limit=1000'),
+    q('/markets', '&marketType=TOTAL&limit=1000')
+  ]);
+  const rows = [], byId = {};
+  (evRes.items || []).forEach(function (e) {
+    const desc = String(e.description || '');
+    const ix = desc.lastIndexOf(' @ ');
+    if (ix < 0) return;
+    const row = {
+      id: String(e.eventId || ''), date: e.startsTs ? new Date(e.startsTs).toISOString() : '',
+      awayAbbr: '', homeAbbr: '',
+      awayName: desc.slice(0, ix).trim(), homeName: desc.slice(ix + 3).trim(),
+      ml: {}, spreads: [], totals: []
+    };
+    byId[row.id] = row;
+    rows.push(row);
+  });
+  function outcomeAsk(outs, i) {
+    const other = outs[i === 0 ? 1 : 0];
+    const bid = probability(other && other.bid && other.bid.price);
+    if (bid == null) return null;
+    return americanFromProbability(1 - bid);
+  }
+  function outcomeSide(o, kind) {
+    const raw = String(o && o.side || '').toUpperCase();
+    if (kind === 'TOTAL') {
+      if (raw === 'OVER' || /^over\b/i.test(o.name || '')) return 'over';
+      if (raw === 'UNDER' || /^under\b/i.test(o.name || '')) return 'under';
+      return '';
+    }
+    if (raw === 'HOME') return 'home';
+    if (raw === 'AWAY') return 'away';
+    return '';
+  }
+  function process(markets, kind) {
+    (markets || []).forEach(function (m) {
+      if (m.status && m.status !== 'OPEN') return;
+      const row = byId[m.eventId];
+      if (!row) return;
+      const outs = m.outcomes || [];
+      if (outs.length < 2) return;
+      outs.forEach(function (o, i) {
+        const side = outcomeSide(o, kind);
+        const price = outcomeAsk(outs, i);
+        if (!side || price == null) return;
+        if (kind === 'MONEY') {
+          row.ml[side] = price;
+          if (side === 'away' && !row.awayAbbr && o.name) row.awayAbbr = String(o.name);
+          if (side === 'home' && !row.homeAbbr && o.name) row.homeAbbr = String(o.name);
+        } else if (kind === 'SPREAD') {
+          const mm = String(o.name || '').match(/([+-]\d+(?:\.\d+)?)\s*$/);
+          const line = mm ? Number(mm[1]) : null;
+          addUniqueLine(row.spreads, side, line, price);
+        } else {
+          const mm = String(o.name || '').match(/(\d+(?:\.\d+)?)\s*$/);
+          const line = num(m.strike) != null ? num(m.strike) : (mm ? Number(mm[1]) : null);
+          addUniqueLine(row.totals, side, line, price);
+        }
+      });
+    });
+  }
+  process(moneyRes.items, 'MONEY');
+  process(spreadRes.items, 'SPREAD');
+  process(totalRes.items, 'TOTAL');
+  return {
+    events: rows.filter(function (r) { return r.ml.away != null || r.ml.home != null || r.spreads.length || r.totals.length; })
+  };
+}
+
+/* Polymarket Gamma public markets: executable ask for outcome one, and
+   1 minus the best bid for the other side of the binary market. */
+const POLY_TAGS = { nba: '745', nfl: '450', nhl: '899', mlb: '100381', cfb: '100351', cbb: '102114' };
+function polyDate(raw) {
+  if (!raw) return '';
+  const d = new Date(String(raw).trim().replace(' ', 'T').replace(/\+00$/, '+00:00'));
+  return isFinite(d.getTime()) ? d.toISOString() : '';
+}
+function polyEventSlug(m) {
+  const e = m && m.events && m.events[0];
+  let slug = typeof e === 'string' ? e : (e && e.slug) || (m && m.eventSlug) || '';
+  return String(slug || '').replace(/-(?:more-markets|player-props|halftime-result)$/, '');
+}
+async function fetchPolyMarkets(tag, type, maxPages) {
+  let out = [], cursor = '';
+  for (let page = 0; page < maxPages; page++) {
+    const url = 'https://gamma-api.polymarket.com/markets/keyset?closed=false&sports_market_types=' + type +
+      '&tag_id=' + tag + '&limit=100&order=endDate&ascending=true' + (cursor ? '&after_cursor=' + encodeURIComponent(cursor) : '');
+    const data = await fetchJson(url, 15000).catch(function () { return null; });
+    const arr = (data && data.markets) || [];
+    out = out.concat(arr);
+    cursor = data && data.next_cursor;
+    if (!cursor || arr.length < 100) break;
+    const last = arr[arr.length - 1];
+    const lastT = polyDate(last && last.gameStartTime);
+    if (lastT && new Date(lastT).getTime() > Date.now() + 72 * 3600 * 1000) break;
+  }
+  return out;
+}
+async function fetchPolyOdds(leagueId) {
+  const tag = POLY_TAGS[leagueId];
+  if (!tag) return { events: [] };
+  const [ml, spreads, totals] = await Promise.all([
+    fetchPolyMarkets(tag, 'moneyline', 1),
+    fetchPolyMarkets(tag, 'spreads', 3),
+    fetchPolyMarkets(tag, 'totals', 3)
+  ]);
+  const rows = {}, list = [];
+  const now = Date.now();
+  function inWindow(m) {
+    const t = Date.parse(polyDate(m && m.gameStartTime));
+    return isFinite(t) && t >= now - 24 * 3600 * 1000 && t <= now + 72 * 3600 * 1000;
+  }
+  function ensureRow(m, outs) {
+    const slug = polyEventSlug(m);
+    if (!slug) return null;
+    if (rows[slug]) return rows[slug];
+    const row = {
+      id: slug, date: polyDate(m.gameStartTime), awayAbbr: '', homeAbbr: '',
+      awayName: outs && outs.length ? String(outs[0] || '') : '',
+      homeName: outs && outs.length ? String(outs[1] || '') : '',
+      ml: {}, spreads: [], totals: []
+    };
+    rows[slug] = row;
+    list.push(row);
+    return row;
+  }
+  ml.forEach(function (m) {
+    if (!inWindow(m)) return;
+    const outs = (function (v) { try { return JSON.parse(v || '[]'); } catch (e) { return []; } })(m.outcomes);
+    if (outs.length !== 2) return;
+    const ask0 = probability(m.bestAsk), bid0 = probability(m.bestBid);
+    if (ask0 == null || bid0 == null) return;
+    const ask1 = 1 - bid0;
+    const p0 = americanFromProbability(ask0), p1 = americanFromProbability(ask1);
+    if (p0 == null || p1 == null) return;
+    const row = ensureRow(m, outs);
+    if (!row) return;
+    row.ml.away = p0;
+    row.ml.home = p1;
+  });
+  spreads.forEach(function (m) {
+    if (!inWindow(m)) return;
+    const outs = (function (v) { try { return JSON.parse(v || '[]'); } catch (e) { return []; } })(m.outcomes);
+    const line = num(m.line);
+    if (outs.length !== 2 || line == null) return;
+    const ask0 = probability(m.bestAsk), bid0 = probability(m.bestBid);
+    if (ask0 == null || bid0 == null) return;
+    const p0 = americanFromProbability(ask0), p1 = americanFromProbability(1 - bid0);
+    if (p0 == null || p1 == null) return;
+    const row = ensureRow(m, outs);
+    if (!row) return;
+    addUniqueLine(row.spreads, 'away', line, p0);
+    addUniqueLine(row.spreads, 'home', -line, p1);
+  });
+  totals.forEach(function (m) {
+    if (!inWindow(m)) return;
+    const slug = polyEventSlug(m);
+    const line = num(m.line);
+    if (!slug || line == null) return;
+    const ask0 = probability(m.bestAsk), bid0 = probability(m.bestBid);
+    if (ask0 == null || bid0 == null) return;
+    const pOver = americanFromProbability(ask0), pUnder = americanFromProbability(1 - bid0);
+    if (pOver == null || pUnder == null) return;
+    const row = rows[slug];
+    if (!row) return;
+    addUniqueLine(row.totals, 'over', line, pOver);
+    addUniqueLine(row.totals, 'under', line, pUnder);
+  });
+  return { events: list.filter(function (r) { return r.ml.away != null || r.ml.home != null || r.spreads.length || r.totals.length; }) };
+}
+
+/* Kalshi public trade API. Game markets give yes asks for each team; spread
+   markets are "Team wins by over X" binaries, so YES is Team -X and NO is the
+   opponent +X; total markets are Over with NO as Under. All asks are before
+   Kalshi trading fees. */
+const KALSHI_SERIES = {
+  nba: { game: 'KXNBAGAME', spread: 'KXNBASPREAD', total: 'KXNBATOTAL' },
+  nfl: { game: 'KXNFLGAME', spread: 'KXNFLSPREAD', total: 'KXNFLTOTAL' },
+  nhl: { game: 'KXNHLGAME', spread: 'KXNHLSPREAD', total: 'KXNHLTOTAL' },
+  mlb: { game: 'KXMLBGAME', spread: 'KXMLBSPREAD', total: 'KXMLBTOTAL' },
+  cfb: { game: 'KXNCAAFGAME', spread: 'KXNCAAFSPREAD', total: 'KXNCAAFTOTAL' },
+  cbb: { game: 'KXNCAAMBGAME', spread: 'KXNCAAMBSPREAD', total: 'KXNCAAMBTOTAL' }
+};
+function kalshiGroup(ticker) {
+  const s = String(ticker || '');
+  const i = s.indexOf('-');
+  return i >= 0 ? s.slice(i + 1) : s;
+}
+function kalshiSide(row, m) {
+  const suffix = String(m && m.ticker || '').split('-').pop().replace(/\d+$/, '').toUpperCase();
+  const aAb = String(row.awayAbbr || '').toUpperCase(), hAb = String(row.homeAbbr || '').toUpperCase();
+  if (suffix && suffix === aAb) return 'away';
+  if (suffix && suffix === hAb) return 'home';
+  const txt = (String(m.title || '') + ' ' + String(m.yes_sub_title || '')).toLowerCase();
+  const a = String(row.awayName || '').toLowerCase(), h = String(row.homeName || '').toLowerCase();
+  if (a && txt.indexOf(a) === 0) return 'away';
+  if (h && txt.indexOf(h) === 0) return 'home';
+  const as = a && txt.indexOf(a) >= 0, hs = h && txt.indexOf(h) >= 0;
+  if (as && !hs) return 'away';
+  if (hs && !as) return 'home';
+  return '';
+}
+async function fetchKalshiOdds(leagueId) {
+  const set = KALSHI_SERIES[leagueId];
+  if (!set) return { events: [] };
+  const url = function (series) {
+    return 'https://api.elections.kalshi.com/trade-api/v2/events?series_ticker=' + series +
+      '&status=open&limit=200&with_nested_markets=true';
+  };
+  const [gameRes, spreadRes, totalRes] = await Promise.all([
+    fetchJson(url(set.game), 12000).catch(function () { return { events: [] }; }),
+    fetchJson(url(set.spread), 12000).catch(function () { return { events: [] }; }),
+    fetchJson(url(set.total), 12000).catch(function () { return { events: [] }; })
+  ]);
+  const rows = {}, list = [];
+  function rowFor(e) {
+    const key = kalshiGroup(e && e.event_ticker);
+    if (!key) return null;
+    if (rows[key]) return rows[key];
+    const title = String(e.title || '').split(':')[0];
+    const parts = title.split(/\s+vs\.?\s+/i);
+    const sub = String(e.sub_title || '');
+    const abbrs = sub.replace(/\s*\([^)]*\)\s*$/, '').split(/\s+vs\.?\s+/i);
+    const first = (e.markets || [])[0] || {};
+    const when = first.occurrence_datetime || first.expected_expiration_time || '';
+    const row = {
+      id: set.game + '-' + key, date: when ? new Date(when).toISOString() : '',
+      awayAbbr: abbrs[0] || '', homeAbbr: abbrs[1] || '',
+      awayName: parts[0] || '', homeName: parts[1] || '',
+      ml: {}, spreads: [], totals: []
+    };
+    rows[key] = row;
+    list.push(row);
+    return row;
+  }
+  (gameRes.events || []).forEach(function (e) {
+    const row = rowFor(e);
+    if (!row) return;
+    (e.markets || []).forEach(function (m) {
+      const ask = probability(m.yes_ask_dollars);
+      if (ask == null) return;
+      const price = americanFromProbability(ask);
+      const side = kalshiSide(row, m);
+      if (price != null && side) row.ml[side] = price;
+    });
+  });
+  (spreadRes.events || []).forEach(function (e) {
+    const row = rowFor(e);
+    if (!row) return;
+    (e.markets || []).forEach(function (m) {
+      const line = Math.abs(num(m.floor_strike));
+      if (!isFinite(line) || line <= 0) return;
+      const side = kalshiSide(row, m);
+      if (!side) return;
+      const yesAsk = probability(m.yes_ask_dollars), noAsk = probability(m.no_ask_dollars);
+      if (yesAsk != null) addUniqueLine(row.spreads, side, -line, americanFromProbability(yesAsk));
+      if (noAsk != null) addUniqueLine(row.spreads, side === 'away' ? 'home' : 'away', line, americanFromProbability(noAsk));
+    });
+  });
+  (totalRes.events || []).forEach(function (e) {
+    const row = rowFor(e);
+    if (!row) return;
+    (e.markets || []).forEach(function (m) {
+      const line = num(m.floor_strike);
+      if (line == null) return;
+      const overAsk = probability(m.yes_ask_dollars), underAsk = probability(m.no_ask_dollars);
+      if (overAsk != null) addUniqueLine(row.totals, 'over', line, americanFromProbability(overAsk));
+      if (underAsk != null) addUniqueLine(row.totals, 'under', line, americanFromProbability(underAsk));
+    });
+  });
+  return {
+    events: list.filter(function (r) { return r.ml.away != null || r.ml.home != null || r.spreads.length || r.totals.length; })
+  };
+}
+
 async function apiBookOdds(query) {
   const lg = BY_ID[query.league];
   if (!lg) throw httpError(400, 'unknown league');
-  const sid = RUNDOWN_SPORT_IDS[lg.id];
-  if (!sid) return { league: lg.id, supported: false, delaySeconds: 600, books: [], events: [] };
-  return cached('bookodds:' + lg.id, 120000, async function () {
-    const data = await fetchJson('https://therundown.io/api/v2/public/odds/' + sid, 12000);
-    return normRundownPublic(data, lg.id);
+  return cached('bookodds:' + lg.id, 60000, async function () {
+    const sid = RUNDOWN_SPORT_IDS[lg.id];
+    const [rd, novig, poly, kalshi] = await Promise.all([
+      sid ? fetchJson('https://therundown.io/api/v2/public/odds/' + sid, 12000)
+        .then(function (d) { return normRundownPublic(d, lg.id); }).catch(function () { return null; }) : Promise.resolve(null),
+      fetchNovigOdds(lg.id).catch(function () { return null; }),
+      fetchPolyOdds(lg.id).catch(function () { return null; }),
+      fetchKalshiOdds(lg.id).catch(function () { return null; })
+    ]);
+    const base = rd || { league: lg.id, supported: false, asOf: '', delaySeconds: 600, books: [], events: [] };
+    base.league = lg.id;
+    base.novig = novig || { events: [] };
+    base.poly = poly || { events: [] };
+    base.kalshi = kalshi || { events: [] };
+    base.books = (base.books || []).concat([
+      { id: 'novig', delaySeconds: 0 }, { id: 'poly', delaySeconds: 0 }, { id: 'kalshi', delaySeconds: 0 }
+    ]);
+    return base;
   });
 }
 

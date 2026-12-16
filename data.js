@@ -3,13 +3,13 @@
    These are the app's own books list, ticker copy and sample community content. */
 
 var BOOKS = [
-  { id: 'espn', short: 'ESPN', name: 'ESPN BET', color: '#ff3d9a', url: 'https://espnbet.com' },
   { id: 'dk', short: 'DK', name: 'DraftKings', color: '#22e1ff', url: 'https://sportsbook.draftkings.com' },
   { id: 'fd', short: 'FD', name: 'FanDuel', color: '#25e07d', url: 'https://www.fanduel.com/sportsbook' },
-  { id: 'mgm', short: 'MGM', name: 'BetMGM', color: '#ffc53d', url: 'https://sports.betmgm.com' },
   { id: 'czr', short: 'CZR', name: 'Caesars', color: '#8b6bff', url: 'https://www.caesars.com/sportsbook' },
   { id: 'novig', short: 'NV', name: 'Novig', color: '#b06bff', url: 'https://novig.com' },
-  { id: 'pin', short: 'PIN', name: 'Pinnacle', color: '#4da3ff', url: 'https://www.pinnacle.com' }
+  { id: 'mgm', short: 'MGM', name: 'BetMGM', color: '#ffc53d', url: 'https://sports.betmgm.com' },
+  { id: 'poly', short: 'POLY', name: 'Polymarket', color: '#2d9cdb', url: 'https://polymarket.com' },
+  { id: 'kalshi', short: 'KALSHI', name: 'Kalshi', color: '#16c79a', url: 'https://kalshi.com' }
 ];
 
 var TICKER = [
@@ -111,7 +111,7 @@ var MY_BETS = [
   { name: 'Denver -3.5', team: 'DEN', market: 'spread', type: 'Spread · FanDuel', odds: '-110', stake: 300 },
   { name: 'Colorado ML', team: 'COL', market: 'ml', type: 'Moneyline · BetMGM', odds: '+105', stake: 200 },
   { name: 'Buffalo -2.5', team: 'BUF', market: 'spread', type: 'Spread · Caesars', odds: '-110', stake: 400 },
-  { name: 'Boston ML', team: 'BOS', market: 'ml', type: 'Moneyline · ESPN BET', odds: '-158', stake: 150 },
+  { name: 'Boston ML', team: 'BOS', market: 'ml', type: 'Moneyline · DraftKings', odds: '-158', stake: 150 },
   { name: 'Los Angeles ML', team: 'LAL', market: 'ml', type: 'Moneyline · DraftKings', odds: '+120', stake: 100 }
 ];
 

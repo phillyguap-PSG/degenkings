@@ -269,7 +269,11 @@ function parseSlip(rawText) {
 const SLIP_BOOKS = {
   dk: { name: 'DraftKings', label: 'DK', source: 'dk-link', hosts: ['draftkings.com', 'dkng.co'] },
   fd: { name: 'FanDuel', label: 'FD', source: 'fd-link', hosts: ['fanduel.com'] },
-  novig: { name: 'Novig', label: 'NOVIG', source: 'novig-link', hosts: ['novig.com', 'novig.us'] }
+  czr: { name: 'Caesars', label: 'CZR', source: 'czr-link', hosts: ['caesars.com'] },
+  novig: { name: 'Novig', label: 'NOVIG', source: 'novig-link', hosts: ['novig.com', 'novig.us'] },
+  mgm: { name: 'BetMGM', label: 'MGM', source: 'mgm-link', hosts: ['betmgm.com'] },
+  poly: { name: 'Polymarket', label: 'POLY', source: 'poly-link', hosts: ['polymarket.com'] },
+  kalshi: { name: 'Kalshi', label: 'KALSHI', source: 'kalshi-link', hosts: ['kalshi.com'] }
 };
 
 function bookKey(value) {
@@ -347,7 +351,7 @@ function preview(payload) {
   const outcomes = link && link.key === 'novig' ? novigOutcomes(link.url) : [];
   const warnings = parsed.warnings.slice();
   if (payload && String(payload.link || '').trim() && !link) {
-    warnings.push('That link is not a DraftKings, FanDuel or Novig link, so it was not saved.');
+    warnings.push('That link is not from a supported sportsbook or prediction market, so it was not saved.');
   }
   if (outcomes.length && parsed.legs.length && outcomes.length !== parsed.legs.length) {
     warnings.push('The Novig link carries ' + outcomes.length + ' outcome' + (outcomes.length === 1 ? '' : 's') +

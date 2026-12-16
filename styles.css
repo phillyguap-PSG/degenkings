@@ -3413,7 +3413,7 @@ html{touch-action:manipulation}
   textarea, select{font-size:16px !important}
 }
 
-/* v123: OTHER custom stake + overall odds by book */
+/* OTHER custom stake + overall odds by book */
 .stake-row{flex-wrap:nowrap !important;gap:5px !important;overflow:visible !important}
 .stake-row .pill{flex:1 1 0;min-width:0;padding:0 4px;height:36px;justify-content:center;font-size:11px;letter-spacing:.01em}
 .stake-row .pill.stake-other{font-size:9.5px;letter-spacing:.03em}
@@ -3442,3 +3442,9 @@ html{touch-action:manipulation}
 .sd-book-btn.best:not(.off) .sd-bk-sub{color:var(--green)}
 .sd-book-btn.active .sd-bk-top b{color:var(--gold)}
 .sd-book-note{margin:6px 2px 0;font-size:8.5px;font-weight:700;line-height:1.4;color:var(--muted-2)}
+
+/* v124: seven-book overall odds badges */
+.dk-badge.bk-mgm{background:rgba(255,197,61,.16);color:#ffc53d;border-color:rgba(255,197,61,.42)}
+.dk-badge.bk-czr{background:rgba(139,107,255,.16);color:#b7a4ff;border-color:rgba(139,107,255,.42)}
+.dk-badge.bk-poly{background:rgba(45,156,219,.18);color:#7fc8f5;border-color:rgba(45,156,219,.45)}
+.dk-badge.bk-kalshi{background:rgba(22,199,154,.16);color:#6ee7c8;border-color:rgba(22,199,154,.42)}
