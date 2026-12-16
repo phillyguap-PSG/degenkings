@@ -4528,6 +4528,364 @@ async function apiBoxingFight(query) {
   }, { noStale: true });
 }
 
+/* ------------------------------------------------ other-book prop feeds */
+/* Novig, Polymarket and Kalshi publish keyless prop catalogs. They are
+   normalized into the same market-group shape as DraftKings, with real ask
+   prices only. A market with no valid ask is not shown. */
+const NOVIG_PROP_LABELS = {
+  POINTS: 'Points', REBOUNDS: 'Rebounds', ASSISTS: 'Assists', THREE_POINTERS_MADE: '3-Pointers Made',
+  POINTS_REBOUNDS_ASSISTS: 'Points + Rebounds + Assists', POINTS_REBOUNDS: 'Points + Rebounds',
+  POINTS_ASSISTS: 'Points + Assists', REBOUNDS_ASSISTS: 'Rebounds + Assists',
+  STEALS: 'Steals', BLOCKS: 'Blocks', STEALS_BLOCKS: 'Steals + Blocks', STEALS_AND_BLOCKS: 'Steals + Blocks',
+  DOUBLE_DOUBLE: 'Double Double', TRIPLE_DOUBLE: 'Triple Double',
+  TEAM_TOTAL: 'Team Total', MONEY: 'Moneyline', MONEYLINE: 'Moneyline', SPREAD: 'Spread', TOTAL: 'Total',
+  PASSING_YARDS: 'Passing Yards', PASSING_TOUCHDOWNS: 'Passing Touchdowns', PASSING_COMPLETIONS: 'Completions',
+  PASSING_ATTEMPTS: 'Passing Attempts', PASSING_AND_RUSHING_YARDS: 'Passing + Rushing Yards',
+  RUSHING_YARDS: 'Rushing Yards', RUSHING_ATTEMPTS: 'Rushing Attempts',
+  RUSHING_AND_RECEIVING_YARDS: 'Rushing + Receiving Yards', RECEIVING_YARDS: 'Receiving Yards',
+  RECEPTIONS: 'Receptions', TOUCHDOWNS: 'Touchdowns', ANYTIME_TOUCHDOWN_SCORER: 'Anytime Touchdown Scorer',
+  FIRST_TOUCHDOWN_SCORER: 'First Touchdown Scorer', LONGEST_RECEPTION: 'Longest Reception', LONGEST_RUSH: 'Longest Rush',
+  KICKING_POINTS: 'Kicking Points', FIELD_GOALS_MADE: 'Field Goals Made', TACKLES_ASSISTS: 'Tackles + Assists',
+  SAVES: 'Saves', SHOTS_ON_GOAL: 'Shots on Goal', SHOTS_ON_TARGET: 'Shots on Target',
+  GOALS: 'Goals', GOALS_ASSISTS: 'Goals + Assists', FIRST_GOAL_SCORER: 'First Goal Scorer', PLAYER_GOALS: 'Player Goals',
+  PITCHER_STRIKEOUTS: 'Pitcher Strikeouts', HOME_RUNS: 'Home Runs', TOTAL_BASES: 'Total Bases', HITS: 'Hits',
+  HITS_RUNS_RBIS: 'Hits + Runs + RBIs', PITCHER_OUTS: 'Pitcher Outs', HITS_ALLOWED: 'Hits Allowed',
+  BATTING_STRIKEOUTS: 'Batter Strikeouts', STOLEN_BASES: 'Stolen Bases', TOTAL_HOME_RUNS: 'Total Home Runs',
+  BOTH_TEAMS_TO_SCORE: 'Both Teams To Score', TOTAL_CORNERS: 'Total Corners', TEAM_TOTAL_CORNERS: 'Team Total Corners'
+};
+const KALSHI_PROP_SERIES = {
+  nba: [
+    ['KXNBAPTS', 'Points'], ['KXNBAREB', 'Rebounds'], ['KXNBA3PT', '3-Pointers Made'], ['KXNBAAST', 'Assists'],
+    ['KXNBAPRA', 'Points + Rebounds + Assists'], ['KXNBAPR', 'Points + Rebounds'], ['KXNBAPA', 'Points + Assists'],
+    ['KXNBARA', 'Rebounds + Assists'], ['KXNBASTL', 'Steals'], ['KXNBASTOCK', 'Steals + Blocks'],
+    ['KXNBASTOCKS', 'Steals + Blocks'], ['KXNBABLK', 'Blocks'], ['KXNBA2D', 'Double Double'],
+    ['KXNBA3D', 'Triple Double'], ['KXNBAFTM', 'Free Throws Made']
+  ],
+  nfl: [
+    ['KXNFLPASSYDS', 'Passing Yards'], ['KXNFLPASSTDS', 'Passing Touchdowns'], ['KXNFLPASSCOMP', 'Completions'],
+    ['KXNFLPASSATT', 'Passing Attempts'], ['KXNFLPASSINT', 'Interceptions Thrown'], ['KXNFLRSHYDS', 'Rushing Yards'],
+    ['KXNFLRSHATT', 'Rushing Attempts'], ['KXNFLRECYDS', 'Receiving Yards'], ['KXNFLREC', 'Receptions'],
+    ['KXNFLRRYDS', 'Rushing + Receiving Yards'], ['KXNFLTD', 'Touchdowns'], ['KXNFLANYTD', 'Anytime Touchdown Scorer'],
+    ['KXNFLFIRSTTD', 'First Touchdown Scorer'], ['KXNFL2TD', '2+ Touchdowns'], ['KXNFLFG', 'Field Goals'],
+    ['KXNFL1HTD', '1st Half Touchdowns'], ['KXNFLTEAMTOTAL', 'Team Total'], ['KXNFLTEAMYDS', 'Team Yards']
+  ],
+  nhl: [
+    ['KXNHLGOAL', 'Goals'], ['KXNHLANYGOAL', 'Anytime Goal Scorer'], ['KXNHLAST', 'Assists'], ['KXNHLPTS', 'Points'],
+    ['KXNHLSAVE', 'Goalie Saves'], ['KXNHLSAVES', 'Goalie Saves'], ['KXNHLFIRSTGOAL', 'First Goal Scorer']
+  ],
+  mlb: [
+    ['KXMLBKS', 'Pitcher Strikeouts'], ['KXMLBHIT', 'Hits'], ['KXMLBHR', 'Home Runs'], ['KXMLBRBI', 'RBIs'],
+    ['KXMLBTB', 'Total Bases'], ['KXMLBHRR', 'Hits + Runs + RBIs'], ['KXMLBWA', 'Walks'], ['KXMLBHA', 'Hits Allowed']
+  ]
+};
+function xPropStatKey(text) {
+  const s = String(text || '').toLowerCase().replace(/\+/g, ' and ').replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const map = [
+    ['points rebounds assists', 'pra'], ['points and rebounds and assists', 'pra'], ['points rebounds and assists', 'pra'], ['pts reb ast', 'pra'],
+    ['points rebounds', 'pr'], ['points and rebounds', 'pr'], ['points assists', 'pa'], ['points and assists', 'pa'], ['rebounds assists', 'ra'], ['rebounds and assists', 'ra'], ['assists and rebounds', 'ra'], ['assists and points', 'pa'], ['rebounds and points', 'pr'],
+    ['free throws made', 'free_throws'], ['field goals made', 'field_goals'], ['carries', 'rushing_attempts'],
+    ['steals blocks', 'steals_blocks'], ['steals and blocks', 'steals_blocks'], ['steals + blocks', 'steals_blocks'],
+    ['double double', 'double_double'], ['triple double', 'triple_double'],
+    ['3 pointers made', 'threes'], ['three pointers made', 'threes'], ['3 point field goals', 'threes'], ['threes', 'threes'], ['three point', 'threes'],
+    ['passing and rushing yards', 'pass_rush_yards'], ['passing yards', 'passing_yards'], ['passing touchdowns', 'passing_tds'], ['passing td', 'passing_tds'],
+    ['passing completions', 'completions'], ['completions', 'completions'], ['passing attempts', 'passing_attempts'],
+    ['interceptions thrown', 'passing_ints'], ['interceptions', 'passing_ints'], ['rushing and receiving yards', 'rush_rec_yards'], ['rushing receiving yards', 'rush_rec_yards'],
+    ['rushing yards', 'rushing_yards'], ['rushing attempts', 'rushing_attempts'], ['receiving yards', 'receiving_yards'], ['receptions', 'receptions'],
+    ['anytime touchdown scorer', 'anytime_td'], ['anytime touchdown', 'anytime_td'], ['first touchdown scorer', 'first_td'], ['first touchdown', 'first_td'], ['touchdowns', 'touchdowns'],
+    ['goals assists', 'goals_assists'], ['goals and assists', 'goals_assists'], ['first goal scorer', 'first_goal'], ['shots on goal', 'shots_on_goal'], ['shots on target', 'shots_on_target'], ['shots', 'shots'], ['goals', 'goals'], ['assists', 'assists'], ['saves', 'saves'],
+    ['hits runs rbis', 'hrr'], ['hits runs and rbis', 'hrr'], ['pitcher strikeouts', 'strikeouts'], ['strikeouts', 'strikeouts'], ['home runs', 'home_runs'], ['total bases', 'total_bases'], ['hits allowed', 'hits_allowed'], ['hits', 'hits'], ['rbis', 'rbis'], ['runs batted in', 'rbis'], ['walks', 'walks'], ['stolen bases', 'stolen_bases'], ['batter strikeouts', 'batter_strikeouts'], ['earned runs', 'earned_runs'], ['pitcher outs', 'pitching_outs'],
+    ['points', 'points'], ['rebounds', 'rebounds'], ['blocks', 'blocks'], ['steals', 'steals'],
+    ['team total', 'team_total']
+  ];
+  for (let i = 0; i < map.length; i++) if (s.indexOf(map[i][0]) >= 0) return map[i][1];
+  return s.replace(/ /g, '_');
+}
+function xGroup(groups, key, meta) {
+  if (groups.has(key)) return groups.get(key);
+  const g = {
+    key: key, category: meta.category || 'props', format: meta.format || 'ou',
+    type: meta.type || '', statKey: meta.statKey || xPropStatKey(meta.type || ''),
+    entityType: meta.entityType || '', entityId: meta.entityId || '', entityName: meta.entityName || '',
+    line: meta.line != null && isFinite(Number(meta.line)) ? Number(meta.line) : null,
+    lineText: meta.lineText != null ? String(meta.lineText) : '',
+    title: meta.title || meta.entityName || meta.type || '',
+    subtitle: meta.subtitle || '', selections: []
+  };
+  groups.set(key, g);
+  return g;
+}
+function xAddSelection(g, key, label, odds, legText) {
+  if (odds == null || !isFinite(odds) || odds === 0) return;
+  odds = Math.round(odds);
+  if (g.selections.some(function (s) { return s.key === key; })) return;
+  g.selections.push({ key: key, label: label, odds: odds, text: americanText(odds), legText: legText || label });
+}
+function xEscapeRe(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+function xCoordinated(groups, label, filterKey) {
+  const out = [];
+  groups.forEach(function (g) {
+    if (!g.selections.length) return;
+    if (filterKey && g.category !== filterKey) return;
+    out.push(g);
+  });
+  return out;
+}
+
+async function fetchNovigProps(lg, eventId) {
+  const code = NOVIG_LEAGUES[lg.id];
+  if (!code) return { groups: [], updated: '' };
+  const data = await fetchJson('https://api.novig.com/v3/public/catalog/markets?league=' + encodeURIComponent(code) +
+    '&event=' + encodeURIComponent(eventId) + '&limit=5000', 18000);
+  const groups = new Map();
+  (data && data.items || []).forEach(function (m) {
+    if (m.status && m.status !== 'OPEN') return;
+    const outs = m.outcomes || [];
+    if (outs.length !== 2) return;
+    const rawType = String(m.marketType || '').toUpperCase();
+    const isProtected = /_PROTECTED$/.test(rawType);
+    let baseKey = rawType.replace(/_PROTECTED$/, '');
+    let period = '';
+    const pm = baseKey.match(/_(1H|2H|1Q|2Q|3Q|4Q)$/);
+    if (pm) { period = pm[1]; baseKey = baseKey.slice(0, -pm[0].length); }
+    const label = NOVIG_PROP_LABELS[baseKey] || baseKey.toLowerCase().replace(/_/g, ' ').replace(/\b\w/g, function (c) { return c.toUpperCase(); });
+    let type = label;
+    if (period) type = (/^(MONEY|MONEYLINE|SPREAD|TOTAL|TEAM_TOTAL)$/.test(baseKey) ? period + ' ' + label : label + ' ' + period);
+    if (isProtected) type += ' (Protected)';
+    const strike = m.strike != null && m.strike !== '' ? String(m.strike) : '';
+    const line = num(strike);
+    const desc = String(m.description || '').replace(/\s+/g, ' ').trim();
+    const isTeamTotal = baseKey === 'TEAM_TOTAL';
+    const isGame = /^(MONEY|MONEYLINE|SPREAD|TOTAL)$/.test(baseKey) || /^MONEYLINE_/.test(baseKey);
+    const isOU = outs.every(function (o) { const s = String(o.side || '').toUpperCase(); return s === 'OVER' || s === 'UNDER' || /^(over|under)\b/i.test(String(o.name || '')); });
+    let category = 'specials', format = 'single', entityName = '', title = '', subtitle = '', lineText = strike;
+    if (isTeamTotal) {
+      category = 'team'; format = 'ou';
+      entityName = desc.replace(new RegExp('\\s*' + xEscapeRe(strike) + '\\s*' + xEscapeRe(rawType) + '\\s*$', 'i'), '').trim();
+      if (!entityName || entityName === desc) entityName = desc.replace(new RegExp('\\s*' + xEscapeRe(rawType) + '\\s*$', 'i'), '').trim();
+      title = entityName || 'Team Total'; subtitle = type + (strike ? ' · ' + strike : '');
+    } else if (isGame) {
+      category = 'game';
+      format = baseKey === 'SPREAD' ? 'spread' : (baseKey === 'TOTAL' ? 'ou' : 'moneyline');
+      title = type; subtitle = desc && !/@/.test(desc) && desc.toLowerCase() !== type.toLowerCase() ? desc : '';
+      if (format === 'ou') lineText = strike || (String(m.description || '').match(/(\d+(?:\.\d+)?)/) || [])[1] || '';
+    } else if (isOU) {
+      category = 'props'; format = 'ou';
+      let ent = desc.replace(new RegExp('\\s*' + xEscapeRe(strike) + '\\s*' + xEscapeRe(rawType) + '\\s*$', 'i'), '').trim();
+      if (!ent || ent === desc) ent = desc.replace(new RegExp('\\s*' + xEscapeRe(rawType) + '\\s*$', 'i'), '').trim();
+      entityName = ent || desc; title = entityName; subtitle = type + (strike ? ' · ' + strike : '');
+    } else {
+      category = 'specials'; format = 'single'; title = desc || type; subtitle = type;
+    }
+    const g = xGroup(groups, String(m.marketId || (rawType + '|' + desc)), {
+      category: category, format: format, type: type, statKey: category === 'team' ? 'team_total' : xPropStatKey(type),
+      entityType: category === 'team' ? 'team' : (category === 'props' ? 'athlete' : ''), entityId: '', entityName: entityName,
+      line: line, lineText: lineText, title: title, subtitle: subtitle
+    });
+    outs.forEach(function (o, i) {
+      const other = outs[i === 0 ? 1 : 0];
+      const bid = probability(other && other.bid && other.bid.price);
+      if (bid == null) return;
+      const ask = 1 - bid;
+      const odds = americanFromProbability(ask);
+      if (odds == null) return;
+      const sideRaw = String(o.side || '').toUpperCase();
+      const name = String(o.name || '').trim();
+      const selLabel = sideRaw === 'OVER' || /^over\b/i.test(name) ? 'Over' : sideRaw === 'UNDER' || /^under\b/i.test(name) ? 'Under' :
+        sideRaw === 'YES' ? 'Yes' : sideRaw === 'NO' ? 'No' : (name || sideRaw || ('Option ' + (i + 1)));
+      const selKey = sideRaw === 'OVER' ? 'over' : sideRaw === 'UNDER' ? 'under' : sideRaw === 'YES' ? 'yes' : sideRaw === 'NO' ? 'no' : sideRaw === 'HOME' ? 'home' : sideRaw === 'AWAY' ? 'away' : (i === 0 ? 'a' : 'b');
+      let legText;
+      if (format === 'ou') {
+        const prefix = category === 'game' ? '' : (entityName ? entityName + ' ' : '');
+        const suffix = category === 'game' ? type : type;
+        legText = (prefix + selLabel + ' ' + (lineText || '') + ' ' + suffix).replace(/\s+/g, ' ').trim();
+      } else if (format === 'spread') {
+        legText = (selLabel + ' ' + type).replace(/\s+/g, ' ').trim();
+      } else if (format === 'moneyline') {
+        legText = (selLabel + ' ' + type).replace(/\s+/g, ' ').trim();
+      } else {
+        legText = (title && title.toLowerCase() !== type.toLowerCase() ? title + ' · ' + selLabel : type + ' · ' + selLabel);
+      }
+      xAddSelection(g, selKey, selLabel, odds, legText);
+    });
+  });
+  return { groups: xCoordinated(groups), updated: new Date().toISOString() };
+}
+
+const POLY_PROP_LABELS = {
+  points: 'Points', rebounds: 'Rebounds', assists: 'Assists', threes: '3-Pointers Made', steals: 'Steals', blocks: 'Blocks',
+  points_rebounds_assists: 'Points + Rebounds + Assists', points_rebounds: 'Points + Rebounds', points_assists: 'Points + Assists',
+  rebounds_assists: 'Rebounds + Assists', double_double: 'Double Double', triple_double: 'Triple Double'
+};
+async function fetchPolyProps(lg, slug) {
+  const data = await fetchJson('https://gamma-api.polymarket.com/events?slug=' + encodeURIComponent(slug), 20000);
+  const ev = Array.isArray(data) ? data[0] : data;
+  const groups = new Map();
+  const ms = (ev && ev.markets) || [];
+  function askFor(m, i) {
+    if (i === 0) return probability(m.bestAsk);
+    const bid = probability(m.bestBid);
+    return bid != null ? 1 - bid : null;
+  }
+  ms.forEach(function (m) {
+    if (m.closed || m.active === false || m.acceptingOrders === false) return;
+    let outs;
+    try { outs = JSON.parse(m.outcomes || '[]'); } catch (e) { outs = []; }
+    if (!Array.isArray(outs) || outs.length !== 2) return;
+    const rawType = String(m.sportsMarketType || '').toLowerCase();
+    const period = /^first_half_/.test(rawType) ? '1H' : /^second_half_/.test(rawType) ? '2H' :
+      (/^(q[1-4])_/.test(rawType) ? rawType.slice(0, 2).toUpperCase() : '');
+    const baseType = rawType.replace(/^(first_half_|second_half_|q[1-4]_)/, '');
+    const question = String(m.question || '').replace(/\s+/g, ' ').trim();
+    const propMatch = question.match(/^(.+?):\s*(.+?)\s+O\/U\s+([\d.]+)$/i);
+    const teamTotalMatch = question.match(/^(.+?)\s+Team Total(?:\s+([\d.]+))?:?\s*(?:O\/U\s*)?([\d.]+)?$/i);
+    let category = 'specials', format = 'single', type = baseType ? baseType.replace(/_/g, ' ') : 'Market';
+    let entityName = '', title = question, subtitle = '', line = num(m.line), lineText = '', statKey = xPropStatKey(type);
+    let labels = outs.map(function (o, i) { return String(o); }), keys = ['a', 'b'];
+    if (teamTotalMatch || baseType === 'team_totals') {
+      category = 'team'; format = 'ou';
+      entityName = teamTotalMatch ? teamTotalMatch[1].trim() : (question.split(':')[0] || '').replace(/\b(1H|2H|1Q|2Q|3Q|4Q)\b/ig, '').replace(/\bTeam Total\b/ig, '').trim();
+      if (line == null) line = num(teamTotalMatch ? (teamTotalMatch[3] || teamTotalMatch[2]) : (question.match(/([\d.]+)\s*$/) || [])[1]);
+      lineText = line != null ? String(line) : (teamTotalMatch ? (teamTotalMatch[3] || teamTotalMatch[2] || '') : '');
+      type = (period ? period + ' ' : '') + 'Team Total';
+      title = entityName || 'Team Total'; subtitle = type + (lineText ? ' · ' + lineText : '');
+      statKey = 'team_total'; labels = ['Over', 'Under']; keys = ['over', 'under'];
+    } else if (baseType === 'spreads') {
+      category = 'game'; format = 'spread';
+      if (line == null) { const lm = question.match(/\(([+-]?[\d.]+)\)/); line = lm ? num(lm[1]) : null; }
+      if (line == null) return;
+      const neg = -Math.abs(line), pos = Math.abs(line);
+      const firstLine = line < 0 ? neg : pos, secondLine = line < 0 ? pos : neg;
+      labels = [outs[0] + ' ' + (firstLine > 0 ? '+' : '') + firstLine, outs[1] + ' ' + (secondLine > 0 ? '+' : '') + secondLine];
+      keys = ['a', 'b']; type = (period ? period + ' ' : '') + 'Spread';
+      title = type; subtitle = labels[0]; lineText = String(line); statKey = 'spread';
+    } else if (baseType === 'totals') {
+      category = 'game'; format = 'ou';
+      if (line == null) { const lm = question.match(/O\/U\s*([\d.]+)/i); line = lm ? num(lm[1]) : null; }
+      if (line == null) return;
+      lineText = String(line); type = (period ? period + ' ' : '') + 'Total';
+      title = type; subtitle = lineText; entityName = ''; statKey = 'total';
+      labels = ['Over', 'Under']; keys = ['over', 'under'];
+    } else if (baseType === 'moneyline') {
+      category = 'game'; format = 'moneyline'; type = (period ? period + ' ' : '') + 'Moneyline';
+      title = type; subtitle = question; labels = outs.map(String); keys = ['a', 'b']; statKey = 'moneyline';
+    } else if (propMatch) {
+      category = 'props'; format = 'ou';
+      entityName = propMatch[1].trim();
+      const statRaw = propMatch[2].trim();
+      type = POLY_PROP_LABELS[baseType] || POLY_PROP_LABELS[xPropStatKey(statRaw)] || statRaw.replace(/\b\w/g, function (c) { return c.toUpperCase(); });
+      if (line == null) line = num(propMatch[3]);
+      lineText = line != null ? String(line) : propMatch[3];
+      title = entityName; subtitle = type + (lineText ? ' · ' + lineText : '');
+      statKey = xPropStatKey(type);
+      labels = ['Over', 'Under']; keys = ['over', 'under'];
+    } else {
+      category = 'specials'; format = 'single'; type = baseType ? baseType.replace(/_/g, ' ').replace(/\b\w/g, function (c) { return c.toUpperCase(); }) : 'Market';
+      title = question; subtitle = type; labels = outs.map(String); keys = ['a', 'b']; statKey = xPropStatKey(type);
+    }
+    const g = xGroup(groups, String(m.slug || m.id || (question + '|' + lineText)), {
+      category: category, format: format, type: type, statKey: statKey,
+      entityType: category === 'team' ? 'team' : (category === 'props' ? 'athlete' : ''), entityId: '', entityName: entityName,
+      line: line, lineText: lineText, title: title, subtitle: subtitle
+    });
+    outs.forEach(function (o, i) {
+      const ask = askFor(m, i);
+      if (ask == null) return;
+      const odds = americanFromProbability(ask);
+      if (odds == null) return;
+      const selLabel = labels[i] || String(o);
+      let legText;
+      if (format === 'ou' && category === 'props') legText = (entityName + ' ' + selLabel + ' ' + lineText + ' ' + type).trim();
+      else if (format === 'ou' && category === 'team') legText = (entityName + ' ' + selLabel + ' ' + lineText + ' ' + type).trim();
+      else if (format === 'ou') legText = (selLabel + ' ' + lineText + ' ' + type).trim();
+      else if (format === 'spread' || format === 'moneyline') legText = (selLabel + ' ' + type).trim();
+      else legText = (question + ' · ' + selLabel).trim();
+      xAddSelection(g, keys[i] || (i === 0 ? 'a' : 'b'), selLabel, odds, legText);
+    });
+  });
+  return { groups: xCoordinated(groups), updated: new Date().toISOString() };
+}
+
+function sleep(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+async function kalshiPropJson(url) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(url, {
+        headers: { 'user-agent': UA, 'accept': 'application/json' },
+        signal: AbortSignal.timeout(14000)
+      });
+      if (res.status === 429) { if (attempt === 0) { await sleep(1500); continue; } return null; }
+      if (!res.ok) return null;
+      return await res.json();
+    } catch (e) { if (attempt === 0) { await sleep(300); continue; } return null; }
+  }
+  return null;
+}
+async function fetchKalshiProps(lg, eventId) {
+  const rawId = String(eventId || '');
+  const groupKey = rawId.indexOf('-') >= 0 ? rawId.split('-').slice(1).join('-') : rawId;
+  const seriesList = KALSHI_PROP_SERIES[lg.id] || [];
+  const groups = new Map();
+  for (let i = 0; i < seriesList.length; i++) {
+    const series = seriesList[i][0], typeLabel = seriesList[i][1];
+    if (i > 0) await sleep(110);
+    const eventTicker = series + '-' + groupKey;
+    const data = await kalshiPropJson('https://api.elections.kalshi.com/trade-api/v2/events/' + encodeURIComponent(eventTicker) + '?with_nested_markets=true');
+    const ev = data && data.event;
+    if (!ev || !Array.isArray(ev.markets)) continue;
+    ev.markets.forEach(function (m) {
+      if (m.status && m.status !== 'open' && m.status !== 'active') return;
+      const yesAsk = probability(m.yes_ask_dollars), noAsk = probability(m.no_ask_dollars);
+      if (yesAsk == null && noAsk == null) return;
+      const titleRaw = String(m.title || m.yes_sub_title || '').replace(/\s+/g, ' ').trim();
+      const ci = titleRaw.indexOf(':');
+      let entityName = ci > 0 ? titleRaw.slice(0, ci).trim() : String(ev.title || typeLabel).split(':')[0].trim();
+      const line = num(m.floor_strike);
+      const lineText = line != null ? String(line) : '';
+      const category = typeLabel === 'Team Total' || typeLabel === 'Team Yards' ? 'team' : 'props';
+      if (category === 'team') {
+        const tm = titleRaw.match(/^(.+?)\s+(?:over|under)\s+[\d.]+\s+(.*)$/i);
+        if (tm && tm[1]) entityName = tm[1].trim();
+      }
+      const g = xGroup(groups, String(m.ticker || (entityName + '|' + lineText + '|' + typeLabel)), {
+        category: category, format: line != null ? 'ou' : 'yesno', type: typeLabel, statKey: xPropStatKey(typeLabel),
+        entityType: category === 'team' ? 'team' : 'athlete', entityId: '', entityName: entityName,
+        line: line, lineText: lineText, title: entityName,
+        subtitle: typeLabel + (lineText ? ' · ' + lineText : '')
+      });
+      if (line != null) {
+        if (yesAsk != null) xAddSelection(g, 'over', 'Over', americanFromProbability(yesAsk), (entityName + ' Over ' + lineText + ' ' + typeLabel).trim());
+        if (noAsk != null) xAddSelection(g, 'under', 'Under', americanFromProbability(noAsk), (entityName + ' Under ' + lineText + ' ' + typeLabel).trim());
+      } else {
+        if (yesAsk != null) xAddSelection(g, 'yes', 'Yes', americanFromProbability(yesAsk), (entityName + ' ' + typeLabel + ' Yes').trim());
+        if (noAsk != null) xAddSelection(g, 'no', 'No', americanFromProbability(noAsk), (entityName + ' ' + typeLabel + ' No').trim());
+      }
+    });
+  }
+  return { groups: xCoordinated(groups), updated: new Date().toISOString() };
+}
+async function apiBookProps(query) {
+  const lg = BY_ID[query.league];
+  if (!lg) throw httpError(400, 'unknown league');
+  const book = String(query.book || '').toLowerCase();
+  if (book !== 'novig' && book !== 'poly' && book !== 'kalshi') throw httpError(400, 'props feed is not available for that book');
+  const eventId = String(query.event || '').trim();
+  if (!eventId || eventId.length > 240) throw httpError(400, 'A valid event ID is required.');
+  const provider = book === 'novig' ? 'Novig' : book === 'poly' ? 'Polymarket' : 'Kalshi';
+  const ttl = book === 'kalshi' ? 20000 : 12000;
+  const data = await cached('bookprops:' + book + ':' + lg.id + ':' + eventId, ttl, async function () {
+    if (book === 'novig') return await fetchNovigProps(lg, eventId);
+    if (book === 'poly') return await fetchPolyProps(lg, eventId);
+    return await fetchKalshiProps(lg, eventId);
+  });
+  const groups = data.groups || [];
+  const offerCount = groups.reduce(function (n, g) { return n + g.selections.length; }, 0);
+  return {
+    league: lg.id, book: book, provider: provider, event: eventId,
+    updated: data.updated || new Date().toISOString(),
+    groups: groups, groupCount: groups.length, offerCount: offerCount, empty: !groups.length
+  };
+}
+
 /* ------------------------------------------------------------------- router */
 
 const ROUTES = {
@@ -4560,6 +4918,7 @@ const ROUTES = {
   '/api/player': apiPlayer,
   '/api/dk-props': apiDkProps,
   '/api/dk-futures': apiDkFutures,
+  '/api/book-props': apiBookProps,
   '/api/leaders': apiLeaders
 };
 

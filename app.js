@@ -94,7 +94,7 @@
     notif: loadPrefs(),
     slip: { legs: [], stake: 100, customStake: false, customText: '' },
     savedSlips: loadSavedSlips(),
-    slipHub: { tab: 'book', view: 'games', league: 'all', futuresLeague: 'nba', open: {}, loading: {}, errors: {}, props: {}, markets: {}, marketMeta: {}, names: {}, updated: {}, details: {}, futures: {} },
+    slipHub: { tab: 'book', view: 'games', league: 'all', futuresLeague: 'nba', open: {}, loading: {}, errors: {}, props: {}, markets: {}, marketMeta: {}, names: {}, updated: {}, details: {}, futures: {}, xmarkets: {}, xmeta: {}, xloading: {}, xerrors: {}, xreq: {}, xdk: {} },
     slipDrawer: { open: false, confirm: false },
     bookOdds: { leagues: {}, loading: {}, errors: {}, at: {}, sig: '' },
     /* The last Slip Hub page: scroll, expanded cards and an open player-props
@@ -2290,7 +2290,13 @@
   }
   function legAvailable(leg, bookId) {
     if (leg.estimated) return false; /* Model props are not verified sportsbook offers. */
-    if (leg.onlyBook) return leg.onlyBook === bookId; /* DraftKings prop price stays on DraftKings. */
+    if (leg.dkGame || leg.propGame || leg.kind === 'prop' || leg.xBook) return true; /* Props can be tailed to any book to check. */
+    if (leg.onlyBook) {
+      if (leg.onlyBook === bookId) return true;
+      /* Props from another book can still be carried to any book to check. */
+      if (leg.dkGame || leg.propGame || leg.kind === 'prop' || leg.xBook) return true;
+      return false;
+    }
     var s = String(leg.key || leg.market || '') + '|' + bookId;
     var h = 2166136261;
     for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = (h * 16777619) >>> 0; }
@@ -2573,9 +2579,15 @@
       if (hub.view === 'futures') loadHubFutures(hub.futuresLeague || 'nba', true);
       else hubOpenGameIds().forEach(function (id) { ids[id] = 1; });
     }
-    if (state.sheet && state.sheet.type === 'dkmarkets') ids[state.sheet.id] = 1;
+    if (state.sheet && state.sheet.type === 'dkmarkets') {
+      ids[state.sheet.id] = 1;
+      if (EXTRA_PROP_BOOKS[state.sheet.book || 'dk']) {
+        var sxev = DK.findEvent(state.sheet.id);
+        if (sxev) loadXMarkets(sxev, state.sheet.book, true);
+      }
+    }
     state.slip.legs.forEach(function (l) {
-      var gid = l.dkGame || l.propGame;
+      var gid = l.dkGame || l.propGame || l.xGame;
       if (gid && DK.findEvent(gid)) ids[gid] = 1;
     });
     Object.keys(ids).forEach(function (id) {
@@ -2760,31 +2772,240 @@
     });
   }
 
-  function openDkMarketsSheet(ev) {
+  var EXTRA_PROP_BOOKS = { novig: 1, poly: 1, kalshi: 1 };
+  function xKey(book, gid) { return book + ':' + gid; }
+  var X_STAT_PATTERNS = [
+    ['points rebounds assists', 'pra'], ['points and rebounds and assists', 'pra'], ['points rebounds and assists', 'pra'], ['pts reb ast', 'pra'],
+    ['points rebounds', 'pr'], ['points and rebounds', 'pr'], ['points assists', 'pa'], ['points and assists', 'pa'], ['rebounds assists', 'ra'], ['rebounds and assists', 'ra'], ['assists and rebounds', 'ra'], ['assists and points', 'pa'], ['rebounds and points', 'pr'],
+    ['free throws made', 'free_throws'], ['field goals made', 'field_goals'], ['carries', 'rushing_attempts'],
+    ['steals blocks', 'steals_blocks'], ['steals and blocks', 'steals_blocks'], ['steals + blocks', 'steals_blocks'],
+    ['double double', 'double_double'], ['triple double', 'triple_double'],
+    ['3 pointers made', 'threes'], ['three pointers made', 'threes'], ['3 point field goals', 'threes'], ['threes', 'threes'], ['three point', 'threes'],
+    ['passing and rushing yards', 'pass_rush_yards'], ['passing yards', 'passing_yards'], ['passing touchdowns', 'passing_tds'], ['passing td', 'passing_tds'],
+    ['passing completions', 'completions'], ['completions', 'completions'], ['passing attempts', 'passing_attempts'],
+    ['interceptions thrown', 'passing_ints'], ['interceptions', 'passing_ints'], ['rushing and receiving yards', 'rush_rec_yards'], ['rushing receiving yards', 'rush_rec_yards'],
+    ['rushing yards', 'rushing_yards'], ['rushing attempts', 'rushing_attempts'], ['receiving yards', 'receiving_yards'], ['receptions', 'receptions'],
+    ['anytime touchdown scorer', 'anytime_td'], ['anytime touchdown', 'anytime_td'], ['first touchdown scorer', 'first_td'], ['first touchdown', 'first_td'], ['touchdowns', 'touchdowns'],
+    ['goals assists', 'goals_assists'], ['goals and assists', 'goals_assists'], ['first goal scorer', 'first_goal'], ['shots on goal', 'shots_on_goal'], ['shots on target', 'shots_on_target'], ['shots', 'shots'], ['goals', 'goals'], ['assists', 'assists'], ['saves', 'saves'],
+    ['hits runs rbis', 'hrr'], ['hits runs and rbis', 'hrr'], ['pitcher strikeouts', 'strikeouts'], ['strikeouts', 'strikeouts'], ['home runs', 'home_runs'], ['total bases', 'total_bases'], ['hits allowed', 'hits_allowed'], ['hits', 'hits'], ['rbis', 'rbis'], ['runs batted in', 'rbis'], ['walks', 'walks'], ['stolen bases', 'stolen_bases'], ['batter strikeouts', 'batter_strikeouts'], ['earned runs', 'earned_runs'], ['pitcher outs', 'pitching_outs'],
+    ['points', 'points'], ['rebounds', 'rebounds'], ['blocks', 'blocks'], ['steals', 'steals'], ['team total', 'team_total']
+  ];
+  function xStatKeyFromType(text) {
+    var s = String(text || '').toLowerCase().replace(/\+/g, ' and ').replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+    for (var i = 0; i < X_STAT_PATTERNS.length; i++) {
+      if (s.indexOf(X_STAT_PATTERNS[i][0]) >= 0) return X_STAT_PATTERNS[i][1];
+    }
+    return s.replace(/ /g, '_');
+  }
+  function xSideKey(v) {
+    var s = String(v || '').toLowerCase().trim();
+    if (s === 'yes' || s === 'over') return 'over';
+    if (s === 'no' || s === 'under') return 'under';
+    return s;
+  }
+  function propPersonKey(name) {
+    var s = String(name || '').toLowerCase();
+    try { s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, ''); } catch (e) {}
+    return s.replace(/[.'\u2019,-]/g, ' ').replace(/\b(jr|sr|ii|iii|iv|v)\b/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+  function namesMatch(a, b, team) {
+    var x = propPersonKey(a), y = propPersonKey(b);
+    if (!x || !y) return false;
+    if (x === y) return true;
+    if (team && x.length > 3 && y.length > 3 && (x.indexOf(y) >= 0 || y.indexOf(x) >= 0)) return true;
+    return false;
+  }
+  function propEntityFromMarket(market) {
+    var m = String(market || '');
+    var ix = m.search(/\s(Over|Under)\s+[\d.]+\s+/i);
+    return ix > 0 ? m.slice(0, ix).trim() : '';
+  }
+  function propRefFromLeg(l) {
+    if (!l) return null;
+    var gid = l.xBook ? l.xGame : (l.dkGame || (l.kind === 'prop' ? l.propGame : ''));
+    if (!gid) return null;
+    var category = l.xBook ? (l.xCat === 'team' ? 'team' : (l.xCat === 'props' ? 'props' : '')) :
+      (l.dkGame ? (l.dkCat === 'props' || l.dkCat === 'team' ? l.dkCat : '') : 'props');
+    if (!category) return null;
+    var entityName = '';
+    if (l.xBook) entityName = l.xEntityName || propEntityFromMarket(l.market) || l.xEntity || '';
+    else if (l.dkGame) {
+      if (l.dkEntityType === 'athlete') entityName = hubAthleteName(l.dkGame, l.dkEntityId);
+      else if (l.dkEntityType === 'team') entityName = hubTeamName(DK.findEvent(l.dkGame), l.dkEntityId);
+      if (!entityName || /^Athlete\s/.test(entityName) || /^Team\s/.test(entityName)) entityName = propEntityFromMarket(l.market) || '';
+      if (/^Athlete\s/.test(entityName) || /^Team\s/.test(entityName)) entityName = '';
+    } else {
+      var p = (state.slipHub.names[l.propGame] || {})[String(l.propId)];
+      entityName = (p && p.name) || propEntityFromMarket(l.market) || '';
+    }
+    var statKey = '';
+    if (l.xBook) statKey = l.xStat || (category === 'team' ? 'team_total' : xStatKeyFromType(l.xType || ''));
+    else if (l.dkGame) statKey = category === 'team' ? 'team_total' : xStatKeyFromType(l.dkType || l.dkGroupType || '');
+    else statKey = xStatKeyFromType(l.propType || '');
+    var line = null;
+    if (l.xBook && l.xLine != null) line = Number(l.xLine);
+    else if (l.dkGame && l.dkLine != null) line = Number(l.dkLine);
+    else if (l.kind === 'prop' && l.propLine != null) line = Number(l.propLine);
+    if (line != null && !isFinite(line)) line = null;
+    var side = l.xBook ? xSideKey(l.xSide || l.xSel || '') : (l.dkGame ? xSideKey(l.dkSel || '') : (l.propSide === 'under' ? 'under' : 'over'));
+    return { game: gid, category: category, entityName: entityName, statKey: statKey, line: line, side: side };
+  }
+  function matchGroupsForRef(groups, gid, ref) {
+    if (!groups) return { status: 'unloaded' };
+    if (!ref || !ref.entityName || !ref.statKey) return { status: 'none' };
+    var ev = DK.findEvent(gid);
+    var same = false;
+    for (var i = 0; i < groups.length; i++) {
+      var g = groups[i];
+      if (!g || !g.selections || !g.selections.length) continue;
+      if (g.category !== ref.category) continue;
+      if (g.format && g.format !== 'ou') continue;
+      var st = g.statKey || (g.category === 'team' ? 'team_total' : xStatKeyFromType(g.type || ''));
+      if (st !== ref.statKey) continue;
+      var gn = g.entityName || g.title || '';
+      if (!gn && g.entityType === 'athlete') gn = hubAthleteName(gid, g.entityId);
+      if (!gn && g.entityType === 'team' && ev) gn = hubTeamName(ev, g.entityId);
+      if (!namesMatch(gn, ref.entityName, ref.category === 'team')) continue;
+      same = true;
+      if (g.line != null && ref.line != null && Math.abs(Number(g.line) - ref.line) < 0.01) {
+        var sel = null;
+        (g.selections || []).forEach(function (s) { if (!sel && xSideKey(s.key || s.label || '') === ref.side) sel = s; });
+        if (sel && isFinite(Number(sel.odds)) && Number(sel.odds) !== 0) return { status: 'ok', price: Number(sel.odds) };
+        return { status: 'noprice' };
+      }
+    }
+    return { status: same ? 'line' : 'none' };
+  }
+  function getBookOddsData(league) {
+    var bo = state.bookOdds;
+    bo.req = bo.req || {};
+    if (bo.leagues[league] && bo.at[league] && Date.now() - bo.at[league] < 60000) return Promise.resolve(bo.leagues[league]);
+    if (bo.req[league]) return bo.req[league];
+    bo.req[league] = DK.API.bookOdds(league).then(function (d) {
+      bo.leagues[league] = d || { events: [], books: [] };
+      bo.at[league] = Date.now();
+      bo.errors[league] = null;
+      delete bo.req[league];
+      return bo.leagues[league];
+    }).catch(function (err) { delete bo.req[league]; throw err; });
+    return bo.req[league];
+  }
+  function loadXMarkets(ev, book, quiet) {
+    if (!ev || !EXTRA_PROP_BOOKS[book]) return Promise.resolve(null);
+    var hub = state.slipHub, key = xKey(book, ev.id);
+    if (hub.xloading[key]) return hub.xreq[key] || Promise.resolve(null);
+    var meta = hub.xmeta[key];
+    if (quiet && meta && meta.at && Date.now() - meta.at < 12000) return Promise.resolve(hub.xmarkets[key] || null);
+    hub.xloading[key] = true;
+    hub.xerrors[key] = null;
+    var p = getBookOddsData(ev.league).then(function (data) {
+      var list = data && data[book] && data[book].events;
+      var row = findFeedEventIn(ev, list);
+      if (!row || !row.id) throw new Error('No ' + bookOf(book).name + ' event was found for this game.');
+      return DK.API.bookProps(ev.league, book, row.id);
+    }).then(function (d) {
+      hub.xmarkets[key] = (d && d.groups) || [];
+      hub.xmeta[key] = { updated: (d && d.updated) || '', groupCount: (d && d.groupCount) || 0, offerCount: (d && d.offerCount) || 0, empty: !!(d && d.empty), at: Date.now(), eventId: (d && d.event) || '' };
+      hub.xloading[key] = false; hub.xerrors[key] = null; delete hub.xreq[key];
+      renderSlipDrawer();
+      if (state.sheet && state.sheet.type === 'dkmarkets' && String(state.sheet.id) === String(ev.id) && (state.sheet.book || 'dk') === book) renderDkMarketsSheet(true);
+      return hub.xmarkets[key];
+    }).catch(function (err) {
+      hub.xloading[key] = false;
+      delete hub.xreq[key];
+      hub.xerrors[key] = (err && err.message) || (bookOf(book).name + ' markets are unavailable right now.');
+      var prevMeta = hub.xmeta[key] || {};
+      hub.xmeta[key] = Object.assign({}, prevMeta, { at: Date.now() });
+      renderSlipDrawer();
+      if (state.sheet && state.sheet.type === 'dkmarkets' && String(state.sheet.id) === String(ev.id) && (state.sheet.book || 'dk') === book) renderDkMarketsSheet(true);
+      return hub.xmarkets[key] || null;
+    });
+    hub.xreq[key] = p;
+    return p;
+  }
+  function ensureExtraProps() {
+    var hub = state.slipHub;
+    var need = {};
+    (state.slip.legs || []).forEach(function (l) {
+      var gid = l.xGame || l.dkGame || l.propGame;
+      if (!gid) return;
+      if (!(l.xBook || l.dkGame || l.propGame || l.kind === 'prop')) return;
+      var ev = DK.findEvent(gid);
+      if (ev) need[gid] = ev;
+    });
+    Object.keys(need).forEach(function (gid) {
+      var ev = need[gid];
+      ['novig', 'poly', 'kalshi'].forEach(function (bk) {
+        var key = xKey(bk, gid), meta = hub.xmeta[key];
+        if (hub.xloading[key]) return;
+        if (meta && meta.at && Date.now() - meta.at < 12000) return;
+        loadXMarkets(ev, bk, true);
+      });
+      var hasX = (state.slip.legs || []).some(function (l) { return l.xGame === gid; });
+      if (hasX && !hub.xdk[gid]) {
+        var mm = hub.marketMeta[gid];
+        if (!hub.loading[gid] && (!mm || !mm.at || Date.now() - mm.at > 14000)) {
+          hub.xdk[gid] = true;
+          var req = loadHubProps(ev, true, true);
+          if (req && req.then) req.then(function () { delete hub.xdk[gid]; }).catch(function () { delete hub.xdk[gid]; });
+          else delete hub.xdk[gid];
+        }
+      }
+    });
+  }
+  function openDkMarketsSheet(ev, bookId) {
     if (!ev) return;
     if (watchedGameId) { DK.unwatchGame(watchedGameId); watchedGameId = null; }
     stopTailPoll();
     stopDkPoll();
-    state.sheet = { type: 'dkmarkets', id: ev.id, league: ev.league, category: 'all', q: '', limit: 30 };
+    var b = bookId && BOOKS.some(function (x) { return x.id === bookId; }) ? bookId : 'dk';
+    state.sheet = { type: 'dkmarkets', id: ev.id, league: ev.league, book: b, category: 'all', q: '', limit: 30 };
     sheetEl.__sig = null;
-    renderDkMarketsSheet(false);
     if (!state.slipHub.markets[ev.id]) loadHubProps(ev, false, true);
     else if (!state.slipHub.loading[ev.id]) loadHubProps(ev, true, true);
+    if (EXTRA_PROP_BOOKS[b]) loadXMarkets(ev, b, false);
+    renderDkMarketsSheet(false);
   }
 
   /* The full DraftKings market book for one game: every prop, milestone,
      scorer special, team total and game/period market in the feed, filterable
      by category and search. Each price adds to the persistent bet slip. */
+  function xOfferBtn(ev, bookId, g, sel) {
+    var key = bookId + ':' + ev.id + ':' + g.key + ':' + sel.key;
+    var on = false;
+    state.slip.legs.forEach(function (l) { if (l.key === key) on = true; });
+    return '<button class="mk dk-sel' + (on ? ' on' : '') + '" data-action="slip-x-add" data-book="' + esc(bookId) +
+      '" data-game="' + esc(ev.id) + '" data-league="' + esc(ev.league) + '" data-market="' + esc(g.key) +
+      '" data-sel="' + esc(sel.key) + '" aria-pressed="' + (on ? 'true' : 'false') + '"><span class="dk-sel-l">' +
+      esc(sel.label || '') + '</span><i>' + esc(sel.text || oddsLine(sel.odds)) + '</i></button>';
+  }
+
   function renderDkMarketsSheet(keepScroll) {
     var s = state.sheet;
     if (!s || s.type !== 'dkmarkets') return;
     var ev = DK.findEvent(s.id);
     if (!ev) { closeSheet(); return; }
     var hub = state.slipHub;
-    var groups = hub.markets[s.id];
-    var meta = hub.marketMeta[s.id] || {};
-    var loading = !!hub.loading[s.id];
-    var err = hub.errors[s.id];
+    var bookId = s.book || 'dk';
+    var book = bookOf(bookId) || bookOf('dk');
+    var isX = !!EXTRA_PROP_BOOKS[bookId];
+    var isRef = bookId === 'fd' || bookId === 'mgm' || bookId === 'czr';
+    var xk = xKey(bookId, s.id);
+    var groups, meta, loading, err, stamp;
+    if (isX) {
+      groups = hub.xmarkets[xk];
+      meta = hub.xmeta[xk] || {};
+      loading = !!hub.xloading[xk];
+      err = hub.xerrors[xk];
+      stamp = meta.updated;
+    } else {
+      groups = hub.markets[s.id];
+      meta = hub.marketMeta[s.id] || {};
+      loading = !!hub.loading[s.id];
+      err = hub.errors[s.id];
+      stamp = hub.updated[s.id];
+    }
+    var baseName = isX ? book.name : 'DraftKings';
     var bodyEl = sheetEl.querySelector('.sheet-body');
     var y = keepScroll && bodyEl ? bodyEl.scrollTop : 0;
     var active = document.activeElement;
@@ -2793,37 +3014,55 @@
     var q = String(s.q || '').trim().toLowerCase();
     var counts = { all: 0 };
     (groups || []).forEach(function (g) {
-      var n = g.selections.length;
+      var n = (g.selections || []).length;
       counts.all += n;
       counts[g.category] = (counts[g.category] || 0) + n;
     });
-    var body = '<div class="dk-sheet">' +
-      '<p class="hub-note" style="margin:0 0 8px">Every DraftKings prop, milestone, special, team and game market in the ESPN feed is listed here with its real DraftKings price. Tap odds to add to your slip. DegenKings takes no wagers; other books\' odds are not in this feed.</p>' +
-      '<input id="dkMarketSearch" class="dk-search" type="search" placeholder="Search player, team or market" value="' + esc(s.q || '') + '" autocomplete="off" aria-label="Search DraftKings markets" />';
+    var tabs = '<div class="chip-row dk-books" style="flex-wrap:wrap" role="tablist" aria-label="Market book">' + BOOKS.map(function (b) {
+      var tag = EXTRA_PROP_BOOKS[b.id] ? ' · LIVE' : (b.id === 'dk' ? '' : ' · REF');
+      return '<button class="pill dk-book-pill' + (b.id === bookId ? ' active' : '') + '" role="tab" aria-selected="' +
+        (b.id === bookId ? 'true' : 'false') + '" data-action="dk-market-book" data-v="' + esc(b.id) + '">' +
+        esc(b.short) + tag + '</button>';
+    }).join('') + '</div>';
+    var note;
+    if (isX) note = 'Every ' + book.name + ' market for this game from its public feed is listed with the live best ask before fees. Tap odds to add to your slip. DegenKings takes no wagers; markets with no live quote are not shown.';
+    else if (isRef) note = book.name + ' does not publish a public prop feed. This is the DraftKings market list at DraftKings prices for reference only: tap a leg to add it, then TAIL ON ' + book.short + ' to check the line and odds on ' + book.name + '.';
+    else note = 'Every DraftKings prop, milestone, special, team and game market in the ESPN feed is listed with its real DraftKings price. Tap odds to add to your slip. Switch book above for Novig, Polymarket and Kalshi live markets, or a DraftKings reference list for books with no public prop feed.';
+    var body = '<div class="dk-sheet">' + tabs +
+      '<p class="hub-note" style="margin:8px 0 8px">' + esc(note) + '</p>' +
+      '<input id="dkMarketSearch" class="dk-search" type="search" placeholder="Search player, team or market" value="' + esc(s.q || '') + '" autocomplete="off" aria-label="Search ' + esc(baseName) + ' markets" />';
     if (groups) {
-      body += '<div class="chip-row dk-cats">' + HUB_CATS.map(function (c) {
+      body += '<div class="chip-row dk-cats">' + HUB_CATS.filter(function (c) { return c[0] === 'all' || counts[c[0]]; }).map(function (c) {
         var label = c[1] + (counts[c[0]] ? ' ' + counts[c[0]] : '');
         return '<button class="pill' + (s.category === c[0] ? ' active' : '') + '" data-action="dk-market-cat" data-v="' + c[0] + '">' + esc(label) + '</button>';
       }).join('') + '</div>';
     }
     if (loading && !groups) {
-      body += '<div class="skeleton-row"><span></span><span></span><span></span></div><p class="hub-prop-src">Loading every DraftKings market for this game…</p>';
+      body += '<div class="skeleton-row"><span></span><span></span><span></span></div><p class="hub-prop-src">Loading every ' + esc(baseName) + ' market for this game…</p>';
     } else if (err && !groups) {
       body += '<div class="hub-prop-err">' + esc(err) + ' <button class="btn sm" data-action="dk-market-retry">TRY AGAIN</button></div>';
     } else if (!groups) {
-      body += '<div class="empty" style="padding:18px">DraftKings markets have not loaded for this game yet. <button class="btn sm" data-action="dk-market-retry">LOAD MARKETS</button></div>';
+      body += '<div class="empty" style="padding:18px">' + esc(baseName) + ' markets have not loaded for this game yet. <button class="btn sm" data-action="dk-market-retry">LOAD MARKETS</button></div>';
     } else if (!groups.length) {
-      body += '<div class="empty" style="padding:18px">ESPN has no DraftKings prop, special or team markets posted for this game right now. The main lines on the game card are still live.</div>';
+      body += '<div class="empty" style="padding:18px">' + esc(baseName) + ' has no prop or game markets with a live quote for this game right now. The main lines on the game card are still live.</div>';
     } else {
       var list = [];
       groups.forEach(function (g) {
         if (s.category !== 'all' && g.category !== s.category) return;
-        var head = dkCardHead(ev, g);
-        var sels = g.selections.map(function (sel) { return { sel: sel, label: dkSelLabel(ev, g, sel) }; });
+        var head, sels;
+        if (isX) {
+          head = { title: g.title || g.entityName || g.type || 'Market', sub: g.subtitle || '' };
+          sels = (g.selections || []).map(function (sel) { return { sel: sel, label: sel.label || '' }; });
+        } else {
+          head = dkCardHead(ev, g);
+          sels = g.selections.map(function (sel) { return { sel: sel, label: dkSelLabel(ev, g, sel) }; });
+        }
         if (q) {
-          var titleHay = (head.title + ' ' + head.sub + ' ' + g.type).toLowerCase();
+          var titleHay = (head.title + ' ' + head.sub + ' ' + (g.type || '')).toLowerCase();
           if (titleHay.indexOf(q) === -1) {
-            sels = sels.filter(function (x) { return String(x.label || '').toLowerCase().indexOf(q) >= 0; });
+            sels = sels.filter(function (x) {
+              return (String(x.label || '') + ' ' + String(x.sel && x.sel.legText || '')).toLowerCase().indexOf(q) >= 0;
+            });
             if (!sels.length) return;
           }
         }
@@ -2835,28 +3074,33 @@
         return String(a.head.sub || '').localeCompare(String(b.head.sub || ''));
       });
       if (!list.length) {
-        body += '<div class="empty" style="padding:18px">No DraftKings markets match that filter.</div>';
+        body += '<div class="empty" style="padding:18px">No ' + esc(baseName) + ' markets match that filter.</div>';
       } else {
         var limitN = s.limit || 30;
         var shown = list.slice(0, limitN);
+        var sourceWord = isX ? book.name : 'DraftKings';
         body += '<div class="hub-prop-src" style="margin:0 0 6px">' + list.length + ' market' + (list.length === 1 ? '' : 's') +
-          ' · ' + counts.all + ' DraftKings bets on this game' + (meta.truncated ? ' · large card, first 60 feed pages shown' : '') + '</div>' +
+          ' · ' + counts.all + ' ' + esc(sourceWord) + ' bets on this game' + (meta.truncated ? ' · large card, first 60 feed pages shown' : '') + '</div>' +
           shown.map(function (x) {
             return '<div class="dk-mk">' +
               '<div class="dk-mk-head"><div><div class="dk-mk-title">' + esc(x.head.title) + '</div>' +
                 (x.head.sub ? '<div class="dk-mk-sub">' + esc(x.head.sub) + '</div>' : '') + '</div></div>' +
-              '<div class="dk-mk-sels">' + x.sels.map(function (o) { return dkOfferBtn(ev, x.g, o.sel, o.label); }).join('') + '</div>' +
+              '<div class="dk-mk-sels">' + x.sels.map(function (o) {
+                return isX ? xOfferBtn(ev, bookId, x.g, o.sel) : dkOfferBtn(ev, x.g, o.sel, o.label);
+              }).join('') + '</div>' +
             '</div>';
           }).join('') +
           (list.length > shown.length
-            ? '<button class="btn wide dk-more" type="button" data-action="dk-market-more">SHOW MORE DRAFTKINGS BETS (' + (list.length - shown.length) + ' LEFT)</button>'
+            ? '<button class="btn wide dk-more" type="button" data-action="dk-market-more">SHOW MORE ' + esc((isX ? book.name : 'DraftKings').toUpperCase()) + ' BETS (' + (list.length - shown.length) + ' LEFT)</button>'
             : '') +
-          '<p class="hub-prop-src">DraftKings prices from ESPN' + (hubStamp(hub.updated[s.id]) ? ' · priced ' + esc(hubStamp(hub.updated[s.id])) : '') +
-            ' · refreshes every 15s while open</p>';
+          '<p class="hub-prop-src">' + (isX ? esc(book.name) + ' public feed · best ask before fees' : (isRef ? 'DraftKings reference prices from ESPN · not ' + esc(book.name) + ' prices' : 'DraftKings prices from ESPN')) +
+            (stamp ? ' · priced ' + esc(hubStamp(stamp)) : '') + ' · refreshes every 15s while open</p>';
       }
     }
     body += '</div>';
-    var html = shell(esc(ev.away.abbr + ' @ ' + ev.home.abbr) + ' markets', 'DraftKings · real prices from ESPN', body);
+    var sub = isX ? (book.name + ' · every market with a live ask, before fees') :
+      (isRef ? (book.name + ' · no public prop feed · DraftKings reference list') : 'DraftKings · real prices from ESPN');
+    var html = shell(esc(ev.away.abbr + ' @ ' + ev.home.abbr) + ' markets', esc(sub), body);
     if (sheetEl.__sig !== html) {
       sheetEl.__sig = html;
       sheetEl.innerHTML = html;
@@ -2878,8 +3122,8 @@
     var rows = BOOKS.map(function (b) {
       var desc;
       if (b.id === 'dk') desc = 'Live DraftKings prices: main lines, player props, milestones, specials, team and game markets, and futures.';
-      else if (b.id === 'fd' || b.id === 'mgm') desc = 'Real feed prices delayed 10+ minutes for moneyline, spread and total main lines.';
-      else if (b.id === 'novig' || b.id === 'poly' || b.id === 'kalshi') desc = 'Live best ask for moneyline, spread and total main lines, before fees. Player props are not included.';
+      else if (b.id === 'fd' || b.id === 'mgm') desc = 'Real feed prices delayed 10+ minutes for moneyline, spread and total main lines. No public prop feed: ALL BETS shows a DraftKings reference list you can tail to this book.';
+      else if (b.id === 'novig' || b.id === 'poly' || b.id === 'kalshi') desc = 'Live best ask before fees for main lines plus the full public prop and game market catalog. Markets with no live quote are not shown.';
       else desc = 'No public live odds feed was found. Open the book to see its current odds before you place a bet.';
       return '<div class="trend-row"><div><div class="trend-name">' + esc(b.name) + '</div>' +
         '<div class="trend-meta">' + desc + '</div></div>' +
@@ -3000,7 +3244,7 @@
       ? (meta.empty ? 'No prop card posted' : meta.offerCount + ' bets · ' + meta.groupCount + ' markets')
       : 'Props · specials · futures';
     var propsBlock = '<div class="hub-props-row">' +
-      '<div class="hub-mk-info"><span class="hub-props-hint">DRAFTKINGS MARKETS</span><span class="hub-mk-count">' + esc(metaText) + '</span></div>' +
+      '<div class="hub-mk-info"><span class="hub-props-hint">ALL BOOKS · MARKETS</span><span class="hub-mk-count">' + esc(metaText) + '</span></div>' +
       '<div class="hub-mk-acts">' +
         '<button class="btn sm" data-action="slip-hub-props" data-game="' + esc(ev.id) +
           '" data-league="' + esc(ev.league) + '">' + (isOpen ? 'HIDE' : 'PROPS') + '</button>' +
@@ -3081,9 +3325,9 @@
       });
     });
     var top = '<section class="sec"><div class="sec-head"><div><h2 class="sec-title">DEGENKINGS SPORTSBOOK</h2>' +
-        '<p class="sec-sub">Every DraftKings market · build a slip · tail it to your book</p></div>' +
+        '<p class="sec-sub">Every market by book · build a slip · tail it to your book</p></div>' +
         '<button class="sec-link" data-action="open-books">BOOK: ' + esc(bookOf(state.book).short) + '</button></div>' +
-      '<p class="hub-note">Main lines, spreads and totals are live DraftKings prices. DraftKings props, milestones, specials, team and game markets and futures use real DraftKings prices from the ESPN feed. Other books appear in the slip\'s overall odds by book where a real feed exists. ' +
+      '<p class="hub-note">Main lines, spreads and totals are live DraftKings prices. ALL BETS opens the full market list with a book switcher: DraftKings from ESPN, Novig, Polymarket and Kalshi live props and game markets, and a DraftKings reference list for books with no public prop feed. ' +
         'DegenKings does not take wagers: TAIL copies the legs and opens your preferred book to place the bet.' +
         (at ? ' <span class="hub-updated">Updated ' + esc(DK.relative(at)) + ' · ' +
           (DK.store.live ? 'refreshes every ' + esc(pollText()) + 's' : 'live updates paused') + '</span>' : '') +
@@ -3196,11 +3440,14 @@
       '</div>' +
       '<div style="height:10px"></div>' +
       rows.map(function (r) {
+        var srcBook = r.leg.xBook || ((r.leg.dkGame || r.leg.propGame || r.leg.kind === 'prop') ? 'dk' : '');
+        var ownPrice = !srcBook || srcBook === bk.id;
         return '<div class="trend-row"' + (r.ok ? '' : ' style="opacity:.62"') + '>' +
           '<div><div class="trend-name">' + esc(r.leg.game) + '</div>' +
           '<div class="trend-meta">' + esc(r.leg.market) +
             (r.ok
-              ? (r.leg.showOdds ? ' · ' + esc(oddsLine(r.leg.odds)) : '')
+              ? (srcBook && !ownPrice ? ' · ' + esc(bookOf(srcBook).short) + ' posted price; check ' + esc(bk.short) + ' line and odds'
+                : (r.leg.showOdds ? ' · ' + esc(oddsLine(r.leg.odds)) : ''))
               : (r.leg.estimated ? ' · model estimate; not a verified sportsbook offer'
                 : r.leg.onlyBook ? ' · DraftKings price only; tail this leg on DraftKings'
                 : ' · not offered on ' + esc(bk.name))) + '</div></div>' +
@@ -3234,7 +3481,7 @@
         : '<div class="wrap" style="margin-top:12px"><div class="empty" style="padding:16px">None of these legs are offered on ' +
             esc(bk.name) + '. Pick another book above.</div></div>') +
       '<div class="wrap" style="margin-top:12px"><p class="muted" style="font-size:10px;line-height:1.5;margin:0">' +
-        'DraftKings legs keep their real DraftKings price. Prices from other books are not in the live feed; open your book to check its current odds. Availability on other books is a sample model. Open the book to place the legs it carries.</p></div>';
+        'DraftKings legs keep their real DraftKings price. Prop legs keep the posted price from the book they were added from. On another book DegenKings copies the leg and you check its line and odds there; prices with no real feed are never shown as that book\'s odds. Open the book to place the legs it carries.</p></div>';
 
     openSheet(shell('Tail slip', esc(t.slip.legs.length) + ' legs · ' + esc(bk.name), body));
     if (y) {
@@ -3272,6 +3519,24 @@
      loaded for it. */
   function slipDrawerLegLive(leg) {
     if (!leg) return null;
+    if (leg.xBook) {
+      var xgs = state.slipHub.xmarkets[xKey(leg.xBook, leg.xGame)];
+      if (!xgs) return null;
+      var xg = null, xs = null;
+      xgs.forEach(function (g) {
+        if (g.key !== leg.xMarket) return;
+        xg = g;
+        (g.selections || []).forEach(function (s) { if (s.key === leg.xSel) xs = s; });
+      });
+      if (!xg || !xs) return null;
+      var xl = xg.lineText || '';
+      return {
+        price: Number(xs.odds),
+        line: xg.line != null ? xg.line : xs.line,
+        lineText: xl,
+        lineMoved: !!(leg.xLineText && xl && String(xl) !== String(leg.xLineText))
+      };
+    }
     if (leg.dkFuture) {
       var fh = state.slipHub.futures[leg.futureLeague];
       var fdata = fh && fh.data;
@@ -3316,11 +3581,13 @@
     if (!l) return 'live';
     if (l.estimated) return 'est';
     if (l.dkFuture) return 'future';
+    if (l.xBook) return 'x';
     if (l.onlyBook === 'dk') return 'dk';
     return 'live';
   }
   function slipLegSource(l) {
     var k = slipLegKind(l);
+    if (k === 'x') return (bookOf(l.xBook).name || l.xBook).toUpperCase();
     return k === 'est' ? 'MODEL ESTIMATE' : k === 'future' ? 'DRAFTKINGS FUTURES' : 'DRAFTKINGS';
   }
 
@@ -3373,6 +3640,7 @@
       if (Date.now() - last < 60000 && (bo.leagues[lg] || bo.errors[lg])) return;
       loadBookOdds(lg);
     });
+    ensureExtraProps();
   }
   function feedTeamScore(rowAbbr, rowName, abbr, names) {
     var s = 0;
@@ -3459,6 +3727,7 @@
   function slipBookTotals() {
     var legs = state.slip.legs || [];
     var bo = state.bookOdds;
+    var hub = state.slipHub;
     var mainLeagues = slipBookLeagues(legs);
     var anyLoading = mainLeagues.some(function (lg) { return !!bo.loading[lg]; });
     var rdCache = {};
@@ -3470,60 +3739,89 @@
     }
     return BOOKS.map(function (b) {
       var complete = legs.length > 0;
-      var dec = 1, delayed = false, why = '';
+      var dec = 1, delayed = false, why = '', anyLegLoading = false;
       var askBook = b.id === 'novig' || b.id === 'poly' || b.id === 'kalshi';
-      if (b.id === 'dk') {
-        legs.forEach(function (l) {
-          var now = slipDrawerLegLive(l);
-          var p = now && now.price != null ? Number(now.price) : (l.odds != null ? Number(l.odds) : NaN);
-          if (isFinite(p) && p !== 0) dec *= toDecimal(p);
-          else complete = false;
-        });
-      } else if (b.id === 'fd' || b.id === 'mgm') {
-        legs.forEach(function (l) {
-          var ev = slipMainLegEvent(l);
-          var price = null, rd = null;
-          if (ev) {
-            if (!Object.prototype.hasOwnProperty.call(rdCache, ev.id)) rdCache[ev.id] = findRundownEvent(ev);
-            rd = rdCache[ev.id];
-            price = rundownLegPrice(l, rd, b.id);
-          }
-          if (price != null && isFinite(price) && price !== 0) {
-            dec *= toDecimal(price);
-            delayed = true;
-          } else {
-            complete = false;
-            if (!why) {
-              if (!ev) why = 'no props';
-              else if (!rd) why = anyLoading ? 'loading' : 'no price';
-              else if (!rundownLegPrice(l, rd, b.id)) why = 'line differs';
-              else why = 'no price';
+      legs.forEach(function (l) {
+        var price = null, legWhy = '';
+        var evMain = slipMainLegEvent(l);
+        var isXLeg = !!l.xBook;
+        var isDkLeg = !isXLeg && !!(l.dkGame || l.kind === 'prop' || l.propGame);
+        var isProp = !evMain && (isXLeg || isDkLeg);
+        var isFuture = !!l.dkFuture;
+        var category = isXLeg ? (l.xCat || '') : (l.dkGame ? (l.dkCat || '') : (l.kind === 'prop' ? 'props' : ''));
+        if (evMain) {
+          if (b.id === 'dk') {
+            var now = slipDrawerLegLive(l);
+            var p = now && now.price != null ? Number(now.price) : (l.odds != null ? Number(l.odds) : NaN);
+            if (isFinite(p) && p !== 0) price = p; else legWhy = anyLoading ? 'loading' : 'no price';
+          } else if (b.id === 'fd' || b.id === 'mgm') {
+            if (!Object.prototype.hasOwnProperty.call(rdCache, evMain.id)) rdCache[evMain.id] = findRundownEvent(evMain);
+            var rd = rdCache[evMain.id];
+            var rp = rundownLegPrice(l, rd, b.id);
+            if (rp != null && isFinite(rp) && rp !== 0) { price = rp; delayed = true; }
+            else if (!rd) legWhy = anyLoading ? 'loading' : 'no price';
+            else legWhy = 'line differs';
+          } else if (askBook) {
+            var row = extraRow(evMain, b.id);
+            var ap = row ? feedLegPrice(l, evMain, row) : null;
+            if (ap != null && isFinite(ap) && ap !== 0) price = ap;
+            else if (!row) legWhy = anyLoading ? 'loading' : 'no price';
+            else legWhy = (l.kind === 'spread' || l.kind === 'total') ? 'line differs' : 'no price';
+          } else legWhy = 'no feed';
+        } else if (b.id === 'dk') {
+          if (isDkLeg || isFuture) {
+            var nowDk = slipDrawerLegLive(l);
+            var pDk = nowDk && nowDk.price != null ? Number(nowDk.price) : (l.odds != null ? Number(l.odds) : NaN);
+            if (isFinite(pDk) && pDk !== 0) price = pDk; else legWhy = 'no price';
+          } else if (isProp) {
+            var gidDk = l.xGame, dkGroups = hub.markets[gidDk];
+            var refDk = propRefFromLeg(l);
+            if (!dkGroups) legWhy = (hub.loading[gidDk] || hub.xdk[gidDk]) ? 'loading' : 'no price';
+            else {
+              var md = matchGroupsForRef(dkGroups, gidDk, refDk);
+              if (md.status === 'ok') price = md.price;
+              else if (md.status === 'line') legWhy = 'line differs';
+              else if (md.status === 'none' && refDk) legWhy = 'no quote';
+              else legWhy = 'no price';
             }
-          }
-        });
-      } else if (askBook) {
-        legs.forEach(function (l) {
-          var ev = slipMainLegEvent(l);
-          var row = null, price = null;
-          if (ev) {
-            row = extraRow(ev, b.id);
-            price = row ? feedLegPrice(l, ev, row) : null;
-          }
-          if (price != null && isFinite(price) && price !== 0) {
-            dec *= toDecimal(price);
-          } else {
-            complete = false;
-            if (!why) {
-              if (!ev) why = 'no props';
-              else if (!row) why = anyLoading ? 'loading' : 'no price';
-              else why = (l.kind === 'spread' || l.kind === 'total') ? 'line differs' : 'no price';
+          } else legWhy = 'no price';
+        } else if (b.id === 'fd' || b.id === 'mgm') {
+          legWhy = isProp ? (category === 'props' || category === 'team' ? 'no props' : 'no price') : 'no props';
+        } else if (askBook) {
+          if (isProp) {
+            var gid = l.xGame || l.dkGame || l.propGame;
+            var key = xKey(b.id, gid);
+            var groups = hub.xmarkets[key];
+            var ref = propRefFromLeg(l);
+            if (isXLeg && l.xBook === b.id) {
+              var nowX = slipDrawerLegLive(l);
+              if (nowX && nowX.price != null && isFinite(Number(nowX.price))) price = Number(nowX.price);
+              else if (l.odds != null && isFinite(Number(l.odds))) price = Number(l.odds);
+              else legWhy = 'no price';
+            } else if (!groups) {
+              legWhy = (hub.xloading[key] || (isXLeg && hub.xloading[xKey(l.xBook, gid)])) ? 'loading' : 'no price';
+            } else {
+              var mx = matchGroupsForRef(groups, gid, ref);
+              if (mx.status === 'ok') price = mx.price;
+              else if (mx.status === 'line') legWhy = 'line differs';
+              else if (mx.status === 'none' && ref) legWhy = 'no quote';
+              else legWhy = 'no price';
             }
-          }
-        });
-      } else {
-        complete = false;
-        why = 'no feed';
-      }
+          } else if (isFuture) {
+            legWhy = 'no props';
+          } else legWhy = anyLoading ? 'loading' : 'no price';
+        } else {
+          legWhy = 'no feed';
+        }
+        if (price != null && isFinite(price) && price !== 0) dec *= toDecimal(price);
+        else {
+          complete = false;
+          if (legWhy === 'loading') anyLegLoading = true;
+          if (!why && legWhy) why = legWhy;
+        }
+      });
+      if (!complete && anyLegLoading) why = 'loading';
+      if (b.id === 'czr') { complete = false; if (!why) why = 'no feed'; }
       return {
         id: b.id, short: b.short, name: b.name,
         complete: complete && legs.length > 0,
@@ -3532,7 +3830,7 @@
         delayed: delayed,
         ask: askBook,
         why: why,
-        loading: anyLoading && why === 'loading'
+        loading: why === 'loading'
       };
     });
   }
@@ -10789,10 +11087,11 @@
         }
       }
     } else if (s.type === 'dkmarkets') {
+      var ev = DK.findEvent(s.id);
+      if (ev && EXTRA_PROP_BOOKS[s.book || 'dk']) loadXMarkets(ev, s.book, false);
       renderDkMarketsSheet(false);
       var body2 = sheetEl.querySelector('.sheet-body');
       if (body2) body2.scrollTop = mem.sheetScroll || 0;
-      var ev = DK.findEvent(s.id);
       if (ev) {
         if (!state.slipHub.markets[ev.id]) loadHubProps(ev, false, true);
         else if (!state.slipHub.loading[ev.id]) loadHubProps(ev, true, true);
@@ -11524,7 +11823,7 @@
       case 'slip-hub-all': {
         var allEv = DK.findEvent(el.dataset.game);
         if (!allEv) { toast('That game left the board'); break; }
-        openDkMarketsSheet(allEv);
+        openDkMarketsSheet(allEv, state.book);
         break;
       }
       case 'open-book-odds':
@@ -11545,14 +11844,98 @@
         }
         break;
       }
+      case 'dk-market-book': {
+        if (state.sheet && state.sheet.type === 'dkmarkets') {
+          var nextBook = el.dataset.v || 'dk';
+          if (!BOOKS.some(function (x) { return x.id === nextBook; })) nextBook = 'dk';
+          state.sheet.book = nextBook;
+          state.sheet.category = 'all';
+          state.sheet.q = '';
+          state.sheet.limit = 30;
+          if (state.book !== nextBook) {
+            state.book = nextBook;
+            try { localStorage.setItem(BOOK_KEY, nextBook); } catch (err3) {}
+            renderSlipDrawer();
+          }
+          var tabEv = DK.findEvent(state.sheet.id);
+          if (tabEv) {
+            if (EXTRA_PROP_BOOKS[nextBook]) loadXMarkets(tabEv, nextBook, false);
+            if (!state.slipHub.markets[tabEv.id] && !state.slipHub.loading[tabEv.id]) loadHubProps(tabEv, false, true);
+          }
+          renderDkMarketsSheet(false);
+        }
+        break;
+      }
       case 'dk-market-retry': {
         if (state.sheet && state.sheet.type === 'dkmarkets') {
           var retryEv = DK.findEvent(state.sheet.id);
+          var retryBook = state.sheet.book || 'dk';
           if (retryEv) {
-            state.slipHub.errors[retryEv.id] = null;
-            loadHubProps(retryEv, false, true);
+            if (EXTRA_PROP_BOOKS[retryBook]) {
+              var rk = xKey(retryBook, retryEv.id);
+              state.slipHub.xerrors[rk] = null;
+              if (state.slipHub.xmeta[rk]) state.slipHub.xmeta[rk].at = 0;
+              loadXMarkets(retryEv, retryBook, false);
+              renderDkMarketsSheet(true);
+            } else {
+              state.slipHub.errors[retryEv.id] = null;
+              loadHubProps(retryEv, false, true);
+            }
           }
         }
+        break;
+      }
+      case 'slip-x-add': {
+        var xb = el.dataset.book || '';
+        var xgid2 = el.dataset.game;
+        var xev2 = DK.findEvent(xgid2);
+        var xk2 = xKey(xb, xgid2);
+        var xgroups = state.slipHub.xmarkets[xk2];
+        if (!EXTRA_PROP_BOOKS[xb] || !xev2 || !xgroups) { toast('That market is no longer available'); break; }
+        var xg2 = null, xs2 = null;
+        xgroups.forEach(function (g) {
+          if (g.key !== el.dataset.market) return;
+          xg2 = g;
+          (g.selections || []).forEach(function (sel) { if (sel.key === el.dataset.sel) xs2 = sel; });
+        });
+        if (!xg2 || !xs2) { toast('That price is no longer available'); break; }
+        var xlegKey = xb + ':' + xgid2 + ':' + xg2.key + ':' + xs2.key;
+        var xHad = state.slip.legs.some(function (l) { return l.key === xlegKey; });
+        if (xHad) {
+          state.slip.legs = state.slip.legs.filter(function (l) { return l.key !== xlegKey; });
+          toast('Removed from slip');
+        } else {
+          var xOdds = Math.round(Number(xs2.odds));
+          if (!isFinite(xOdds) || xOdds === 0) { toast('That price is no longer available'); break; }
+          state.slip.legs.push({
+            key: xlegKey,
+            game: xev2.away.abbr + ' @ ' + xev2.home.abbr,
+            market: xs2.legText || ((xg2.title || xg2.entityName || xg2.type || '') + ' ' + (xs2.label || '')).trim(),
+            odds: xOdds,
+            dec: toDecimal(xOdds),
+            showOdds: true,
+            kind: 'xprop',
+            estimated: false,
+            xBook: xb,
+            xGame: xgid2,
+            xLeague: xev2.league,
+            xMarket: xg2.key,
+            xSel: xs2.key,
+            xSelLabel: xs2.label || '',
+            xCat: xg2.category,
+            xFmt: xg2.format,
+            xType: xg2.type,
+            xStat: xg2.statKey || xStatKeyFromType(xg2.type || ''),
+            xEntityName: xg2.entityName || xg2.title || '',
+            xLine: xg2.line != null ? xg2.line : (xs2.line != null ? xs2.line : null),
+            xLineText: xg2.lineText || xs2.lineText || ''
+          });
+          openSlipDrawer();
+          loadXMarkets(xev2, xb, true);
+          toast('Added · ' + bookOf(xb).name + ' ' + (xs2.text || oddsLine(xOdds)));
+        }
+        render();
+        refreshAddSheets();
         break;
       }
       case 'slip-dk-add': {

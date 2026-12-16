@@ -87,6 +87,11 @@ var DK = (function () {
     bookOdds: function (league) {
       return get('/api/book-odds?league=' + encodeURIComponent(league), 16000);
     },
+    /* Real prop catalogs for one game from Novig, Polymarket or Kalshi. */
+    bookProps: function (league, book, eventId) {
+      return get('/api/book-props?league=' + encodeURIComponent(league) + '&book=' + encodeURIComponent(book) +
+        '&event=' + encodeURIComponent(eventId), 26000);
+    },
     player: function (league, id) {
       return get('/api/player?league=' + encodeURIComponent(league) + '&id=' + encodeURIComponent(id));
     },
