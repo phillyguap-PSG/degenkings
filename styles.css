@@ -3819,3 +3819,21 @@ html{touch-action:manipulation}
   .ii-mate-btn{padding:0 8px;font-size:8.5px}
   .ii-tile b{font-size:13px}
 }
+
+/* ============================================================
+   v134 SITUATIONAL FILTERS, NO-VIG FAIR % AND +EV BADGES
+   ============================================================ */
+.em-siturow{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-top:8px}
+.em-situ-lab{font-size:8px;font-weight:900;letter-spacing:.08em;color:var(--muted-2);margin-right:2px}
+.em-mini.em-situ{min-width:44px;font-size:9px}
+.em-situ-note{font-size:9px;font-weight:800;line-height:1.4;color:var(--muted);margin-top:5px;font-variant-numeric:tabular-nums}
+.em-hitbadge.low{color:var(--muted);background:rgba(255,255,255,.05);border-color:var(--line-2)}
+.em-lowsample{display:flex;flex-direction:column;align-items:center;gap:4px;padding:18px 10px;border-radius:12px;background:var(--panel);border:1px dashed var(--line-2)}
+.em-lowsample b{font-size:9px;font-weight:900;letter-spacing:.06em;color:var(--gold)}
+.em-lowsample span{font-size:10px;font-weight:700;line-height:1.4;color:var(--muted)}
+.em-novig{display:inline-flex;align-items:center;gap:4px;padding:3px 7px;border-radius:999px;font-size:8.5px;font-weight:900;letter-spacing:.03em;color:var(--muted);background:rgba(255,255,255,.045);border:1px solid var(--line-2);white-space:nowrap;line-height:1.2;font-variant-numeric:tabular-nums}
+.em-novig b{color:var(--gold);font-weight:900}
+.em-livebooks .em-novig{margin-top:5px}
+.em-livebook-foot{display:flex;align-items:flex-end;justify-content:space-between;gap:4px;flex-wrap:wrap;margin-top:auto;min-width:0}
+.em-livebook-foot .em-livebook-odds{margin-top:0}
+.em-live-ev{display:inline-flex;align-items:center;padding:1px 4px;border-radius:5px;font-size:8px;font-weight:900;letter-spacing:.01em;line-height:1.35;white-space:nowrap;color:var(--mint);background:rgba(126,242,192,.12);border:1px solid rgba(126,242,192,.34);font-variant-numeric:tabular-nums}

@@ -9083,6 +9083,18 @@
     var m = String(v == null ? '' : v).match(/-?\d+(?:\.\d+)?/);
     return m ? Number(m[0]) : null;
   }
+  function emScoreMargin(score) {
+    var m = String(score == null ? '' : score).match(/(\d+)\s*-\s*(\d+)/);
+    return m ? Math.abs(Number(m[1]) - Number(m[2])) : null;
+  }
+  function emMinutesVal(v) {
+    if (v == null) return null;
+    var t = String(v).trim();
+    var mm = t.match(/^(\d+):(\d{1,2})$/);
+    if (mm) return Number(mm[1]) + Number(mm[2]) / 60;
+    var n = parseFloat(t);
+    return isFinite(n) ? n : null;
+  }
 
   /* Raw game rows, newest first, with the stat value computed from the real log. */
   function emPlayerRows(s, key) {
@@ -9090,10 +9102,11 @@
     var games = d.games || [];
     if (!games.length) return [];
     var labels = (d.gameLabels && d.gameLabels.length) ? d.gameLabels : (d.labels || []);
-    var idx = {}, idxAll = {};
+    var idx = {}, idxAll = {}, minAt = -1;
     labels.forEach(function (l, i) {
       var k = String(l).toUpperCase();
       idx[k] = i;
+      if (k === 'MIN' && minAt < 0) minAt = i;
       if (!idxAll[k]) idxAll[k] = [];
       idxAll[k].push(i);
     });
@@ -9170,7 +9183,9 @@
       out.push({
         v: v, opp: g.opponent || '—', date: g.date || '', homeAway: g.homeAway || '',
         opponentId: g.opponentId != null ? String(g.opponentId) : '', result: g.result || '',
-        score: g.score || '', eventId: g.eventId || ''
+        score: g.score || '', eventId: g.eventId || '',
+        margin: emScoreMargin(g.score),
+        min: minAt >= 0 ? emMinutesVal((g.stats || [])[minAt]) : null
       });
     });
     return out;
@@ -9197,7 +9212,8 @@
       return {
         v: v, opp: (g.opp && (g.opp.abbr || g.opp.name)) || '—', date: g.date || '',
         homeAway: g.home ? 'home' : 'away', opponentId: g.opp && g.opp.id != null ? String(g.opp.id) : '',
-        result: g.won ? 'W' : 'L', score: mine + '-' + opp, eventId: g.id || ''
+        result: g.won ? 'W' : 'L', score: mine + '-' + opp, eventId: g.id || '',
+        margin: Math.abs(mine - opp), min: null
       };
     });
   }
@@ -9219,8 +9235,14 @@
     if (s.kind === 'team') return (ev.home && String(ev.home.id) === String(s.id)) ? ev.away : ev.home;
     return null;
   }
-  function emSeriesFor(s, key) {
+  function emSeriesFor(s, key, avail, situ) {
     var rows = emRawRows(s, key);
+    situ = situ || 'all';
+    if (window.PROPS && PROPS.filterSitu) {
+      if (situ === 'close' && !(avail && avail.close)) situ = 'all';
+      if (situ === 'fullmin' && !(avail && avail.fullmin)) situ = 'all';
+      rows = PROPS.filterSitu(rows, situ, { league: s.league, kind: s.kind });
+    }
     var tf = s.tf || 'L10';
     if (tf === 'L5') return rows.slice(0, 5);
     if (tf === 'L10') return rows.slice(0, 10);
@@ -9553,12 +9575,19 @@
       rung = rungs[rungIndex];
       line = rung.line;
     }
-    var rows = emSeriesFor(s, key);
     var allRows = emRawRows(s, key);
+    var avail = (window.PROPS && PROPS.situAvailability) ? PROPS.situAvailability(allRows, s.kind) : { close: false, fullmin: false };
+    var situ = s.situ === 'close' && avail.close ? 'close' : (s.situ === 'fullmin' && avail.fullmin ? 'fullmin' : 'all');
+    var rows = emSeriesFor(s, key, avail, situ);
+    var minMeta = (s.kind === 'player' && avail.fullmin && window.PROPS && PROPS.minutesCutoff) ? PROPS.minutesCutoff(allRows) : null;
+    var closeLim = (window.PROPS && PROPS.closeLimit) ? PROPS.closeLimit(s.league) : 12;
     return {
       key: key, ctx: ctx, line: line, rungs: rungs, rungIndex: rungIndex, rung: rung,
       side: s.side === 'under' ? 'under' : 'over',
-      rows: rows, allRows: allRows, hit: emHit(rows, line, key, !!(rung && rung.milestone))
+      rows: rows, allRows: allRows, hit: emHit(rows, line, key, !!(rung && rung.milestone)),
+      situ: situ, situAvail: avail, closeLimit: closeLim,
+      minAvg: minMeta ? minMeta.avg : null, minCutoff: minMeta ? minMeta.value : null,
+      low: rows.length < 2
     };
   }
 
@@ -9684,15 +9713,17 @@
     if (!offer) return '';
     var price = offer.price;
     var implied = impliedProb(price);
+    var low = view.rows.length < 2;
     var hitPct = side === 'over' ? view.hit.pct : (view.hit.total ? Math.round((view.hit.under / view.hit.total) * 100) : 0);
-    var edge = implied == null ? null : Math.round((hitPct - implied) * 10) / 10;
+    var edge = (low || implied == null) ? null : Math.round((hitPct - implied) * 10) / 10;
     var sideLabel = emSideLineLabel(s, view.key, side, offer.line);
     return '<button type="button" class="mk em-quick-btn' + (offer.on ? ' on' : '') + '" data-action="' + offer.action + '"' + offer.attrs +
       ' aria-pressed="' + (offer.on ? 'true' : 'false') + '">' +
       '<span class="em-quick-top"><b>' + esc(sideLabel) + '</b><strong>' + esc(oddsLine(price)) + '</strong></span>' +
-      '<span class="em-quick-meta"><span>Implied ' + (implied == null ? '—' : implied.toFixed(1) + '%') + '</span><span>Hit ' + hitPct.toFixed(1) + '%</span></span>' +
-      (edge != null && edge > 0 ? '<span class="em-edge">+' + edge.toFixed(1) + '% EDGE</span>' :
-        '<span class="em-edge neg">' + (edge == null ? '—' : edge.toFixed(1) + '%') + '</span>') +
+      '<span class="em-quick-meta"><span>Implied ' + (implied == null ? '—' : implied.toFixed(1) + '%') + '</span><span>' + (low ? 'Hit —' : 'Hit ' + hitPct.toFixed(1) + '%') + '</span></span>' +
+      (low ? '<span class="em-edge neg">LOW SAMPLE</span>' :
+        (edge != null && edge > 0 ? '<span class="em-edge">+' + edge.toFixed(1) + '% EDGE</span>' :
+        '<span class="em-edge neg">' + (edge == null ? '—' : edge.toFixed(1) + '%') + '</span>')) +
     '</button>';
   }
   function emQuickOddsHTML(s, view) {
@@ -9796,7 +9827,7 @@
     var s = {
       type: 'entity-market', kind: kind, league: league, id: String(id), name: name || '', teamAbbr: abbr || '',
       loading: true, error: null, tf: 'L10', stat: emDefaultStat(kind, league), view: 'chart',
-      side: 'over', line: null, lineManual: false, venue: '', entity: null, playerData: null, teamData: null,
+      situ: 'all', side: 'over', line: null, lineManual: false, venue: '', entity: null, playerData: null, teamData: null,
       ev: null, teamIsHome: false
     };
     state.sheet = s;
@@ -9943,7 +9974,12 @@
   function emPlotHTML(s, view) {
     var key = view.key, line = view.line;
     var rows = view.rows;
-    if (!rows.length) return '<div class="em-empty">No games match this filter.</div>';
+    if (rows.length < 2) {
+      var lowMsg = rows.length
+        ? 'Only 1 game matches this filter. Hit rates and bars need at least 2 games.'
+        : (view.situ !== 'all' ? 'No games match this filter. Use All or another timeframe.' : 'No games match this filter.');
+      return '<div class="em-empty em-lowsample"><b>' + (rows.length ? 'LOW SAMPLE · 1 GAME' : 'NO MATCHING GAMES') + '</b><span>' + esc(lowMsg) + '</span></div>';
+    }
     var shown = rows, capped = false;
     if (shown.length > 20) { shown = shown.slice(0, 20); capped = true; }
     var chron = shown.slice().reverse();
@@ -9991,7 +10027,10 @@
   }
   function emChartCardHTML(s, view) {
     var key = view.key, hit = view.hit, signed = key === 'Spread';
-    var hitLabel = hit.over + '/' + hit.total + ' ' + (signed ? 'COVER' : 'OVER') + ' (' + hit.pct + '%)';
+    var low = view.rows.length < 2;
+    var hitLabel = low
+      ? (view.rows.length === 1 ? 'LOW SAMPLE · 1 GAME' : 'NO GAMES MATCH')
+      : hit.over + '/' + hit.total + ' ' + (signed ? 'COVER' : 'OVER') + ' (' + hit.pct + '%)';
     var mini = [['L5', 'L5'], ['L10', 'L10']].map(function (t) {
       return '<button class="em-mini' + (s.tf === t[0] ? ' on' : '') + '" data-action="em-tf" data-v="' + t[0] + '">' + t[1] + '</button>';
     }).join('');
@@ -9999,18 +10038,41 @@
       mini += '<button class="em-mini' + (s.venue === 'home' ? ' on' : '') + '" data-action="em-venue" data-v="home">Home</button>' +
         '<button class="em-mini' + (s.venue === 'away' ? ' on' : '') + '" data-action="em-venue" data-v="away">Away</button>';
     }
+    var av = view.situAvail || {};
+    var situHtml = '';
+    if (av.close || av.fullmin) {
+      var sdefs = [['all', 'All']];
+      if (av.close) sdefs.push(['close', 'Close']);
+      if (av.fullmin) sdefs.push(['fullmin', 'Full Min']);
+      situHtml = '<div class="em-siturow"><span class="em-situ-lab">FILTER</span>' + sdefs.map(function (t) {
+        var on = view.situ === t[0];
+        return '<button type="button" class="em-mini em-situ' + (on ? ' on' : '') + '" data-action="em-situ" data-v="' + t[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + t[1] + '</button>';
+      }).join('') + '</div>';
+    }
+    var situNote = '';
+    if (view.situ === 'close') {
+      situNote = '<div class="em-situ-note">Close · margin ≤ ' + view.closeLimit + ' pts · ' + view.rows.length + ' of ' + view.allRows.length + ' log games</div>';
+    } else if (view.situ === 'fullmin') {
+      situNote = '<div class="em-situ-note">Full Min · ≥ ' + emFmtLine(view.minCutoff) + ' MIN' +
+        (view.minAvg != null ? ' (80% of ' + view.minAvg.toFixed(1) + ' avg)' : '') +
+        ' · ' + view.rows.length + ' of ' + view.allRows.length + ' log games</div>';
+    }
     var rows = view.rows;
     var lo = rows.length ? Math.min.apply(null, rows.map(function (r) { return r.v; }).concat([view.line])) : 0;
     var hi = rows.length ? Math.max.apply(null, rows.map(function (r) { return r.v; }).concat([view.line])) : 1;
     if (hi === lo) hi = lo + 1;
     var pct = Math.max(0, Math.min(100, ((view.line - lo) / (hi - lo)) * 100));
     var expr = signed ? (signedTeamAbbr(s) + ' spread') : emStatLabel(s.kind, key);
+    var avgHtml = view.rows.length
+      ? '<span class="em-avg">' + (signed ? ('Avg margin: ' + emFmtSigned(hit.avg)) : ('Avg: ' + hit.avg.toFixed(1) + ' ' + esc(emStatLabel(s.kind, key)))) + '</span>'
+      : '<span class="em-avg">Avg: —</span>';
     return '<div class="card em-chart-card">' +
       '<div class="em-chart-head">' +
-        '<div class="em-chart-stats"><span class="em-hitbadge' + (hit.pct >= 50 ? ' good' : '') + '">' + esc(hitLabel) + '</span>' +
-          '<span class="em-avg">' + (signed ? ('Avg margin: ' + emFmtSigned(hit.avg)) : ('Avg: ' + hit.avg.toFixed(1) + ' ' + esc(emStatLabel(s.kind, key)))) + '</span></div>' +
+        '<div class="em-chart-stats"><span class="em-hitbadge' + (low ? ' low' : (hit.pct >= 50 ? ' good' : '')) + '">' + esc(hitLabel) + '</span>' +
+          avgHtml + emNoVigHTML(s, view) + '</div>' +
         '<div class="em-minirow">' + mini + '</div>' +
       '</div>' +
+      situHtml + situNote +
       '<div class="em-hint">Tap −/+ to test ' + (signed ? 'cover' : 'Over/Under') + ' markers</div>' +
       emPlotHTML(s, view) +
       '<div class="em-steprow">' +
@@ -10031,6 +10093,51 @@
     return s.kind === 'team' ? (s.teamAbbr || (s.entity && s.entity.abbr) || 'Team') : '';
   }
 
+  function emNoVigFair(s, view) {
+    if (!window.PROPS || !PROPS.calcNoVigEdge) return null;
+    var rung = view.rung || (view.rungs && view.rungs[view.rungIndex]) || null;
+    if (!rung) return null;
+    var books = rung.books || {};
+    var side = view.side === 'under' ? 'under' : 'over';
+    var other = side === 'over' ? 'under' : 'over';
+    var sum = 0, n = 0;
+    Object.keys(books).forEach(function (bk) {
+      var b = books[bk];
+      if (!b) return;
+      var qS = b[side], qO = b[other];
+      var selS = qS ? qS[side] : null;
+      var selO = qO ? qO[other] : null;
+      if (!selS || !selO) return;
+      var res = PROPS.calcNoVigEdge(Number(selS.odds), Number(selO.odds), Number(selS.odds));
+      if (res && isFinite(res.fairProb) && res.fairProb > 0 && res.fairProb < 1) {
+        sum += res.fairProb;
+        n++;
+      }
+    });
+    if (n) return sum / n;
+    /* Multi-book fallback: average each side's implied probability when no
+       single book posts both sides of this rung. */
+    if (!PROPS.noVigImpliedProb) return null;
+    var sSum = 0, sN = 0, oSum = 0, oN = 0;
+    Object.keys(books).forEach(function (bk) {
+      var b = books[bk];
+      if (!b) return;
+      var qS = b[side], qO = b[other];
+      var si = qS && qS[side] ? PROPS.noVigImpliedProb(qS[side].odds) : null;
+      var oi = qO && qO[other] ? PROPS.noVigImpliedProb(qO[other].odds) : null;
+      if (si != null) { sSum += si; sN++; }
+      if (oi != null) { oSum += oi; oN++; }
+    });
+    if (!sN || !oN) return null;
+    var sAvg = sSum / sN, oAvg = oSum / oN;
+    if (!(sAvg + oAvg > 0)) return null;
+    return sAvg / (sAvg + oAvg);
+  }
+  function emNoVigHTML(s, view) {
+    var fair = emNoVigFair(s, view);
+    if (fair == null) return '';
+    return '<span class="em-novig">NO-VIG FAIR <b>' + (fair * 100).toFixed(1) + '%</b></span>';
+  }
   function emLiveBooksHTML(s, view) {
     var ev = s.ev;
     if (!ev) return '<div class="card em-best em-livebooks"><div class="em-card-head"><span>LIVE BOOKS</span><span class="em-sub">NO UPCOMING EVENT</span></div><div class="em-empty">No upcoming game is published for this entity, so there are no book prices to quote.</div></div>';
@@ -10051,6 +10158,8 @@
     var lineTxt = emSideLineLabel(s, view.key, side, view.line);
     var headSide = s.kind === 'team' && view.key === 'Spread' ? (lineTxt + ' SPREAD') :
       (view.key === 'Team Total' ? (emTeamAbbrFor(s) + ' ' + lineTxt + ' TEAM TOTAL') : (lineTxt + (view.key === 'Total' ? ' TOTAL' : '')));
+    var fair = emNoVigFair(s, view);
+    var fairHtml = fair == null ? '' : '<span class="em-novig">NO-VIG FAIR <b>' + (fair * 100).toFixed(1) + '%</b></span>';
     var toggle = '<div class="em-side-toggle">' +
       '<button type="button" class="em-side-btn' + (side === 'over' ? ' on' : '') + '" data-action="em-side" data-v="over" aria-pressed="' + (side === 'over' ? 'true' : 'false') + '">' + esc(emSideToggleLabel(s, view.key, 'over')) + '</button>' +
       '<button type="button" class="em-side-btn' + (side === 'under' ? ' on' : '') + '" data-action="em-side" data-v="under" aria-pressed="' + (side === 'under' ? 'true' : 'false') + '">' + esc(emSideToggleLabel(s, view.key, 'under')) + '</button>' +
@@ -10063,18 +10172,22 @@
           '<span class="em-livebook-line">' + esc(lineTxt) + '</span>' +
           '<span class="em-livebook-noprice">' + (b.id === 'czr' ? 'NO FEED' : 'NO LINE') + '</span></div>';
       }
+      var evPct = (fair != null && window.PROPS && PROPS.evFromFair) ? PROPS.evFromFair(fair, offer.price) : null;
+      var evTxt = (evPct != null && evPct > 0 && Number(evPct.toFixed(1)) > 0) ? '+' + evPct.toFixed(1) + '% EV' : '';
       var title = b.name + (isBest ? ' ★ BEST' : '');
       return '<button type="button" class="em-livecard' + (offer.on ? ' on' : '') + (isBest ? ' is-best' : '') + '" data-action="' + offer.action + '"' + offer.attrs +
         ' aria-pressed="' + (offer.on ? 'true' : 'false') + '">' +
         '<span class="em-livebook-top"><b>' + esc(title) + '</b></span>' +
         '<span class="em-livebook-line">' + esc(emSideLineLabel(s, view.key, side, offer.line)) + '</span>' +
-        '<strong class="em-livebook-odds">' + esc(oddsLine(offer.price)) + '</strong>' +
+        '<span class="em-livebook-foot"><strong class="em-livebook-odds">' + esc(oddsLine(offer.price)) + '</strong>' +
+          (evTxt ? '<span class="em-live-ev">' + esc(evTxt) + '</span>' : '') +
+        '</span>' +
       '</button>';
     }).join('');
     return '<div class="card em-best em-livebooks">' +
-      '<div class="em-card-head"><div><b>LIVE BOOKS · ' + esc(headSide) + '</b><span class="em-sub">Synced to slider · 1-tap adds the exact selection</span></div>' + toggle + '</div>' +
+      '<div class="em-card-head"><div><b>LIVE BOOKS · ' + esc(headSide) + '</b><span class="em-sub">Synced to slider · 1-tap adds the exact selection</span>' + fairHtml + '</div>' + toggle + '</div>' +
       '<div class="em-livegrid">' + cards + '</div>' +
-      '<div class="em-note">Prices are live quotes at this rung. NO LINE means that book does not post that alternate; nothing is invented.</div>' +
+      '<div class="em-note">Prices are live quotes at this rung. +EV compares a book price with the no-vig consensus fair price. NO LINE means that book does not post that alternate; nothing is invented.</div>' +
     '</div>';
   }
 
@@ -10115,6 +10228,7 @@
   }
   function emLadderHTML(s, view) {
     var lines = emLadderLines(s, view);
+    var low = view.rows.length < 2;
     var rowsHtml = lines.map(function (ln) {
       var lr = (view.rungs || []).filter(function (r) { return Math.abs(r.line - ln) < 0.01; })[0];
       var hit = emHit(view.rows, ln, view.key, !!(lr && lr.milestone));
@@ -10130,22 +10244,26 @@
         un = emSideBtn(s, q, 'under', view.key);
       }
       var barCol = hit.pct >= 60 ? 'var(--grad)' : hit.pct >= 40 ? 'var(--gold)' : '#ff5a5f';
-      var hitTxt = hit.over + '/' + hit.total + ' (' + hit.pct + '%)';
-      var marginTxt = 'Avg Margin ' + emFmtSigned(hit.margin);
+      var hitTxt = low ? '—' : hit.over + '/' + hit.total + ' (' + hit.pct + '%)';
+      var marginTxt = low ? 'Low sample' : 'Avg Margin ' + emFmtSigned(hit.margin);
       return '<div class="em-lrow' + (isMain ? ' is-main' : '') + (isActive ? ' is-active' : '') + '" role="button" tabindex="0" data-action="em-setline" data-line="' + esc(ln) + '" aria-pressed="' + (isActive ? 'true' : 'false') + '">' +
         '<div class="em-lrow-l"><div class="em-lrow-title"><b>' + esc(emLadderRowLabel(view.key, ln, isMain)) + '</b>' +
           (s.lineManual && isActive ? '<span class="em-now">TESTING</span>' : '') + '</div>' +
-          '<div class="em-lbar"><i style="width:' + hit.pct + '%;background:' + barCol + '"></i></div>' +
+          '<div class="em-lbar"><i style="width:' + (low ? 0 : hit.pct) + '%;background:' + barCol + '"></i></div>' +
           '<div class="em-lmeta"><span>' + esc(hitTxt) + '</span><em>' + esc(marginTxt) + '</em></div>' +
         '</div>' +
         '<div class="em-lrow-r">' + (ov || un ? '<div class="em-oddsrow">' + ov + un + '</div>' : '<span class="em-noprice">No quote</span>') + '</div>' +
       '</div>';
     }).join('');
     var topHit = view.hit;
+    var tfName = (s.tf === 'Venue' ? (s.venue === 'home' ? 'HOME' : 'AWAY') : (s.tf || 'L10'));
+    var badgeTxt = low ? (tfName + ' · LOW SAMPLE') : ((view.situ === 'close' ? 'CLOSE ' : view.situ === 'fullmin' ? 'FULL MIN ' : '') + tfName + ' HIT %');
+    var avgTxt = low ? 'Fewer than 2 games match this filter · hit rates hidden'
+      : (topHit.over + '/' + topHit.total + ' ' + (view.key === 'Spread' ? 'COVER' : 'OVER') + ' at ' + emFmtLine(view.line) + ' · ' + emFmtSigned(topHit.margin) + ' avg margin');
     return '<div class="card em-ladder">' +
       '<div class="em-card-head"><div><b>ALTERNATE LINES LADDER</b><span class="em-sub">1-tap any Over/Under odds to build your slip</span></div>' +
-        '<span class="em-hitbadge">' + esc((s.tf === 'Venue' ? (s.venue === 'home' ? 'HOME' : 'AWAY') : s.tf) + ' HIT %') + '</span></div>' +
-      '<div class="em-avgline">' + esc(topHit.over + '/' + topHit.total + ' ' + (view.key === 'Spread' ? 'COVER' : 'OVER') + ' at ' + emFmtLine(view.line) + ' · ' + emFmtSigned(topHit.margin) + ' avg margin') + '</div>' +
+        '<span class="em-hitbadge' + (low ? ' low' : '') + '">' + esc(badgeTxt) + '</span></div>' +
+      '<div class="em-avgline">' + esc(avgTxt) + '</div>' +
       '<div class="em-lrows">' + rowsHtml + '</div>' +
     '</div>';
   }
@@ -13714,6 +13832,12 @@
       case 'em-view':
         if (state.sheet && state.sheet.type === 'entity-market') {
           state.sheet.view = v === 'all' ? 'all' : 'chart';
+          renderEntityMarketSheet(true);
+        }
+        break;
+      case 'em-situ':
+        if (state.sheet && state.sheet.type === 'entity-market') {
+          state.sheet.situ = (v === 'close' || v === 'fullmin') ? v : 'all';
           renderEntityMarketSheet(true);
         }
         break;

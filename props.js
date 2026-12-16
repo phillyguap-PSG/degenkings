@@ -61,6 +61,82 @@ var PROPS = (function () {
     return (Math.round(v * 10) % 10 === 0) ? String(Math.round(v)) : v.toFixed(1);
   }
 
+  /* Situational filters (v134). Close keeps competitive games only; Full Min
+     keeps games where the player logged at least 80% of their season-average
+     minutes, or 28 MIN when no season average is present. */
+  function closeLimit(league) {
+    var lg = String(league || '').toLowerCase();
+    return (lg === 'nfl' || lg === 'cfb') ? 10 : 12;
+  }
+  function minutesCutoff(rows) {
+    var total = 0, n = 0;
+    (rows || []).forEach(function (r) {
+      var m = r && r.min != null ? Number(r.min) : NaN;
+      if (isFinite(m) && m > 0) { total += m; n++; }
+    });
+    if (!n) return null;
+    var avg = total / n;
+    return { avg: round1(avg), value: avg > 0 ? avg * 0.8 : 28 };
+  }
+  function situAvailability(rows, kind) {
+    var close = false, fullmin = false;
+    (rows || []).forEach(function (r) {
+      if (!r) return;
+      if (r.margin != null && isFinite(Number(r.margin))) close = true;
+      if (kind !== 'team' && r.min != null && isFinite(Number(r.min)) && Number(r.min) > 0) fullmin = true;
+    });
+    return { close: close, fullmin: fullmin };
+  }
+  function filterSitu(rows, mode, opts) {
+    rows = rows || [];
+    opts = opts || {};
+    if (mode === 'close') {
+      var lim = closeLimit(opts.league);
+      return rows.filter(function (r) {
+        return r && r.margin != null && isFinite(Number(r.margin)) && Number(r.margin) <= lim;
+      });
+    }
+    if (mode === 'fullmin') {
+      if (opts.kind === 'team') return rows.slice();
+      var cut = minutesCutoff(rows);
+      if (!cut) return rows.slice();
+      return rows.filter(function (r) {
+        return r && r.min != null && isFinite(Number(r.min)) && Number(r.min) >= cut.value;
+      });
+    }
+    return rows.slice();
+  }
+
+  /* No-vig fair probability and +EV edge (v134). Proportional no-vig
+     normalization across the two sides, then EV at the book's decimal odds. */
+  function noVigImpliedProb(odds) {
+    var o = Number(odds);
+    if (!isFinite(o) || o === 0) return null;
+    return o < 0 ? Math.abs(o) / (Math.abs(o) + 100) : 100 / (o + 100);
+  }
+  function oddsDecimal(odds) {
+    var o = Number(odds);
+    if (!isFinite(o) || o === 0) return null;
+    return o < 0 ? 1 + 100 / Math.abs(o) : 1 + o / 100;
+  }
+  function evFromFair(fairProb, bookOdds) {
+    var f = Number(fairProb), dec = oddsDecimal(bookOdds);
+    if (!isFinite(f) || dec == null) return null;
+    return (f * dec - 1) * 100;
+  }
+  function calcNoVigEdge(sideOdds, oppOdds, bookOdds) {
+    var si = noVigImpliedProb(sideOdds);
+    var oi = noVigImpliedProb(oppOdds);
+    if (si == null || oi == null || si + oi <= 0) return null;
+    var fairProb = si / (si + oi);
+    var dec = oddsDecimal(bookOdds);
+    if (dec == null) return null;
+    return {
+      sideImplied: si, oppImplied: oi, fairProb: fairProb,
+      decimalOdds: dec, evPct: evFromFair(fairProb, bookOdds)
+    };
+  }
+
   /* One column of the game log, most recent game first. Returns null when the
      column is not a plain number or there are too few games to grade. */
   function column(games, idx) {
@@ -375,6 +451,13 @@ var PROPS = (function () {
     build: build,
     retarget: retarget,
     getMarketRungs: getMarketRungs,
+    calcNoVigEdge: calcNoVigEdge,
+    evFromFair: evFromFair,
+    noVigImpliedProb: noVigImpliedProb,
+    closeLimit: closeLimit,
+    minutesCutoff: minutesCutoff,
+    situAvailability: situAvailability,
+    filterSitu: filterSitu,
     lineText: lineText,
     read: read,
     rank: rank,
