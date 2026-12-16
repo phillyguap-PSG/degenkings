@@ -4167,3 +4167,91 @@ input, textarea, select{-webkit-tap-highlight-color:transparent}
 .gc-sw-bar i{display:block;height:100%;border-radius:999px;min-width:2px;transition:width .25s ease-out}
 .gc-sweat-btn{width:100%;min-height:32px;padding:0 8px;font-size:8.5px;letter-spacing:.03em;border-color:rgba(255,230,0,.34);background:linear-gradient(140deg,rgba(255,230,0,.11),rgba(255,158,44,.08));color:#ffe600}
 @media (prefers-reduced-motion:reduce){.sw-bar i,.gc-sw-bar i{transition:none}}
+
+/* ============================================================
+   v138 · ROUTE INTEGRITY, QUICK STAKES, FRESHNESS & LOCKED MARKETS
+   Static surfaces only; no looping animation and no backdrop blur.
+   Palette: #ffe600 focus/stakes · #00f0ff live data · #39ff88
+   best payout/+EV · #ff9e2c unders/risk/locked markets.
+   ============================================================ */
+.fresh-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:999px;font-size:8px;font-weight:900;letter-spacing:.02em;line-height:1.25;color:#9fb2c8;background:rgba(0,240,255,.06);border:1px solid rgba(0,240,255,.24);white-space:nowrap;font-variant-numeric:tabular-nums}
+.fresh-pill i{width:5px;height:5px;border-radius:50%;background:#39ff88;box-shadow:0 0 6px rgba(57,255,136,.65);flex:none}
+.fresh-pill b{color:#00f0ff;font-weight:900}
+.fresh-pill[data-fresh-at="0"] i{background:#ff9e2c;box-shadow:none}
+.fresh-pill[data-fresh-at="0"] b{color:#ff9e2c}
+.locked-pill{display:inline-flex;align-items:center;padding:2px 7px;border-radius:999px;font-size:8px;font-weight:900;letter-spacing:.08em;color:#180d03;background:#ff9e2c;border:1px solid rgba(255,158,44,.72);white-space:nowrap}
+.sw-top-row{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.sw-fresh{margin-left:auto}
+.gh-fresh{margin-left:6px}
+.em-fresh{margin-top:2px}
+.mk.is-locked,.em-odds-btn.is-locked,.em-quick-btn.is-locked{opacity:.78;border-color:rgba(255,158,44,.5)!important;background:linear-gradient(150deg,rgba(255,158,44,.13),rgba(7,10,18,.88))!important;color:#ffb86b!important;cursor:not-allowed;box-shadow:none!important}
+.mk.is-locked i,.em-odds-btn.is-locked b,.em-quick-btn.is-locked strong{color:#ff9e2c!important;text-shadow:none!important}
+.em-quick-btn.is-locked .em-quick-meta{color:#d8b88f}
+.em-livecard.is-locked{opacity:.68;border-color:rgba(255,158,44,.36);background:linear-gradient(155deg,rgba(255,158,44,.08),rgba(7,10,18,.76))}
+.em-livecard.is-locked .em-livebook-noprice{color:#ff9e2c}
+.sd-compare-line{display:flex;align-items:baseline;justify-content:space-between;gap:6px;width:100%;min-width:0}
+.sd-compare-line .sd-compare-pay{font-size:13px}
+.sd-compare-line .sd-compare-odds{font-size:10px;color:#cfe0f5;white-space:nowrap}
+.sd-compare-tile{cursor:pointer;min-height:40px}
+.sd-compare-tile.is-best{border-color:#39ff88}
+.sd-compare-go{font-size:6.8px;font-weight:900;letter-spacing:.04em;color:#39ff88;line-height:1.2;margin-top:2px}
+.sd-stakes .pill{min-width:0}
+.stake-custom-inline{margin-top:8px}
+.stake-custom-inline .stake-input{height:40px;font-size:14px}
+.em-sm-pick-main.em-sm-pick-link{appearance:none;-webkit-appearance:none;display:block;width:100%;min-width:0;min-height:40px;margin:0;padding:0;border:0;background:transparent;font:inherit;color:inherit;text-align:left;cursor:pointer;touch-action:manipulation}
+.em-sm-pick-main .em-sm-pick-label{display:block}
+.em-sm-pick-main .em-sm-pick-meta,.em-sm-pick-main .em-sm-tags{display:flex}
+.em-sm-hub{margin-left:auto;color:#ffe600!important;font-size:7.5px!important;letter-spacing:.04em;white-space:nowrap}
+.si-leg-link{cursor:pointer;touch-action:manipulation}
+.si-leg-link:active{border-color:rgba(0,240,255,.55)}
+.si-leg-go{color:#39ff88;font-weight:900;letter-spacing:.03em}
+
+/* v138 touch target contract: every visible button is at least 40px tall. */
+button{min-height:40px}
+.btn{min-height:40px}
+.btn.sm{min-height:40px}
+.pill,.team-pill,.ss,.step-arrow,.step-label,.league-row,.sec-link{min-height:40px}
+.icon-btn{width:40px;height:40px;min-height:40px}
+.book-select{height:40px;min-height:40px}
+.ext-btn{width:40px;height:40px;min-height:40px}
+.avatar{width:40px;height:40px;min-height:40px}
+.sheet-x{width:40px;height:40px;min-height:40px}
+.sheet-back{width:40px;height:40px;min-height:40px}
+.sd-btn{width:40px;height:40px;min-height:40px}
+.sd-tool{width:40px;height:40px;min-height:40px}
+.sd-tab{min-height:40px}
+.sd-leg-x{width:40px;height:40px;min-height:40px;border-radius:12px}
+.sd-leg-x::after{inset:0}
+.sd-safer-btn{min-height:40px}
+.saved-acts .btn,.si-actions .btn{min-height:40px}
+.pin-btn,.team-head .pin-btn,.sheet-actions .pin-btn{width:40px;height:40px;min-height:40px}
+.pin-open,.pin-remove{min-height:40px}
+.em-vbtn{height:40px;min-height:40px}
+.em-statrow .em-stat-pill{min-height:40px}
+.em-pill,.em-mini{min-height:40px}
+.em-sm-add{min-height:40px}
+.em-smart-load{min-height:40px}
+.em-trends-btn{min-height:40px}
+.em-side-btn{min-height:40px}
+.em-lrow{min-height:40px}
+.em-odds-btn,.em-acc-head,.em-stepbtn,.em-deep-pill,.em-reset,.em-cta,.em-sb-back{min-height:40px}
+.em-sb-back{width:40px;height:40px}
+.em-sb-stat{height:40px;min-height:40px}
+.em-sb-statwrap{min-height:40px;align-items:center}
+.mk,.dk-sel{min-height:40px}
+.sw-remove,.sw-track-btn,.sw-focus .btn,.gc-sweat-btn{min-height:40px}
+.toast-action{min-height:40px}
+.team-tabs button{min-height:40px}
+.lname[role="button"],.gh-side[role="button"]{display:inline-flex;align-items:center;min-height:40px}
+.trend-row[role="button"],.si-leg[role="button"]{min-height:40px}
+.si-leg-link{min-height:40px}
+.em-smart-match .em-sm-pick-main{min-height:40px}
+/* A game sheet carries its own MY SLIP tab; hide the floating rail there so
+   it never covers the game tab row on narrow phones. Player/team hubs, Deep
+   Stats and Entity Live Market Hub keep the rail reachable (v130). */
+.sheet-root.open[data-sheet="game"] ~ .slip-drawer-root .slip-rail{opacity:0;transform:translate3d(20px,-50%,0);pointer-events:none}
+/* v138: keep the Today league chips and the slip handle apart while the PWA
+   update banner is visible. The rail keeps its translate3d transform and
+   shifts down by the measured banner height so it stays below the chip row. */
+.today-league-chips{padding-right:58px;scroll-padding-right:58px}
+body.has-update-banner .slip-rail{top:calc(43% + var(--dk-update-shift,88px))}

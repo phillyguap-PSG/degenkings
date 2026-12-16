@@ -1137,7 +1137,7 @@
         '<p class="hero-s">Live scores, upcoming games and completed results for the selected day in your local time.</p>' +
       '</section>' +
       pinnedSlateHTML() +
-      '<div class="chip-row" style="margin-top:14px">' +
+      '<div class="chip-row today-league-chips" style="margin-top:14px">' +
         [['all', 'ALL']].concat(leagues.map(function (l) { return [l.id, l.name]; })).map(function (l) {
           var lg = l[0] === 'all' ? null : lgOf(l[0]);
           return '<button class="pill' + (state.today.league === l[0] ? ' active' : '') + '" data-action="today-league" data-v="' + l[0] + '">' +
@@ -2393,13 +2393,7 @@
     });
     return (slip.title || ((slip.book || 'DraftKings') + ' slip')) + '\n' + lines.join('\n') + '\nStake $' + (slip.stake || 25);
   }
-  function copySlip(slip) {
-    var txt = slipText(slip);
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(txt).then(function () { toast('Legs copied — paste them into your book'); }, function () { copyFallback(txt); });
-    } else copyFallback(txt);
-  }
-  function copyFallback(txt) {
+  function copyFallbackText(txt) {
     var ta = document.createElement('textarea');
     ta.value = txt;
     ta.style.position = 'fixed';
@@ -2409,7 +2403,33 @@
     var ok = false;
     try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
     document.body.removeChild(ta);
-    toast(ok ? 'Legs copied — paste them into your book' : 'Copy is blocked in this browser');
+    return ok;
+  }
+  function copyToClipboard(txt, done) {
+    function finish(ok) { if (done) done(ok); }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(function () { finish(true); }, function () { finish(copyFallbackText(txt)); });
+    } else finish(copyFallbackText(txt));
+  }
+  function copySlip(slip) {
+    copyToClipboard(slipText(slip), function (ok) {
+      toast(ok ? 'Legs copied — paste them into your book' : 'Copy is blocked in this browser');
+    });
+  }
+  function slipCopySummaryFor(bookId, total) {
+    var legs = state.slip.legs || [];
+    var stake = state.slip.stake == null ? 100 : Number(state.slip.stake);
+    var bk = bookOf(bookId);
+    var lines = [bk.name + ' · DegenKings ' + legs.length + '-leg parlay'];
+    legs.forEach(function (l) {
+      lines.push('• ' + (l.game ? l.game + ' — ' : '') + (l.market || '') + (l.odds != null ? ' (' + oddsLine(l.odds) + ')' : ''));
+    });
+    lines.push('Stake: ' + stakeAmountText(stake));
+    if (total && total.complete && total.dec) {
+      lines.push('Odds: ' + oddsLine(total.odds) + ' · Payout: $' + (stake * total.dec).toFixed(2) + (total.estimated ? ' (est.)' : ''));
+    }
+    lines.push('DegenKings takes no wagers.');
+    return lines.join('\n');
   }
 
   /* ==================================================================
@@ -2419,7 +2439,7 @@
      the slip is re-priced on what is left: a partial transfer.
      ================================================================== */
 
-  var SLIP_STAKES = [25, 50, 100, 250];
+  var SLIP_STAKES = [10, 25, 50, 100];
 
   /* The preset stake chips plus an OTHER chip that opens a custom amount
      field. The amount feeds the total-odds payout and saved slips directly. */
@@ -2442,6 +2462,7 @@
   }
   function stakeChoicesHTML(opts) {
     var stake = Number(opts.stake) || 0;
+    var alwaysCustom = !!opts.alwaysCustom;
     var customOn = !!opts.custom || SLIP_STAKES.indexOf(stake) === -1;
     var customText = opts.customText != null && opts.customText !== '' ? opts.customText
       : (customOn && stake > 0 ? String(stake) : '');
@@ -2449,9 +2470,14 @@
       SLIP_STAKES.map(function (s) {
         return '<button class="pill' + (!customOn && stake === s ? ' active' : '') + '" type="button" data-action="' + opts.action + '" data-v="' + s + '">$' + s + '</button>';
       }).join('') +
-      '<button class="pill stake-other' + (customOn ? ' active' : '') + '" type="button" data-action="stake-other" data-target="' + opts.target + '" data-input="' + opts.inputId + '" aria-expanded="' + (customOn ? 'true' : 'false') + '">OTHER</button>' +
+      (alwaysCustom ? '' : '<button class="pill stake-other' + (customOn ? ' active' : '') + '" type="button" data-action="stake-other" data-target="' + opts.target + '" data-input="' + opts.inputId + '" aria-expanded="' + (customOn ? 'true' : 'false') + '">OTHER</button>') +
     '</div>';
-    if (customOn) {
+    if (alwaysCustom) {
+      html += '<div class="stake-custom stake-custom-inline">' +
+        '<span aria-hidden="true">$</span>' +
+        '<input id="' + opts.inputId + '" class="stake-input" type="text" inputmode="decimal" autocomplete="off" placeholder="Custom stake" aria-label="Custom bet amount" value="' + esc(customOn ? customText : '') + '" />' +
+      '</div>';
+    } else if (customOn) {
       html += '<div class="stake-custom"' + (opts.inputStyle ? ' style="' + opts.inputStyle + '"' : '') + '>' +
         '<span aria-hidden="true">$</span>' +
         '<input id="' + opts.inputId + '" class="stake-input" type="text" inputmode="decimal" autocomplete="off" placeholder="Enter custom amount" aria-label="Custom bet amount" value="' + esc(customText) + '" />' +
@@ -2574,7 +2600,7 @@
     }
     if (!market) return null;
     var odds = Number(price);
-    if (!isFinite(odds) || odds === 0) return null;
+    if (!isFinite(odds) || odds === 0 || Math.abs(odds) > 1500) return null;
     var team = '';
     var line = null;
     if (kind === 'spread') {
@@ -2607,9 +2633,14 @@
     function btn(kind, side, label, price) {
       var key = ev.id + ':' + kind + ':' + side;
       var p = Number(price);
+      var locked = window.DK && DK.marketLocked && DK.marketLocked(ev, kind, o);
+      if (locked) {
+        return '<button class="mk is-locked" type="button" disabled aria-disabled="true">' +
+          esc(label) + '<i>LOCKED</i></button>';
+      }
       /* Never fill a missing price with a guessed number: a button without a
          real price is left out and the market says so instead. */
-      if (!isFinite(p) || p === 0) return '';
+      if (!isFinite(p) || p === 0 || Math.abs(p) > 1500) return '';
       return '<button class="mk' + (inSlip[key] ? ' on' : '') + '" type="button" data-action="slip-add" data-game="' + esc(ev.id) +
         '" data-kind="' + kind + '" data-side="' + side + '" aria-pressed="' + (inSlip[key] ? 'true' : 'false') + '">' +
         esc(label) + '<i>' + esc(oddsLine(p)) + '</i></button>';
@@ -3362,12 +3393,15 @@
     var sub = isX ? (isFdLive ? 'FanDuel · real player props from FanDuel public feed' : (book.name + ' · every market with a live ask, before fees')) :
       (isRef ? (book.name + ' · no public prop feed · DraftKings reference list') : 'DraftKings · real prices from ESPN');
     var html = shell(esc(ev.away.abbr + ' @ ' + ev.home.abbr) + ' markets', esc(sub), body);
+    sheetTransitionHistory(s);
+    state.sheetActive = s;
     if (sheetEl.__sig !== html) {
       sheetEl.__sig = html;
       sheetEl.innerHTML = html;
       sheetRoot.classList.add('open');
       sheetRoot.setAttribute('aria-hidden', 'false');
     }
+    sheetRoot.setAttribute('data-sheet', s.type);
     var nb = sheetEl.querySelector('.sheet-body');
     if (nb) nb.scrollTop = keepScroll ? y : 0;
     if (typing) {
@@ -3845,6 +3879,24 @@
   function addSlipLegGuard(newLeg, opts) {
     opts = opts || {};
     if (!newLeg || !newLeg.key) return 'none';
+    if (window.DK) {
+      if (DK.selectionSuspended && DK.selectionSuspended({ odds: newLeg.odds })) {
+        toast('Market locked — that price is suspended');
+        return 'locked';
+      }
+      var lockGid = String(newLeg.dkGame || newLeg.xGame || newLeg.propGame || (String(newLeg.key || '').split(':')[0] || ''));
+      var lockEv = lockGid && emFindEvent(lockGid);
+      if (lockEv && DK.eventSuspended && DK.eventSuspended(lockEv)) {
+        toast('Market locked — that market is temporarily suspended');
+        return 'locked';
+      }
+      var isMainGameLeg = !newLeg.emStat && !newLeg.marketType &&
+        (newLeg.kind === 'ml' || newLeg.kind === 'spread' || newLeg.kind === 'total');
+      if (lockEv && isMainGameLeg && DK.marketLocked && DK.marketLocked(lockEv, newLeg.kind, hubOddsFor(lockEv))) {
+        toast('Market locked — that live line is suspended');
+        return 'locked';
+      }
+    }
     var sameIdx = -1;
     state.slip.legs.forEach(function (l, i) { if (l.key === newLeg.key) sameIdx = i; });
     if (sameIdx >= 0) {
@@ -3882,6 +3934,12 @@
     var firstConflict = null;
     (picks || []).forEach(function (pick) {
       if (!pick || !pick.key) return;
+      if (window.DK) {
+        if (DK.selectionSuspended && DK.selectionSuspended({ odds: pick.odds })) return;
+        var lockGid = String(pick.dkGame || pick.xGame || pick.propGame || (String(pick.key || '').split(':')[0] || ''));
+        var lockEv = lockGid && emFindEvent(lockGid);
+        if (lockEv && DK.eventSuspended && DK.eventSuspended(lockEv)) return;
+      }
       if (state.slip.legs.some(function (l) { return l.key === pick.key; })) return;
       var fam = legConflictIdentity(pick);
       var hit = null;
@@ -4410,16 +4468,17 @@
         var isBest = !!(best && best.id === t.id);
         var pay = (t.complete && stake > 0) ? '$' + (stake * t.dec).toFixed(2) : '—';
         var sub = t.complete ? (t.estimated ? 'EST close' : (t.snapshot ? 'posted snapshot' : (t.delayed ? '10m delay' : (t.ask ? 'ask live' : 'live quotes')))) : (t.loading ? 'loading' : (t.why || 'no price'));
-        var tip = t.name + (t.complete ? ' combined payout ' + pay + (t.estimated ? ' (estimated close, not a book quote)' : (t.snapshot ? ' (posted snapshot from the source book, not live)' : '')) : ' — ' + sub);
+        var tip = t.name + (t.complete ? ' combined payout ' + pay + (t.estimated ? ' (estimated close, not a book quote)' : (t.snapshot ? ' (posted snapshot from the source book, not live)' : '')) : ' — ' + sub) + (isBest ? ' · Tap to copy the slip and open ' + t.name : ' · Tap to select this book');
         return '<button class="sd-compare-tile' + (isBest ? ' is-best' : '') + (t.complete ? '' : ' off') +
-          '" type="button" data-action="set-book" data-v="' + esc(t.id) + '" title="' + esc(tip) + '">' +
+          '" type="button" data-action="' + (isBest ? 'slip-best-launch' : 'set-book') + '" data-v="' + esc(t.id) + '" title="' + esc(tip) + '" aria-label="' + esc(tip) + '">' +
           '<span class="sd-compare-book"><b>' + esc(t.name) + '</b>' + (isBest ? '<em>★ BEST PAYOUT</em>' : (t.complete && t.estimated ? '<em class="est">EST</em>' : '')) + '</span>' +
-          '<span class="sd-compare-pay">' + (t.complete && stake > 0 ? esc(pay) : '—') + '</span>' +
-          '<span class="sd-compare-odds">' + (t.complete ? esc(oddsLine(t.odds)) : '—') + '</span>' +
+          '<span class="sd-compare-line"><span class="sd-compare-pay">' + (t.complete && stake > 0 ? esc(pay) : '—') + '</span>' +
+            '<span class="sd-compare-odds">' + (t.complete ? esc(oddsLine(t.odds)) : '—') + '</span></span>' +
           '<span class="sd-compare-sub">' + esc(sub) + '</span>' +
+          (isBest && t.complete ? '<span class="sd-compare-go">COPY + OPEN ' + esc(t.short || t.name) + ' ▸</span>' : '') +
         '</button>';
       }).join('') + '</div>' +
-      '<p class="sd-book-note">Novig, DraftKings, FanDuel and Caesars combined payout for the current stake. EST tiles use marked close estimates, not book quotes; BEST prefers real quotes. Converted legs keep a posted snapshot only on their source book.</p>' +
+      '<p class="sd-book-note">Novig, DraftKings, FanDuel and Caesars combined payout for the current stake. Tap the ★ BEST PAYOUT card to copy the slip and open that book. EST tiles use marked close estimates, not book quotes; BEST prefers real quotes. Converted legs keep a posted snapshot only on their source book.</p>' +
     '</div>';
   }
 
@@ -5056,6 +5115,51 @@
         row.weak = true;
         row.weakReason = 'long odds (' + oddsLine(best.price) + ')';
       }
+      if (row.matched && row.leg) {
+        var navLeague = (match.ev && match.ev.league) || (row.ev && row.ev.league) || p.league || 'nba';
+        var navEv = row.ev || match.ev;
+        var navAbbr = String(match.teamAbbr || p.team || '').toUpperCase();
+        var navTeam = null;
+        if (navEv) {
+          [navEv.away, navEv.home].forEach(function (tm) {
+            if (!tm) return;
+            if (String(tm.abbr || '').toUpperCase() === navAbbr) navTeam = tm;
+          });
+          if (!navTeam && (p.entity || match.teamAbbr)) {
+            var wantNm = String(p.entity || match.teamAbbr || '').toLowerCase();
+            [navEv.away, navEv.home].forEach(function (tm) {
+              if (!tm || navTeam) return;
+              var nm = String(tm.name || '').toLowerCase();
+              var ab = String(tm.abbr || '').toLowerCase();
+              if (nm && (nm.indexOf(wantNm) >= 0 || wantNm.indexOf(nm) >= 0)) navTeam = tm;
+              else if (ab && wantNm === ab) navTeam = tm;
+            });
+          }
+        }
+        var isPlayerPropLeg = p.kind === 'prop' && !(match.isTeam || p.kind === 'team_total');
+        if (isPlayerPropLeg && match.player && match.player.id) {
+          row.navKind = 'player';
+          row.navId = String(match.player.id);
+          row.navLeague = navLeague;
+          row.navName = match.player.name || p.entity || '';
+          row.navAbbr = match.teamAbbr || (match.player.teamAbbr || '');
+          row.navStat = emResolveStat('player', navLeague, p.statKey || row.leg.statKey || p.statAbbr || p.stat || '');
+        } else if ((p.kind === 'team_total' || p.kind === 'prop') && navTeam && navTeam.id) {
+          row.navKind = 'team';
+          row.navId = String(navTeam.id);
+          row.navLeague = navLeague;
+          row.navName = navTeam.name || navTeam.abbr || p.entity || '';
+          row.navAbbr = navTeam.abbr || navAbbr;
+          row.navStat = emResolveStat('team', navLeague, p.statKey || 'Team Total');
+        } else if (navEv) {
+          row.navKind = 'matchup';
+          row.navId = String(navEv.id);
+          row.navLeague = navLeague;
+          row.navName = ((navEv.away && navEv.away.abbr) || 'AWAY') + ' @ ' + ((navEv.home && navEv.home.abbr) || 'HOME');
+          row.navAbbr = '';
+          row.navStat = p.kind === 'total' ? 'Total' : (p.kind === 'spread' ? 'Spread' : 'Total');
+        }
+      }
       result.legs.push(row);
     });
     var matched = result.legs.filter(function (r) { return r.matched && r.leg; });
@@ -5125,15 +5229,18 @@
       renderSlipDrawer();
     });
   }
-  function importLegRowHTML(row) {
+  function importLegRowHTML(row, idx) {
     var tags = row.matched
       ? '<span class="si-tag ok">MATCHED</span>'
       : '<span class="si-tag no">UNMATCHED</span>';
     if (row.weak) tags += '<span class="si-weak">WEAK LINK</span>';
-    var html = '<div class="si-leg' + (row.weak ? ' si-leg-weak' : '') + (row.matched ? '' : ' si-leg-off') + '">' +
+    var clickable = !!(row.matched && row.leg && row.navKind && row.navId);
+    var html = '<div class="si-leg' + (row.weak ? ' si-leg-weak' : '') + (row.matched ? '' : ' si-leg-off') + (clickable ? ' si-leg-link' : '') + '"' +
+      (clickable ? ' role="button" tabindex="0" data-action="import-open-leg" data-idx="' + idx + '" aria-label="Open ' + esc(row.navKind) + ' hub for ' + esc(row.market || row.parsed.raw || 'selection') + '"' : '') + '>' +
       '<div class="si-leg-head"><div class="si-leg-name">' + esc(row.market || row.parsed.raw) + '</div><div class="si-leg-tags">' + tags + '</div></div>' +
       '<div class="si-leg-sub">' + esc(row.game || 'No game matched') +
-        (row.lineDiff != null && !row.matched ? ' · feed line ' + esc(oddsLine(row.lineDiff)) : '') + '</div>';
+        (row.lineDiff != null && !row.matched ? ' · feed line ' + esc(oddsLine(row.lineDiff)) : '') +
+        (clickable ? ' · <span class="si-leg-go">OPEN ' + esc(row.navKind === 'matchup' ? 'MATCHUP' : String(row.navKind).toUpperCase()) + ' HUB ▸</span>' : '') + '</div>';
     if (row.matched) {
       html += '<div class="si-qgrid">' + row.quotes.map(function (q) {
         if (!q) {
@@ -5196,7 +5303,7 @@
         if (legs.length) {
           html += '<div class="si-sum"><span>' + res.matchedCount + ' of ' + legs.length + ' matched</span>' +
             '<span>' + (res.parsed && res.parsed.sourceBook ? 'from ' + bookOf(res.parsed.sourceBook).name.toUpperCase() : 'pasted text') + '</span></div>' +
-            '<div class="si-legs">' + legs.map(importLegRowHTML).join('') + '</div>';
+            '<div class="si-legs">' + legs.map(function (row, idx) { return importLegRowHTML(row, idx); }).join('') + '</div>';
           if (res.matchedCount) {
             html += importSummaryHTML(res) +
               '<div class="si-actions si-merge-row">' +
@@ -5716,15 +5823,45 @@
     }
     return html + '</div>';
   }
+  function freshStoredAt() {
+    return Number(DK.store.boardAt) || 0;
+  }
+  function liveFreshStamp(ev) {
+    var id = ev && ev.id != null ? String(ev.id) : '';
+    var at = id && DK.store.gameAt && DK.store.gameAt[id] ? Number(DK.store.gameAt[id]) : 0;
+    if (!at && ev && ev.fetchedAt) at = Number(ev.fetchedAt) || 0;
+    if (!at) at = freshStoredAt();
+    return at;
+  }
+  function freshPillHTML(ts, cls) {
+    var at = Number(ts) || 0;
+    return '<span class="fresh-pill' + (cls ? ' ' + cls : '') + '" data-fresh-at="' + at + '" title="Last live feed update">' +
+      '<i aria-hidden="true"></i>' + (at ? 'Updated <b>' + esc(DK.relative(at)) + '</b>' : '<b>Waiting for feed</b>') + '</span>';
+  }
+  function updateFreshPills(root) {
+    var nodes = (root || document).querySelectorAll('.fresh-pill[data-fresh-at]');
+    Array.prototype.forEach.call(nodes, function (node) {
+      var at = Number(node.getAttribute('data-fresh-at')) || 0;
+      var b = node.querySelector('b');
+      if (b) b.textContent = at ? DK.relative(at) : 'Waiting for feed';
+    });
+  }
   function sweatViewHTML() {
     var all = sweatEntryList();
     var focus = String(state.slipDrawer.sweatFocus || '');
     var entries = focus ? all.filter(function (e) { return sweatEventId(e.leg) === focus; }) : all;
     var models = sweatModels(entries);
     var focusEv = focus ? (emFindEvent(focus) || DK.findEvent(focus)) : null;
+    var sweatFreshAt = 0;
+    entries.forEach(function (e) {
+      var eid = sweatEventId(e.leg);
+      var gat = eid && DK.store.gameAt && DK.store.gameAt[eid] ? Number(DK.store.gameAt[eid]) : 0;
+      if (gat > sweatFreshAt) sweatFreshAt = gat;
+    });
+    if (!sweatFreshAt) sweatFreshAt = freshStoredAt();
     var html = '<div class="sw-wrap">' +
       '<div class="sw-top">' +
-        '<div class="sw-top-k">🔥 LIVE SWEAT</div>' +
+        '<div class="sw-top-row"><div class="sw-top-k">🔥 LIVE SWEAT</div>' + freshPillHTML(sweatFreshAt, 'sw-fresh') + '</div>' +
         '<p class="sw-intro">Tracking ' + all.length + ' leg' + (all.length === 1 ? '' : 's') + ' across active, saved and tracked tickets. Bars use each club\'s primary and secondary colors; game totals blend away to home.</p>' +
         (state.slip.legs.length ? '<button class="btn sm primary sw-track-btn" type="button" data-action="slip-track-active">TRACK ACTIVE TICKET</button>' : '') +
       '</div>';
@@ -5864,7 +6001,7 @@
         ? '<p class="sd-note">' + (legs.length - livePriced) + ' leg' + (legs.length - livePriced === 1 ? ' shows' : 's show') +
           ' the posted price: no live price is loaded for ' + (legs.length - livePriced === 1 ? 'it' : 'them') + ' right now.</p>'
         : '') +
-      stakeChoicesHTML({ stake: stake, custom: state.slip.customStake, customText: state.slip.customText, action: 'slip-stake', target: 'slip', inputId: 'slipStakeInput', rowClass: 'sd-stakes' }) +
+      stakeChoicesHTML({ stake: stake, custom: state.slip.customStake, customText: state.slip.customText, action: 'slip-stake', target: 'slip', inputId: 'slipStakeInput', rowClass: 'sd-stakes', alwaysCustom: true }) +
       '<div class="sd-sum">' +
         '<div><span class="xfer-k">' + (hasEst ? 'EST. TOTAL ODDS' : 'TOTAL ODDS') + '</span><b style="color:var(--gold)">' +
           (complete ? esc(oddsLine(toAmerican(dec))) : '—') + '</b></div>' +
@@ -6063,12 +6200,15 @@
     }
     body += '</div>';
     var html = shell('Saved slips', list.length + (list.length === 1 ? ' slip' : ' slips') + ' on this device', body);
+    sheetTransitionHistory(s);
+    state.sheetActive = s;
     if (sheetEl.__sig !== html) {
       sheetEl.__sig = html;
       sheetEl.innerHTML = html;
     }
     sheetRoot.classList.add('open');
     sheetRoot.setAttribute('aria-hidden', 'false');
+    sheetRoot.setAttribute('data-sheet', s.type);
     var nb = sheetEl.querySelector('.sheet-body');
     if (nb) nb.scrollTop = keepScroll ? y : 0;
   }
@@ -6422,6 +6562,35 @@
     if (body) body.scrollTop = scroll;
     return true;
   }
+  /* Central sheet history sync. Every hub sheet (game, player, team, entity,
+     props, combat, dkmarkets, saved slips) calls this before it paints, so an
+     edge-swipe Back pops the visited hub stack instead of leaving the PWA. */
+  function sheetTransitionHistory(incoming) {
+    if (!incoming || state.sheetRestoring) return;
+    var isOpen = sheetRoot.classList.contains('open');
+    if (!isOpen) { sheetHistoryPush(); return; }
+    var prev = state.sheetActive;
+    if (!prev || prev === incoming) return;
+    var pk = sheetKey(prev), nk = sheetKey(incoming);
+    var sameEntity = !!pk && pk === nk;
+    var hubToDeep = prev.type === 'entity-market' && (incoming.type === 'player' || incoming.type === 'team') && sameEntity;
+    var deepToHub = (prev.type === 'player' || prev.type === 'team') && incoming.type === 'entity-market' && sameEntity;
+    if (hubToDeep) {
+      var last = state.sheetStack[state.sheetStack.length - 1];
+      if (last && sheetKey(last) === nk) {
+        state.sheetStack.pop();
+        sheetHistoryDropCurrent();
+      } else {
+        try { history.replaceState({ dkSheet: state.sheetHistoryDepth }, '', location.href); } catch (e) {}
+      }
+    } else if (!sameEntity || deepToHub) {
+      if (canRestoreSheet(prev)) {
+        var oldBody = sheetEl.querySelector('.sheet-body');
+        state.sheetStack.push(sheetSnapshot(prev, oldBody ? oldBody.scrollTop : 0));
+      }
+      sheetHistoryPush();
+    }
+  }
   function openSheet(html) {
     stopDkPoll();
     /* leaving a game for another sheet: stop its live poll */
@@ -6429,37 +6598,13 @@
       DK.unwatchGame(watchedGameId);
       watchedGameId = null;
     }
-    var prev = state.sheetActive;
     var incoming = state.sheet;
-    var pushHistory = false;
-    if (prev && incoming && prev !== incoming && !state.sheetRestoring) {
-      var pk = sheetKey(prev), nk = sheetKey(incoming);
-      var sameEntity = !!pk && pk === nk;
-      var hubToDeep = prev.type === 'entity-market' && (incoming.type === 'player' || incoming.type === 'team') && sameEntity;
-      var deepToHub = (prev.type === 'player' || prev.type === 'team') && incoming.type === 'entity-market' && sameEntity;
-      if (hubToDeep) {
-        var last = state.sheetStack[state.sheetStack.length - 1];
-        if (last && sheetKey(last) === nk) {
-          state.sheetStack.pop();
-          sheetHistoryDropCurrent();
-        } else {
-          try { history.replaceState({ dkSheet: state.sheetHistoryDepth }, '', location.href); } catch (e) {}
-        }
-      } else if (!sameEntity || deepToHub) {
-        if (canRestoreSheet(prev)) {
-          var oldBody = sheetEl.querySelector('.sheet-body');
-          state.sheetStack.push(sheetSnapshot(prev, oldBody ? oldBody.scrollTop : 0));
-        }
-        pushHistory = true;
-      }
-    } else if (!prev && incoming && !state.sheetRestoring) {
-      pushHistory = true;
-    }
-    if (pushHistory) sheetHistoryPush();
+    sheetTransitionHistory(incoming);
     sheetEl.__sig = null;
     sheetEl.innerHTML = html;
     sheetRoot.classList.add('open');
     sheetRoot.setAttribute('aria-hidden', 'false');
+    sheetRoot.setAttribute('data-sheet', incoming ? incoming.type : '');
     var b = sheetEl.querySelector('.sheet-body');
     if (b) b.scrollTop = 0;
     state.sheetActive = incoming;
@@ -6493,6 +6638,7 @@
     stopDkPoll();
     sheetRoot.classList.remove('open');
     sheetRoot.setAttribute('aria-hidden', 'true');
+    sheetRoot.removeAttribute('data-sheet');
     state.sheet = null;
     state.sheetActive = null;
     state.sheetStack = [];
@@ -6757,7 +6903,7 @@
               esc([m.pos || '', (m.games || 0) + ' ' + (m.games === 1 ? 'game' : 'games') + ' without'].filter(Boolean).join(' · ')) + '</span></div>' +
             '<button type="button" class="btn primary ii-mate-btn" data-action="open-entity-market" data-kind="player"' +
               ' data-id="' + esc(m.id) + '" data-league="' + esc(league) + '" data-name="' + esc(m.name || '') +
-              '" data-abbr="' + esc(m.teamAbbr || '') + '">View Live Market</button>' +
+              '" data-abbr="' + esc(m.teamAbbr || '') + '" data-stat="' + esc(isFootballLeague(league) ? 'PASS' : 'PTS') + '">View Live Market</button>' +
           '</div>' +
           '<div class="ii-stats">' + statCells + '</div>' +
           propHtml +
@@ -7851,9 +7997,11 @@
             '<h2 class="gh-title">' + esc(s.name || 'Loading matchup…') + '</h2>' +
             '<div class="gh-note">Pulling the box score, lines and analytics for this game.</div>' +
           '</div><div class="skeleton-row"><span></span><span></span><span></span></div></div>';
+        sheetTransitionHistory(s);
         sheetEl.__sig = null;
         sheetRoot.classList.add('open');
         sheetRoot.setAttribute('aria-hidden', 'false');
+        sheetRoot.setAttribute('data-sheet', s.type);
         state.sheetActive = s;
         return;
       }
@@ -7904,10 +8052,10 @@
             '" data-abbr="' + esc(home.abbr) + '" data-league="' + esc(base.league || s.league) +
             '" data-name="' + esc(home.name || home.abbr) + '">' + esc(home.name || home.abbr) + '</span>' +
         '</h2>' +
-        '<div class="gh-state"><span class="gh-badge' + (isLive ? ' is-live' : '') + '">' +
+                  '<div class="gh-state"><span class="gh-badge' + (isLive ? ' is-live' : '') + '">' +
           (isLive ? '<i></i>LIVE · ' + esc(DK.clockLabel(base.status))
             : base.status.state === 'final' ? 'FINAL' : esc(DK.clockLabel(base.status))) +
-        '</span></div>' +
+        '</span>' + (isLive ? freshPillHTML(liveFreshStamp(base || ev), 'gh-fresh') : '') + emEventLockBadge(ev || base) + '</div>' +
         '<div class="gh-score">' + headSide(away, 'away') +
           '<span class="gh-dash">–</span>' + headSide(home, 'home') + '</div>' +
         (headLine ? '<div class="gh-line">' + headLine + '</div>' : '') +
@@ -8027,8 +8175,10 @@
       else sheetEl.innerHTML = sheetHTML;
       mountCharts(sheetEl);
     }
+    sheetTransitionHistory(s);
     sheetRoot.classList.add('open');
     sheetRoot.setAttribute('aria-hidden', 'false');
+    sheetRoot.setAttribute('data-sheet', s.type);
     state.sheetActive = s;
     var nb = sheetEl.querySelector('.sheet-body');
     if (nb && !sameSheet) nb.scrollTop = keepScroll ? scrollTop : 0;
@@ -10759,10 +10909,42 @@
     };
     return map[up] || p;
   }
+  function emEventLockBadge(ev) {
+    if (!ev || !window.DK) return '';
+    var lock = (DK.eventSuspended && DK.eventSuspended(ev)) ||
+      (DK.marketLocked && DK.marketLocked(ev, 'ml') && DK.marketLocked(ev, 'spread') && DK.marketLocked(ev, 'total'));
+    return lock ? '<span class="locked-pill">LOCKED</span>' : '';
+  }
   function emDefaultStat(kind, league) {
     if (kind === 'team') return 'Spread';
     if (kind === 'matchup') return 'Total';
     return isFootballLeague(league) ? 'PASS' : 'PTS';
+  }
+  function emResolveStat(kind, league, want) {
+    var raw = String(want == null ? '' : want).trim();
+    if (!raw) return emDefaultStat(kind, league);
+    var low = raw.toLowerCase();
+    var alias = {
+      points: 'PTS', pts: 'PTS', rebounds: 'REB', reb: 'REB', assists: 'AST', ast: 'AST',
+      threes: '3PM', threepointers: '3PM', '3pt': '3PM', pra: 'PRA',
+      'p+r': 'P+R', 'p+a': 'P+A', 'a+r': 'A+R', 'stl+blk': 'STL+BLK',
+      steals: 'STL', stl: 'STL', blocks: 'BLK', blk: 'BLK', turnovers: 'TO', to: 'TO',
+      passing_yards: 'PASS', pass_yards: 'PASS', pyds: 'PASS', pass: 'PASS',
+      rushing_yards: 'RUSH', rush_yards: 'RUSH', ryds: 'RUSH', rush: 'RUSH',
+      receiving_yards: 'RECYDS', rec_yards: 'RECYDS', recyds: 'RECYDS',
+      receptions: 'REC', rec: 'REC', touchdowns: 'TD', td: 'TD',
+      team_total: 'Team Total', spread: 'Spread', total: 'Total', moneyline: 'Spread', ml: 'Spread'
+    };
+    var key = alias[low] || raw;
+    var mapped = emStatKeyFromType(raw);
+    if (!alias[low] && mapped) key = mapped;
+    if (kind === 'team') return ['Spread', 'Total', 'Team Total'].indexOf(key) >= 0 ? key : emDefaultStat('team', league);
+    if (kind === 'matchup') return ['Spread', 'Total', 'Team Total'].indexOf(key) >= 0 ? key : emDefaultStat('matchup', league);
+    var defs = emStatDefs(kind, league);
+    for (var i = 0; i < defs.length; i++) if (defs[i].key === key) return key;
+    var mapped2 = emStatKeyFromType(key);
+    if (mapped2) for (var j = 0; j < defs.length; j++) if (defs[j].key === mapped2) return defs[j].key;
+    return emDefaultStat(kind, league);
   }
   function emStatDefs(kind, league) {
     if (kind === 'team') {
@@ -11331,8 +11513,24 @@
     };
   }
 
+  function emLockedOddsBtnHTML(sideLabel, tag) {
+    return '<button type="button" class="mk em-odds-btn is-locked" disabled aria-disabled="true"><span class="em-odds-k">' +
+      esc(sideLabel) + '</span><b>LOCKED</b><small>' + esc(tag || 'DK') + '</small></button>';
+  }
+  function emSelLocked(ev, sel) {
+    if (window.DK) {
+      if (ev && DK.eventSuspended && DK.eventSuspended(ev)) return true;
+      if (sel && DK.selectionSuspended && DK.selectionSuspended(sel)) return true;
+    }
+    if (sel) {
+      var p = Number(sel.odds);
+      if (sel.suspended || sel.locked || (isFinite(p) && (p === 0 || Math.abs(p) > 1500))) return true;
+    }
+    return false;
+  }
   function emDkOddsBtn(ev, g, sel, sideLabel, tag) {
     if (!ev || !g || !sel) return '';
+    if (emSelLocked(ev, sel)) return emLockedOddsBtnHTML(sideLabel, tag || 'DK');
     var price = Number(sel.odds);
     if (!isFinite(price) || price === 0) return '';
     var key = 'dk:' + ev.id + ':' + g.key + ':' + sel.key;
@@ -11344,6 +11542,7 @@
   }
   function emXOddsBtn(ev, book, g, sel, sideLabel, tag) {
     if (!ev || !book || !g || !sel) return '';
+    if (emSelLocked(ev, sel)) return emLockedOddsBtnHTML(sideLabel, tag || String(book).toUpperCase());
     var price = Number(sel.odds);
     if (!isFinite(price) || price === 0) return '';
     var key = book + ':' + ev.id + ':' + g.key + ':' + sel.key;
@@ -11362,9 +11561,13 @@
     return 'MAIN';
   }
   function emMainOddsBtn(ev, kind, side, sideLabel, price, tag) {
-    if (!ev || price == null) return '';
+    if (!ev) return '';
+    if (window.DK && DK.marketLocked && DK.marketLocked(ev, kind, hubOddsFor(ev))) {
+      return emLockedOddsBtnHTML(sideLabel, tag || 'MAIN');
+    }
+    if (price == null) return '';
     var p = Number(price);
-    if (!isFinite(p) || p === 0) return '';
+    if (!isFinite(p) || p === 0 || Math.abs(p) > 1500) return '';
     var key = ev.id + ':' + kind + ':' + side;
     var on = state.slip.legs.some(function (l) { return l.key === key; });
     return '<button class="mk em-odds-btn' + (on ? ' on' : '') + '" data-action="slip-add" data-game="' + esc(ev.id) +
@@ -11406,13 +11609,25 @@
     if (!s || !q || !s.ev) return null;
     var sel = side === 'over' ? q.over : q.under;
     if (!sel) return null;
-    var price = Number(sel.odds);
-    if (!isFinite(price) || price === 0) return null;
-    if (Math.abs(price) > 1500) return null;
     var line = Number(q.line);
     if (!isFinite(line)) return null;
     mkey = mkey || (q.kind && q.kind !== 'Over' ? q.kind : s.stat);
     var label = emMarketLegLabel(s, mkey, side, line);
+    var rawPrice = Number(sel.odds);
+    var lockMk = String(mkey || '').toLowerCase();
+    var locked = false;
+    if (window.DK) {
+      if (DK.selectionSuspended && DK.selectionSuspended(sel)) locked = true;
+      if (DK.eventSuspended && DK.eventSuspended(s.ev)) locked = true;
+      if ((lockMk === 'spread' || lockMk === 'total') && DK.marketLocked && DK.marketLocked(s.ev, lockMk)) locked = true;
+    }
+    if (!locked && sel && (sel.suspended || sel.locked)) locked = true;
+    if (locked) {
+      return { locked: true, book: q.book || 'dk', price: null, line: line, sel: sel, key: '', on: false,
+        action: '', attrs: '', label: label, kind: mkey === 'Spread' ? 'spread' : 'total' };
+    }
+    if (!isFinite(rawPrice) || rawPrice === 0 || Math.abs(rawPrice) > 1500) return null;
+    var price = rawPrice;
     if (q.bookOdds || (s.kind === 'team' && (mkey === 'Spread' || mkey === 'Total'))) {
       var kind = mkey === 'Spread' ? 'spread' : 'total';
       var key = emRungLegKey(s.ev, q.book, mkey, side, line);
@@ -11441,6 +11656,7 @@
     if (!offer) return '';
     var label = emSideLineLabel(s, key, side, offer.line);
     var tag = EM_BOOK_TAG[offer.book] || String(offer.book).toUpperCase();
+    if (offer.locked) return emLockedOddsBtnHTML(label, tag);
     if (offer.action === 'em-rung-add') {
       return '<button type="button" class="mk em-odds-btn' + (offer.on ? ' on' : '') + '" data-action="em-rung-add"' + offer.attrs +
         ' aria-pressed="' + (offer.on ? 'true' : 'false') + '"><span class="em-odds-k">' + esc(label) + '</span><b>' +
@@ -11452,12 +11668,17 @@
   function emQuickSideBtn(s, q, side, view) {
     var offer = emOfferForQuote(s, q, side, view.key);
     if (!offer) return '';
+    var sideLabel = emSideLineLabel(s, view.key, side, offer.line);
+    if (offer.locked) {
+      return '<button type="button" class="mk em-quick-btn is-locked ' + (side === 'under' ? 'is-under' : 'is-over') + '" disabled aria-disabled="true">' +
+        '<span class="em-quick-top"><b>' + esc(sideLabel) + '</b><strong>LOCKED</strong></span>' +
+        '<span class="em-quick-meta"><span>Market temporarily suspended</span></span></button>';
+    }
     var price = offer.price;
     var implied = impliedProb(price);
     var low = view.rows.length < 2;
     var hitPct = side === 'over' ? view.hit.pct : (view.hit.total ? Math.round((view.hit.under / view.hit.total) * 100) : 0);
     var edge = (low || implied == null) ? null : Math.round((hitPct - implied) * 10) / 10;
-    var sideLabel = emSideLineLabel(s, view.key, side, offer.line);
     return '<button type="button" class="mk em-quick-btn ' + (side === 'under' ? 'is-under' : 'is-over') + (offer.on ? ' on' : '') + '" data-action="' + offer.action + '"' + offer.attrs +
       ' aria-pressed="' + (offer.on ? 'true' : 'false') + '">' +
       '<span class="em-quick-top"><b>' + esc(sideLabel) + '</b><strong>' + esc(oddsLine(price)) + '</strong></span>' +
@@ -11637,7 +11858,7 @@
       var q = target.books && target.books[bk] ? target.books[bk][side] : null;
       if (!q) continue;
       var offer = emOfferForQuote(st, q, side, key);
-      if (!offer || Math.abs(Number(offer.price)) > 1500) continue;
+      if (!offer || offer.locked || offer.price == null || Math.abs(Number(offer.price)) > 1500) continue;
       var leg = emLegFromQuote(st, q, side, key, offer, target.line);
       if (leg) return leg;
     }
@@ -11717,7 +11938,7 @@
           var q = books[bk] && books[bk][side];
           if (!q) return;
           var offer = emOfferForQuote(st, q, side, key);
-          if (!offer || Math.abs(Number(offer.price)) > 1500) return;
+          if (!offer || offer.locked || offer.price == null || Math.abs(Number(offer.price)) > 1500) return;
           var fair = emCleanFair(rung, side);
           var evPct = (fair != null && PROPS.evFromFair) ? PROPS.evFromFair(fair, offer.price) : null;
           var rank = evPct == null ? -999 : evPct;
@@ -11799,15 +12020,50 @@
   }
   function emBuildSmart(s) {
     if (!window.PROPS || !PROPS.generateSmartSlip) return null;
+    var sm = null;
     if (s.kind === 'matchup') {
-      return PROPS.generateSmartSlip('matchup', { name: s.name, candidates: emMatchupSmartCandidates(s) });
+      sm = PROPS.generateSmartSlip('matchup', { name: s.name, candidates: emMatchupSmartCandidates(s) });
+    } else {
+      if (!s.ev) return null;
+      var cands = emSmartCandidatesFor(s, {
+        teamAngles: s.kind === 'team', includeTotal: false,
+        includeMoneyline: s.kind === 'team'
+      });
+      sm = PROPS.generateSmartSlip(s.kind === 'team' ? 'team' : 'player', { name: s.name, candidates: cands });
     }
-    if (!s.ev) return null;
-    var cands = emSmartCandidatesFor(s, {
-      teamAngles: s.kind === 'team', includeTotal: false,
-      includeMoneyline: s.kind === 'team'
-    });
-    return PROPS.generateSmartSlip(s.kind === 'team' ? 'team' : 'player', { name: s.name, candidates: cands });
+    if (sm && sm.picks) {
+      sm.picks.forEach(function (p) {
+        var rawStat = p.statKey || p.marketType || p.angle || p.family || '';
+        if (s.kind === 'player' || s.kind === 'team') {
+          p.navKind = s.kind;
+          p.navId = s.id;
+          p.navLeague = s.league;
+          p.navName = s.name || (s.entity && s.entity.name) || '';
+          p.navAbbr = s.teamAbbr || (s.entity && s.entity.abbr) || '';
+          p.navStat = emResolveStat(s.kind, s.league, rawStat);
+        } else if (s.kind === 'matchup' && s.ev) {
+          var teamAbbr = String(p.team || '');
+          var awayAbbr = String((s.ev.away && s.ev.away.abbr) || '').toUpperCase();
+          var sideKey = p.teamSide || (teamAbbr && teamAbbr.toUpperCase() === awayAbbr ? 'away' : 'home');
+          var tm = sideKey === 'away' ? s.ev.away : s.ev.home;
+          if (tm && tm.id) {
+            p.navKind = 'team';
+            p.navId = tm.id;
+            p.navLeague = s.league;
+            p.navName = tm.name || tm.abbr || '';
+            p.navAbbr = tm.abbr || '';
+            p.navStat = emResolveStat('team', s.league, rawStat);
+          } else {
+            p.navKind = 'matchup';
+            p.navId = s.id;
+            p.navLeague = s.league;
+            p.navName = s.name || '';
+            p.navStat = emResolveStat('matchup', s.league, rawStat);
+          }
+        }
+      });
+    }
+    return sm;
   }
   function emSmartHTML(s) {
     var sm = s && s.smart;
@@ -11828,14 +12084,16 @@
       if (p.fullMinPct != null) tags.push('<span class="em-sm-tag cyan">Full Min ' + Number(p.fullMinPct).toFixed(1) + '%</span>');
       if (isMatch && p.coHitPct != null) tags.push('<span class="em-sm-tag co">Co-hit ' + Number(p.coHitPct).toFixed(1) + '%</span>');
       if (p.evPct != null) tags.push('<span class="em-sm-tag ev' + evCls + '">' + (p.evPct > 0 ? '+' : '') + Number(p.evPct).toFixed(1) + '% EV</span>');
+      var navName = p.navName || (isMatch ? p.team : (s.name || ''));
       return '<div class="em-sm-pick' + sideCls + (on ? ' on' : '') + '">' +
-        '<div class="em-sm-pick-main">' +
-          '<div class="em-sm-pick-label">' + esc(p.market || p.label || 'Selection') + '</div>' +
-          '<div class="em-sm-pick-meta"><b>' + esc(oddsLine(p.odds)) + '</b>' +
+        '<button type="button" class="em-sm-pick-main em-sm-pick-link" data-action="em-smart-open" data-idx="' + idx + '" aria-label="Open ' + esc(p.navKind || 'player') + ' hub for ' + esc(p.market || p.label || 'selection') + '">' +
+          '<span class="em-sm-pick-label">' + esc(p.market || p.label || 'Selection') + '</span>' +
+          '<span class="em-sm-pick-meta"><b>' + esc(oddsLine(p.odds)) + '</b>' +
             (p.book && p.book !== 'main' ? '<span>' + esc(EM_BOOK_TAG[p.book] || String(p.book).toUpperCase()) + '</span>' : '') +
-          '</div>' +
-          '<div class="em-sm-tags">' + tags.join('') + '</div>' +
-        '</div>' +
+            (p.navKind && p.navStat ? '<span class="em-sm-hub">' + esc(p.navStat) + ' HUB ▸</span>' : '') +
+          '</span>' +
+          '<span class="em-sm-tags">' + tags.join('') + '</span>' +
+        '</button>' +
         '<button type="button" class="em-sm-add' + (on ? ' on' : '') + '" data-action="smart-add" data-idx="' + idx + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + (on ? 'ADDED' : '+ Add') + '</button>' +
       '</div>';
     }).join('');
@@ -11941,6 +12199,8 @@
           '<div class="em-matchup"><span class="em-up-tag' + (st.state === 'live' ? ' is-live' : '') + '">' + tag + '</span>' +
             '<b class="em-up-match">' + esc((away.abbr || away.name || 'AWAY') + ' @ ' + (home.abbr || home.name || 'HOME')) + '</b>' +
             (when ? '<span class="em-up-when">· ' + esc(when) + '</span>' : '') +
+            (st.state === 'live' ? freshPillHTML(liveFreshStamp(ev), 'em-fresh') : '') +
+            emEventLockBadge(ev) +
           '</div></div>' +
         '<div class="em-hero-actions">' +
           '<button class="sheet-back em-hero-back" data-action="sheet-back" aria-label="Back">‹</button>' +
@@ -12016,16 +12276,18 @@
     }
   }
 
-  function openEntityMarket(kind, league, id, name, abbr) {
+  function openEntityMarket(kind, league, id, name, abbr, stat) {
     if (!id) { toast('No entity id for this market hub'); return; }
     kind = kind === 'team' ? 'team' : (kind === 'matchup' ? 'matchup' : 'player');
+    league = league || (state.sheet && state.sheet.league) || (state.stats && state.stats.league) || 'nba';
+    var activeStat = emResolveStat(kind, league, stat);
     if (watchedGameId) { DK.unwatchGame(watchedGameId); watchedGameId = null; }
     stopTailPoll();
     stopDkPoll();
     var uiStart = loadUiState();
     var s = {
       type: 'entity-market', kind: kind, league: league, id: String(id), name: name || '', teamAbbr: abbr || '',
-      loading: true, error: null, tf: uiStart.tf || 'L10', stat: emDefaultStat(kind, league), view: 'chart',
+      loading: true, error: null, tf: uiStart.tf || 'L10', stat: activeStat, view: 'chart',
       situ: (uiStart.situ === 'close' || uiStart.situ === 'fullmin') ? uiStart.situ : 'all',
       side: 'over', line: null, lineManual: false, venue: '', entity: null, playerData: null, teamData: null,
       ev: null, teamIsHome: false, matchup: null, fromCache: false
@@ -12192,6 +12454,8 @@
       statusBits.push('<b class="em-up-match">' + esc(ev.away.abbr || ev.away.name) + ' @ ' + esc(ev.home.abbr || ev.home.name) + '</b>');
       if (when) statusBits.push('<span class="em-up-when">· ' + esc(when) + '</span>');
       if (opp) statusBits.push('<span class="em-opp-pill"><i></i>' + esc((s.teamIsHome ? 'vs ' : '@ ') + (opp.abbr || opp.name || '')) + '</span>');
+      if (evState === 'live') statusBits.push(freshPillHTML(liveFreshStamp(ev), 'em-fresh'));
+      statusBits.push(emEventLockBadge(ev));
     } else {
       statusBits.push('<span class="em-up-tag">UPCOMING</span><b class="em-up-match">No next fixture published</b>');
     }
@@ -12454,6 +12718,7 @@
       var offer = q ? emOfferForQuote(s, q, side, view.key) : null;
       if (!offer) return;
       offers[b.id] = offer;
+      if (offer.locked) return;
       if (bestPrice == null || offer.price > bestPrice) { bestPrice = offer.price; bestBook = b.id; }
     });
     var lineTxt = emSideLineLabel(s, view.key, side, view.line);
@@ -12467,11 +12732,12 @@
     '</div>';
     var cards = books.map(function (b) {
       var offer = offers[b.id];
-      var isBest = !!(offer && b.id === bestBook);
-      if (!offer) {
-        return '<div class="em-livecard is-off"><span class="em-livebook-top"><b>' + esc(b.name) + '</b></span>' +
+      var isBest = !!(offer && !offer.locked && b.id === bestBook);
+      if (!offer || offer.locked) {
+        var offTxt = offer && offer.locked ? 'LOCKED' : (b.id === 'czr' ? 'NO FEED' : 'NO LINE');
+        return '<div class="em-livecard is-off' + (offer && offer.locked ? ' is-locked' : '') + '"><span class="em-livebook-top"><b>' + esc(b.name) + '</b></span>' +
           '<span class="em-livebook-line">' + esc(lineTxt) + '</span>' +
-          '<span class="em-livebook-noprice">' + (b.id === 'czr' ? 'NO FEED' : 'NO LINE') + '</span></div>';
+          '<span class="em-livebook-noprice">' + esc(offTxt) + '</span></div>';
       }
       var evPct = (fair != null && window.PROPS && PROPS.evFromFair) ? PROPS.evFromFair(fair, offer.price) : null;
       var evTxt = (evPct != null && evPct > 0 && Number(evPct.toFixed(1)) > 0) ? '+' + evPct.toFixed(1) + '% EV' : '';
@@ -12860,6 +13126,7 @@
 
   /* ----------------------------------------------------------- PLAYER SHEET */
   function openPlayer(id, league, name) {
+    league = league || (state.sheet && state.sheet.league) || (state.stats && state.stats.league) || 'nba';
     if (league === 'ufc') { openUfc('fighter', id, '', name); return; }
     if (!id) { toast('No athlete id for this player'); return; }
     state.sheet = { type: 'player', id: id, league: league, name: name, tab: 'season' };
@@ -13339,8 +13606,11 @@
       sheetEl.__sig = html;
       sheetEl.innerHTML = html;
     }
+    sheetTransitionHistory(state.sheet);
+    state.sheetActive = state.sheet;
     sheetRoot.classList.add('open');
     sheetRoot.setAttribute('aria-hidden', 'false');
+    sheetRoot.setAttribute('data-sheet', state.sheet ? state.sheet.type : '');
     if (!same) {
       var nb = sheetEl.querySelector('.sheet-body');
       if (nb) nb.scrollTop = keepScroll ? top : 0;
@@ -15332,7 +15602,7 @@
     window.removeEventListener('pagehide', appLaunch.onLeave);
     appLaunch = null;
   }
-  function launchBookApp(bookId) {
+  function launchBookApp(bookId, silent) {
     var book = bookOf(bookId || state.book);
     var platform = appPlatform();
     if (!platform) {
@@ -15367,7 +15637,7 @@
     appLaunch = launch;
     document.addEventListener('visibilitychange', launch.onVisibility);
     window.addEventListener('pagehide', launch.onLeave);
-    toast('Opening ' + book.name + ' app');
+    if (!silent) toast('Opening ' + book.name + ' app');
     try { window.location.href = target; } catch (e) { stopAppLaunch(); if (store) window.location.href = store; }
   }
 
@@ -15738,6 +16008,7 @@
     stopDkPoll();
     state.propDetail = null;
     state.sheet = s;
+    sheetTransitionHistory(s);
     state.sheetActive = s;
     sheetEl.__sig = null;
     sheetEl.innerHTML = '';
@@ -15771,6 +16042,7 @@
     }
     sheetRoot.classList.add('open');
     sheetRoot.setAttribute('aria-hidden', 'false');
+    sheetRoot.setAttribute('data-sheet', s.type);
   }
 
   function setTab(tab) {
@@ -16291,10 +16563,14 @@
         runSearch(inp ? inp.value : state.stats.q, state.stats.league);
         break;
       }
-      case 'open-player': openPlayer(el.dataset.id, el.dataset.league, el.dataset.name); break;
-      case 'open-athlete': openPlayer(el.dataset.id, el.dataset.league, el.dataset.name); break;
+      case 'open-player':
+        openPlayer(el.dataset.id, el.dataset.league || (state.sheet && state.sheet.league) || (state.stats && state.stats.league) || 'nba', el.dataset.name);
+        break;
+      case 'open-athlete':
+        openPlayer(el.dataset.id, el.dataset.league || (state.sheet && state.sheet.league) || (state.stats && state.stats.league) || 'nba', el.dataset.name);
+        break;
       case 'open-entity-market':
-        openEntityMarket(el.dataset.kind, el.dataset.league, el.dataset.id, el.dataset.name, el.dataset.abbr);
+        openEntityMarket(el.dataset.kind, el.dataset.league, el.dataset.id, el.dataset.name, el.dataset.abbr, el.dataset.stat || '');
         break;
       case 'ii-player': {
         var iis = state.sheet;
@@ -16410,9 +16686,16 @@
         var rGame = el.dataset.game;
         var rEv = emFindEvent(rGame);
         var rOdds = Number(el.dataset.odds);
-        if (!rEv || !isFinite(rOdds) || rOdds === 0) { toast('That price is no longer available'); break; }
+        if (!rEv || !isFinite(rOdds) || rOdds === 0 || Math.abs(rOdds) > 1500) { toast('That price is no longer available'); break; }
         var rBook = el.dataset.book || 'dk';
         var rMkey = el.dataset.mkey || '';
+        if (window.DK) {
+          var rLow = String(rMkey || '').toLowerCase();
+          var rLocked = (DK.eventSuspended && DK.eventSuspended(rEv)) ||
+            (DK.selectionSuspended && DK.selectionSuspended({ odds: rOdds })) ||
+            ((rLow === 'spread' || rLow === 'total') && DK.marketLocked && DK.marketLocked(rEv, rLow, hubOddsFor(rEv)));
+          if (rLocked) { toast('Market locked — that line is temporarily suspended'); break; }
+        }
         var rKind = el.dataset.kind || (rMkey === 'Spread' ? 'spread' : 'total');
         var rSide = el.dataset.side === 'under' ? 'under' : 'over';
         var rLine = Number(el.dataset.line);
@@ -16792,9 +17075,13 @@
           (g.selections || []).forEach(function (sel) { if (sel.key === el.dataset.sel) xs2 = sel; });
         });
         if (!xg2 || !xs2) { toast('That price is no longer available'); break; }
+        if (window.DK && ((DK.eventSuspended && DK.eventSuspended(xev2)) || (DK.selectionSuspended && DK.selectionSuspended(xs2)))) {
+          toast('Market locked — that book suspended the line');
+          break;
+        }
         var xlegKey = xb + ':' + xgid2 + ':' + xg2.key + ':' + xs2.key;
         var xOdds = Math.round(Number(xs2.odds));
-        if (!isFinite(xOdds) || xOdds === 0) { toast('That price is no longer available'); break; }
+        if (!isFinite(xOdds) || xOdds === 0 || Math.abs(xOdds) > 1500) { toast('That price is no longer available'); break; }
         var xLeg = {
           key: xlegKey,
           game: xev2.away.abbr + ' @ ' + xev2.home.abbr,
@@ -16847,9 +17134,13 @@
           g.selections.forEach(function (x) { if (x.key === el.dataset.sel) dkMs = x; });
         });
         if (!dkMg || !dkMs) { toast('That price is no longer available'); break; }
+        if (window.DK && ((DK.eventSuspended && DK.eventSuspended(dkEv)) || (DK.selectionSuspended && DK.selectionSuspended(dkMs)))) {
+          toast('Market locked — DraftKings suspended that line');
+          break;
+        }
         var dkKey = 'dk:' + dkGid + ':' + dkMg.key + ':' + dkMs.key;
         var dkOdds = Math.round(Number(dkMs.odds));
-        if (!isFinite(dkOdds) || dkOdds === 0) { toast('That price is no longer available'); break; }
+        if (!isFinite(dkOdds) || dkOdds === 0 || Math.abs(dkOdds) > 1500) { toast('That price is no longer available'); break; }
         var dkLeg = {
           key: dkKey,
           game: dkEv.away.abbr + ' @ ' + dkEv.home.abbr,
@@ -16962,7 +17253,11 @@
         var propEv = emFindEvent(propGid);
         var propSide = el.dataset.side === 'under' ? 'under' : 'over';
         var propOdds = Number(el.dataset.odds);
-        if (!propEv || !isFinite(propOdds) || propOdds === 0) { toast('That price is no longer available'); break; }
+        if (!propEv || !isFinite(propOdds) || propOdds === 0 || Math.abs(propOdds) > 1500) { toast('That price is no longer available'); break; }
+        if (window.DK && ((DK.eventSuspended && DK.eventSuspended(propEv)) || (DK.selectionSuspended && DK.selectionSuspended({ odds: propOdds })))) {
+          toast('Market locked — that prop is temporarily suspended');
+          break;
+        }
         var propType = el.dataset.type || 'Prop';
         var propLine = el.dataset.line || '';
         var propPid = el.dataset.player || '';
@@ -17006,6 +17301,10 @@
       case 'slip-add': {
         var sEv = emFindEvent(el.dataset.game);
         if (!sEv) { toast('That game left the board'); break; }
+        if (window.DK && DK.marketLocked && DK.marketLocked(sEv, el.dataset.kind, hubOddsFor(sEv))) {
+          toast('Market locked — that live line is temporarily suspended');
+          break;
+        }
         var sLeg = legFrom(sEv, el.dataset.kind, el.dataset.side, hubOddsFor(sEv));
         if (!sLeg) { toast('No line for that market'); break; }
         var sSnap = slipSnapshot();
@@ -17352,6 +17651,56 @@
         persistSlip();
         render();
         break;
+      case 'slip-best-launch': {
+        if (!state.slip.legs.length) { toast('Add a leg first'); break; }
+        var slBookId = el.dataset.v || state.book;
+        var slBook = bookOf(slBookId);
+        var slTotals = slipBookTotals();
+        var slTotal = null;
+        slTotals.forEach(function (t) { if (t.id === slBook.id) slTotal = t; });
+        var slSummary = slipCopySummaryFor(slBook.id, slTotal);
+        copyToClipboard(slSummary, function (ok) {
+          toast(ok ? 'Slip copied · Opening ' + slBook.name : 'Copy blocked · Opening ' + slBook.name);
+        });
+        state.book = slBook.id;
+        try { localStorage.setItem(BOOK_KEY, slBook.id); } catch (eError) {}
+        renderSlipDrawer();
+        launchBookApp(slBook.id, true);
+        break;
+      }
+      case 'import-open-leg': {
+        var ires = state.slipDrawer.importResult;
+        var irLegs = ires && ires.legs ? ires.legs : [];
+        var irow = irLegs[Number(el.dataset.idx)];
+        if (!irow || !irow.navKind || !irow.navId) { toast('That matched leg has no linked hub'); break; }
+        state.slipDrawer.open = false;
+        renderSlipDrawer();
+        openEntityMarket(irow.navKind, irow.navLeague || 'nba', irow.navId, irow.navName || '', irow.navAbbr || '', irow.navStat || '');
+        break;
+      }
+      case 'em-smart-open': {
+        var esm = state.sheet;
+        if (!esm || esm.type !== 'entity-market' || !esm.smart || !esm.smart.picks) break;
+        var epick = esm.smart.picks[Number(el.dataset.idx)];
+        if (!epick) { toast('That smart leg is no longer available'); break; }
+        var enKind = epick.navKind;
+        var enLeague = epick.navLeague || esm.league;
+        var enId = epick.navId;
+        if (!enKind || !enId) { toast('No linked hub for that smart leg'); break; }
+        if (enKind === esm.kind && String(enId) === String(esm.id) && enLeague === esm.league) {
+          esm.stat = epick.navStat || esm.stat;
+          if (epick.side === 'over' || epick.side === 'under') esm.side = epick.side;
+          if (epick.line != null && isFinite(Number(epick.line))) {
+            esm.line = Number(epick.line);
+            esm.lineManual = true;
+          } else { esm.line = null; esm.lineManual = false; }
+          esm.view = 'chart';
+          renderEntityMarketSheet(true);
+        } else {
+          openEntityMarket(enKind, enLeague, enId, epick.navName || epick.subject || epick.team || '', epick.navAbbr || epick.team || '', epick.navStat || '');
+        }
+        break;
+      }
       case 'open-slip-builder':
         setTab('plus');
         break;
@@ -17570,7 +17919,8 @@
 
   window.addEventListener('popstate', function () {
     if (state.sheetIgnorePop) { state.sheetIgnorePop = false; return; }
-    if (state.sheetHistoryDepth > 0) state.sheetHistoryDepth -= 1;
+    var targetDepth = history.state && history.state.dkSheet ? Number(history.state.dkSheet) || 0 : 0;
+    state.sheetHistoryDepth = Math.max(0, targetDepth);
     if (state.sheetStack.length) { restoreSheetFromStack(); return; }
     if (state.sheet) closeSheet('history');
   });
@@ -17696,6 +18046,7 @@
   }
 
   renderTicker();
+  setInterval(function () { updateFreshPills(); }, 1000);
 
   window.addEventListener('offline', updateSync);
   window.addEventListener('online', updateSync);
@@ -17716,6 +18067,12 @@
          unchanged chart alone, so the live board and an open live game page
          have nothing moving or redrawing needlessly between polls. */
       if (state.sheet && state.sheet.type === 'game') renderGameSheet(true);
+      if (state.sheet && state.sheet.type === 'entity-market' && state.sheet.ev && state.sheet.ev.status && state.sheet.ev.status.state === 'live') {
+        var freshEntEv = DK.findEvent(state.sheet.id);
+        if (freshEntEv) state.sheet.ev = freshEntEv;
+        renderEntityMarketSheet(true);
+      }
+      updateFreshPills();
       softRender();
       return;
     }
@@ -17726,6 +18083,7 @@
       }
       if (state.tab === 'today' || state.tab === 'sports') softRender();
       renderSlipDrawer();
+      updateFreshPills();
       return;
     }
     if (evt === 'game-error' && payload) {
@@ -17737,6 +18095,323 @@
     }
   });
 
+  /* v138: route/button integrity helper. Returns a plain report so it can be
+     read from the console or automated checks. */
+  var DK_UI_HANDLED_ACTIONS = {
+    'add-team': 1,
+    'add-team-pick': 1,
+    'bets-filter': 1,
+    'board-next': 1,
+    'board-prev': 1,
+    'board-reload': 1,
+    'board-today': 1,
+    'boxing-back': 1,
+    'boxing-division': 1,
+    'boxing-event': 1,
+    'boxing-fight': 1,
+    'boxing-fighter': 1,
+    'boxing-hub': 1,
+    'boxing-more': 1,
+    'boxing-more-results': 1,
+    'boxing-publisher': 1,
+    'boxing-retry': 1,
+    'boxing-tab': 1,
+    'clear-teams': 1,
+    'close-sheet': 1,
+    'compare-retry': 1,
+    'dk-book': 1,
+    'dk-focus': 1,
+    'dk-market-book': 1,
+    'dk-market-cat': 1,
+    'dk-market-more': 1,
+    'dk-market-retry': 1,
+    'dk-parse': 1,
+    'dk-post': 1,
+    'dk-remove-leg': 1,
+    'dk-stake': 1,
+    'em-acc-toggle': 1,
+    'em-deep': 1,
+    'em-open-stat': 1,
+    'em-retry': 1,
+    'em-rung-add': 1,
+    'em-setline': 1,
+    'em-side': 1,
+    'em-situ': 1,
+    'em-smart-open': 1,
+    'em-stat': 1,
+    'em-step': 1,
+    'em-step-reset': 1,
+    'em-tf': 1,
+    'em-venue': 1,
+    'em-view': 1,
+    'feed-league': 1,
+    'fold-card': 1,
+    'game-retry': 1,
+    'game-roster-retry': 1,
+    'game-roster-toggle': 1,
+    'game-sub': 1,
+    'game-tab': 1,
+    'game-tf': 1,
+    'h2h-retry': 1,
+    'h2h-tab': 1,
+    'h2h-toggle': 1,
+    'ii-player': 1,
+    'ii-retry': 1,
+    'import-open-leg': 1,
+    'league-today': 1,
+    'like-post': 1,
+    'lk-toggle': 1,
+    'market-team': 1,
+    'notif-save': 1,
+    'notif-toggle': 1,
+    'open-article': 1,
+    'open-athlete': 1,
+    'open-book-app': 1,
+    'open-book-odds': 1,
+    'open-book-site': 1,
+    'open-books': 1,
+    'open-bracket': 1,
+    'open-capper': 1,
+    'open-compare': 1,
+    'open-divisions': 1,
+    'open-entity-market': 1,
+    'open-feed': 1,
+    'open-game': 1,
+    'open-league': 1,
+    'open-line-moves': 1,
+    'open-live-sweat': 1,
+    'open-notifications': 1,
+    'open-pinned': 1,
+    'open-player': 1,
+    'open-player-props': 1,
+    'open-profile': 1,
+    'open-prop': 1,
+    'open-props': 1,
+    'open-saved-slips': 1,
+    'open-slip-builder': 1,
+    'open-stat-key': 1,
+    'open-stats-teams': 1,
+    'open-team': 1,
+    'open-team-props': 1,
+    'player-tab': 1,
+    'post-slip': 1,
+    'prop-cat': 1,
+    'prop-quick-add': 1,
+    'props-all': 1,
+    'props-more': 1,
+    'props-retry': 1,
+    'refresh': 1,
+    'saved-slip-load': 1,
+    'saved-slip-load-no': 1,
+    'saved-slip-load-yes': 1,
+    'saved-slip-remove': 1,
+    'saved-slip-remove-no': 1,
+    'saved-slip-remove-yes': 1,
+    'saved-slip-tail': 1,
+    'set-book': 1,
+    'sheet-back': 1,
+    'slip-add': 1,
+    'slip-best-launch': 1,
+    'slip-clear': 1,
+    'slip-clear-cancel': 1,
+    'slip-clear-confirm': 1,
+    'slip-clear-open': 1,
+    'slip-conflict-keep': 1,
+    'slip-conflict-swap': 1,
+    'slip-dk-add': 1,
+    'slip-dk-future-add': 1,
+    'slip-drawer-min': 1,
+    'slip-drawer-open': 1,
+    'slip-drawer-view': 1,
+    'slip-drawer-x': 1,
+    'slip-goto-hub': 1,
+    'slip-hub-all': 1,
+    'slip-hub-futures-league': 1,
+    'slip-hub-futures-retry': 1,
+    'slip-hub-league': 1,
+    'slip-hub-prop': 1,
+    'slip-hub-props': 1,
+    'slip-hub-props-retry': 1,
+    'slip-hub-tab': 1,
+    'slip-hub-view': 1,
+    'slip-import-clear': 1,
+    'slip-import-convert': 1,
+    'slip-import-merge': 1,
+    'slip-import-tail': 1,
+    'slip-remove': 1,
+    'slip-safer-line': 1,
+    'slip-save-later': 1,
+    'slip-stake': 1,
+    'slip-sweat-all': 1,
+    'slip-tail': 1,
+    'slip-tail-post': 1,
+    'slip-track-active': 1,
+    'slip-track-remove': 1,
+    'slip-x-add': 1,
+    'smart-add': 1,
+    'smart-load': 1,
+    'sports-league': 1,
+    'sports-standings': 1,
+    'stake-other': 1,
+    'stats-cat': 1,
+    'stats-cat-cycle': 1,
+    'stats-cat-pick': 1,
+    'stats-clear-search': 1,
+    'stats-filters': 1,
+    'stats-find': 1,
+    'stats-league': 1,
+    'stats-mode': 1,
+    'stats-stat': 1,
+    'tab': 1,
+    'tail-book': 1,
+    'tail-confirm': 1,
+    'tail-copy': 1,
+    'tail-slip': 1,
+    'tail-stake': 1,
+    'team-retry': 1,
+    'team-tab': 1,
+    'toast-undo': 1,
+    'today-league': 1,
+    'today-league-open': 1,
+    'today-search': 1,
+    'today-status': 1,
+    'today-team': 1,
+    'toggle-live': 1,
+    'toggle-pin': 1,
+    'transfer-book': 1,
+    'transfer-confirm': 1,
+    'transfer-copy': 1,
+    'transfer-stake': 1,
+    'ufc-back': 1,
+    'ufc-division': 1,
+    'ufc-event': 1,
+    'ufc-fight': 1,
+    'ufc-fighter': 1,
+    'ufc-hub': 1,
+    'ufc-more-results': 1,
+    'ufc-retry': 1,
+    'ufc-tab': 1
+  };
+  window.DK_AUDIT_UI = function (opts) {
+    opts = opts || {};
+    var handlers = DK_UI_HANDLED_ACTIONS || {};
+    var drawerEl = document.getElementById('slipDrawer');
+    var scope = null;
+    if (opts.scope === 'drawer' || (!opts.scope && slipDrawerRoot.classList.contains('open'))) scope = drawerEl;
+    else if (opts.scope === 'sheet' || (!opts.scope && sheetRoot.classList.contains('open'))) scope = sheetEl;
+    else scope = opts.root || document;
+    if (!scope) return { ok: false, failures: [{ reason: 'no-scope' }] };
+    function shown(el) {
+      if (!el || !el.getBoundingClientRect) return false;
+      var r = el.getBoundingClientRect();
+      if (r.width <= 0.5 || r.height <= 0.5) return false;
+      var p = el;
+      while (p && p !== document.documentElement) {
+        if (p.hidden) return false;
+        if (p.getAttribute && p.getAttribute('aria-hidden') === 'true') return false;
+        var cs = getComputedStyle(p);
+        if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return false;
+        p = p.parentElement;
+      }
+      return true;
+    }
+    var nodes = Array.prototype.slice.call(scope.querySelectorAll('button, [role="button"], [data-action]'));
+    if (scope.matches && scope.matches('button, [role="button"], [data-action]')) nodes.unshift(scope);
+    var failures = [], checked = 0, seen = [];
+    nodes.forEach(function (el) {
+      if (seen.indexOf(el) >= 0) return;
+      seen.push(el);
+      if (!shown(el)) return;
+      checked += 1;
+      var action = el.getAttribute('data-action') || '';
+      var tag = el.tagName.toLowerCase();
+      var cls = String(el.className && el.className.baseVal != null ? el.className.baseVal : el.className || '').slice(0, 80);
+      var text = String(el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+      var label = el.getAttribute('aria-label') || text || tag;
+      var r = el.getBoundingClientRect();
+      var disabled = !!(el.disabled || el.getAttribute('aria-disabled') === 'true');
+      var rec = { action: action || '(none)', tag: tag, cls: cls, label: label, width: Math.round(r.width), height: Math.round(r.height), disabled: disabled };
+      if (!disabled) {
+        var hasHandler = !!(action && (handlers[action] || action === 'notif-toggle'));
+        if (!action) {
+          var direct = el.id === 'slipRail' || el.id === 'pwaUpdateButton' || el.id === 'pwaOfflineNotice';
+          hasHandler = !!direct;
+        }
+        if (!hasHandler) failures.push(Object.assign({ reason: 'no-handler' }, rec));
+      }
+      if (r.width <= 0.5 || r.height <= 0.5) failures.push(Object.assign({ reason: 'zero-box' }, rec));
+      if (r.height < 39.5) failures.push(Object.assign({ reason: 'small-touch', need: 40 }, rec));
+      var tabEl = document.getElementById('tabbar');
+      var dockTop = tabEl && getComputedStyle(tabEl).display !== 'none' ? tabEl.getBoundingClientRect().top : window.innerHeight;
+      var visL = r.left, visR = r.right, visT = r.top, visB = r.bottom;
+      var anc = el.parentElement;
+      while (anc && anc !== document.body) {
+        var acs = getComputedStyle(anc);
+        if (/(hidden|auto|scroll|clip)/.test(acs.overflowX + ' ' + acs.overflowY)) {
+          var ar = anc.getBoundingClientRect();
+          if (ar.width > 0 && ar.height > 0) {
+            visL = Math.max(visL, ar.left); visR = Math.min(visR, ar.right);
+            visT = Math.max(visT, ar.top); visB = Math.min(visB, ar.bottom);
+          }
+        }
+        anc = anc.parentElement;
+      }
+      var topClip = 0;
+      if (scope === document) {
+        var tbEl = document.querySelector('.topbar');
+        if (tbEl) {
+          var tbCs = getComputedStyle(tbEl);
+          if (tbCs.position === 'sticky' || tbCs.position === 'fixed') {
+            var tbR = tbEl.getBoundingClientRect();
+            if (tbR.bottom > 0 && tbR.bottom < dockTop) topClip = tbR.bottom;
+          }
+        }
+      }
+      var inView = visB > topClip && visT < dockTop && visR > 0 && visL < window.innerWidth;
+      if (inView && !disabled) {
+        var cx = visL + (visR - visL) / 2;
+        var top = Math.max(visT, topClip), bot = Math.min(visB, dockTop);
+        var left = Math.max(visL, 0), right = Math.min(visR, window.innerWidth);
+        var fractions = [0.5, 0.25, 0.75, 0.1, 0.9];
+        var reached = false, sawHit = false;
+        if (bot - top >= 4 && right - left >= 4) {
+          fractions.forEach(function (f) {
+            if (reached) return;
+            var py = top + (bot - top) * f;
+            if (py <= 0 || py >= window.innerHeight) return;
+            var hit = document.elementFromPoint(cx, py);
+            if (!hit) return;
+            sawHit = true;
+            if (hit === el || el.contains(hit)) {
+              var hitAct = hit.closest ? hit.closest('[data-action], button, [role="button"]') : null;
+              if (!hitAct || hitAct === el) reached = true;
+            }
+          });
+          if (sawHit && !reached) failures.push(Object.assign({ reason: 'blocked-hit' }, rec));
+        }
+      }
+    });
+    var docEl = document.documentElement;
+    var pageOverflow = Math.max(0, docEl.scrollWidth - window.innerWidth);
+    var scopeOverflow = Math.max(0, scope.scrollWidth - scope.clientWidth);
+    if (pageOverflow > 1 || (scope !== document && scopeOverflow > 1)) {
+      failures.push({ reason: 'horizontal-overflow', pageOverflow: pageOverflow, scopeOverflow: scopeOverflow, viewport: window.innerWidth });
+    }
+    var counts = {};
+    failures.forEach(function (f) { counts[f.reason] = (counts[f.reason] || 0) + 1; });
+    var report = {
+      ok: failures.length === 0,
+      scope: scope === sheetEl ? 'sheet' : (scope === drawerEl ? 'drawer' : 'document'),
+      checked: checked,
+      width: window.innerWidth,
+      height: window.innerHeight,
+      overflowX: pageOverflow,
+      summary: counts,
+      failures: failures
+    };
+    return report;
+  };
+
   /* The launch splash holds still for a moment, then hides itself in CSS.
      This only takes the node out of the document once its fade has ended. */
   var splashEl = document.getElementById('splash');
@@ -17745,6 +18420,29 @@
       if (splashEl.parentNode) splashEl.parentNode.removeChild(splashEl);
     }, 2400);
   }
+
+  /* Keep the right-edge slip rail clear of the PWA update banner and give
+     the Today league chip bar a safe right gutter for the rail handle. */
+  function syncUpdateBannerState() {
+    var notice = document.getElementById('pwaUpdateNotice');
+    var visible = !!(notice && !notice.hidden && notice.getAttribute('aria-hidden') !== 'true' && notice.offsetParent !== null);
+    document.body.classList.toggle('has-update-banner', visible);
+    if (visible) {
+      var cs = getComputedStyle(notice);
+      var shift = Math.ceil(notice.getBoundingClientRect().height + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0));
+      document.documentElement.style.setProperty('--dk-update-shift', shift + 'px');
+    } else {
+      document.documentElement.style.removeProperty('--dk-update-shift');
+    }
+  }
+  var updateNoticeEl = document.getElementById('pwaUpdateNotice');
+  if (updateNoticeEl) {
+    if (window.MutationObserver) {
+      new MutationObserver(syncUpdateBannerState).observe(updateNoticeEl, { attributes: true, attributeFilter: ['hidden', 'class', 'style'] });
+    }
+    window.addEventListener('resize', syncUpdateBannerState);
+  }
+  syncUpdateBannerState();
 
   startHubPropTimer();
 

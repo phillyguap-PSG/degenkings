@@ -640,6 +640,52 @@ var DK = (function () {
     return Math.round(p * 1000) / 10;
   }
 
+  /* v138: suspended-market guardrail and live freshness helpers. A live market
+     is treated as locked when the feed flags it, a sentinel price appears
+     (for example -9900), or a main-line price is missing for the live market. */
+  function priceSuspended(price) {
+    if (price == null || price === '') return false;
+    var n = Number(price);
+    if (!isFinite(n)) return true;
+    return n === 0 || Math.abs(n) > 1500;
+  }
+  function pricesOk(price) {
+    if (price == null || price === '') return false;
+    var n = Number(price);
+    if (!isFinite(n) || n === 0) return false;
+    return Math.abs(n) <= 1500;
+  }
+  function selectionSuspended(sel) {
+    if (!sel) return false;
+    if (sel.suspended || sel.locked || sel.isSuspended || sel.available === false) return true;
+    var ms = String(sel.marketStatus || sel.status || '').toUpperCase();
+    if (ms && ms !== 'OPEN' && ms !== 'LIVE') return true;
+    return priceSuspended(sel.odds != null ? sel.odds : sel.price);
+  }
+  function eventSuspended(ev) {
+    if (!ev) return false;
+    if (ev.suspended || ev.locked) return true;
+    var o = ev.odds || {};
+    if (o.suspended || o.locked) return true;
+    var ms = String(o.marketStatus || ev.marketStatus || '').toUpperCase();
+    if (ms && ms !== 'OPEN' && ms !== 'LIVE') return true;
+    return false;
+  }
+  function marketLocked(ev, market, odds) {
+    if (!ev) return false;
+    if (eventSuspended(ev)) return true;
+    var o = odds || ev.odds || {};
+    if (o.suspended || o.locked) return true;
+    var ms = String(o.marketStatus || '').toUpperCase();
+    if (ms && ms !== 'OPEN' && ms !== 'LIVE') return true;
+    if (!ev.status || ev.status.state !== 'live') return false;
+    var m = String(market || '').toLowerCase();
+    if (m === 'ml' || m === 'moneyline') return !pricesOk(o.awayML) || !pricesOk(o.homeML);
+    if (m === 'spread') return !pricesOk(o.awaySpread) || !pricesOk(o.homeSpread) || !pricesOk(o.awaySpreadOdds) || !pricesOk(o.homeSpreadOdds);
+    if (m === 'total') return !pricesOk(o.total) || !pricesOk(o.overOdds) || !pricesOk(o.underOdds);
+    return false;
+  }
+
   return {
     API: API,
     store: store,
@@ -668,6 +714,11 @@ var DK = (function () {
     spreadText: spreadText,
     clockLabel: clockLabel,
     relative: relative,
+    priceSuspended: priceSuspended,
+    pricesOk: pricesOk,
+    selectionSuspended: selectionSuspended,
+    eventSuspended: eventSuspended,
+    marketLocked: marketLocked,
     LEAGUE_IDS: LEAGUE_IDS,
     TEAM_COLORS: TEAM_COLORS,
     teamColorsFor: teamColorsFor,
