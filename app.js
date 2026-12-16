@@ -91,6 +91,10 @@
     savedSlips: loadSavedSlips(),
     slipHub: { tab: 'book', view: 'games', league: 'all', futuresLeague: 'nba', open: {}, loading: {}, errors: {}, props: {}, markets: {}, marketMeta: {}, names: {}, updated: {}, details: {}, futures: {} },
     slipDrawer: { open: false, confirm: false },
+    /* The last Slip Hub page: scroll, expanded cards and an open player-props
+       or market-book sheet. Entering Slip Hub again puts the reader back
+       there instead of at the top of the board. */
+    hubReturn: { valid: false, scrollY: 0, sheet: null, sheetScroll: 0 },
     transfer: null,
     tickets: [],
     sheet: null,
@@ -10423,11 +10427,81 @@
     }
   }
 
+  /* Save the Slip Hub page before moving to another tab. Filters, expanded
+     game cards and the hub sub-tab already live in state.slipHub; this keeps
+     the page scroll and an open DraftKings props or market-book sheet too. */
+  function rememberSlipHubPage() {
+    var mem = state.hubReturn;
+    mem.valid = true;
+    mem.scrollY = window.scrollY || window.pageYOffset || document.documentElement.scrollTop || 0;
+    var s = state.sheet;
+    if (s && (s.type === 'props' || s.type === 'dkmarkets' || s.type === 'saved-slips')) {
+      mem.sheet = s;
+      var body = sheetEl.querySelector('.sheet-body');
+      mem.sheetScroll = body ? body.scrollTop : 0;
+    } else {
+      mem.sheet = null;
+      mem.sheetScroll = 0;
+    }
+  }
+
+  function restoreSlipHubPage() {
+    var mem = state.hubReturn;
+    if (!mem.valid || !mem.sheet) return;
+    var s = mem.sheet;
+    if (s.type === 'dkmarkets' && !DK.findEvent(s.id)) { mem.sheet = null; return; }
+    if (watchedGameId) { DK.unwatchGame(watchedGameId); watchedGameId = null; }
+    stopTailPoll();
+    stopDkPoll();
+    state.propDetail = null;
+    state.sheet = s;
+    sheetEl.__sig = null;
+    sheetEl.innerHTML = '';
+    if (s.type === 'props') {
+      renderProps(false);
+      var body = sheetEl.querySelector('.sheet-body');
+      if (body) body.scrollTop = mem.sheetScroll || 0;
+      if (s.loading) loadProps();
+      else if (!s.error) {
+        startDkPoll(s);
+        if (s.dkGames && s.dkGames.length) {
+          dkPrices(s.league, s.dkGames).then(function () {
+            if (state.sheet === s && s.type === 'props') renderProps(true);
+          }).catch(function () {});
+        }
+      }
+    } else if (s.type === 'dkmarkets') {
+      renderDkMarketsSheet(false);
+      var body2 = sheetEl.querySelector('.sheet-body');
+      if (body2) body2.scrollTop = mem.sheetScroll || 0;
+      var ev = DK.findEvent(s.id);
+      if (ev) {
+        if (!state.slipHub.markets[ev.id]) loadHubProps(ev, false, true);
+        else if (!state.slipHub.loading[ev.id]) loadHubProps(ev, true, true);
+      }
+    } else if (s.type === 'saved-slips') {
+      renderSavedSlipsSheet(false);
+      var body3 = sheetEl.querySelector('.sheet-body');
+      if (body3) body3.scrollTop = mem.sheetScroll || 0;
+    }
+    sheetRoot.classList.add('open');
+    sheetRoot.setAttribute('aria-hidden', 'false');
+  }
+
   function setTab(tab) {
+    var wasHub = state.tab === 'plus';
+    var leavingHub = wasHub && tab !== 'plus';
+    var enteringHub = !wasHub && tab === 'plus';
+    if (leavingHub) rememberSlipHubPage();
     state.tab = tab;
     closeSheet();
     render();
-    window.scrollTo(0, 0);
+    if (enteringHub) {
+      restoreSlipHubPage();
+      window.scrollTo(0, state.hubReturn.valid ? (state.hubReturn.scrollY || 0) : 0);
+    } else {
+      window.scrollTo(0, 0);
+    }
     startHubPropTimer();
     hubEnsureDetails();
   }
@@ -11434,7 +11508,6 @@
       case 'slip-goto-hub':
         state.slipDrawer.open = false;
         state.slipDrawer.confirm = false;
-        state.slipHub.tab = 'book';
         setTab('plus');
         break;
       case 'slip-stake':
