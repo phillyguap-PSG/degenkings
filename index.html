@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<meta name="shell-version" content="v135" />
+<meta name="shell-version" content="v136" />
 <meta name="theme-color" content="#05070d" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-title" content="DegenKings" />
@@ -13,7 +13,7 @@
 <link rel="manifest" href="manifest.webmanifest" />
 <link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png" />
 <link rel="icon" type="image/png" sizes="192x192" href="assets/icons/icon-192.png" />
-<link rel="stylesheet" href="styles.css?v=135" />
+<link rel="stylesheet" href="styles.css?v=136" />
 </head>
 <body>
 
@@ -58,7 +58,7 @@
     Live sports data is unavailable. Previously displayed scores and odds may be out of date.
   </div>
   <div class="pwa-notice pwa-update" id="pwaUpdateNotice" role="status" hidden>
-    <span>An update is ready. Reloading clears this session’s posts, slips and tickets.</span>
+    <span>An update is ready. Reloading keeps your saved active slip and book.</span>
     <button class="btn sm" id="pwaUpdateButton" type="button">UPDATE &amp; RELOAD</button>
   </div>
 
@@ -120,14 +120,27 @@
   <aside class="slip-drawer" id="slipDrawer" role="dialog" aria-label="Bet slip"></aside>
 </div>
 
-<div class="toast" id="toast" role="status"></div>
+<div class="clear-slip-root" id="clearSlipModalRoot" aria-hidden="true">
+  <button class="clear-slip-backdrop" type="button" data-action="slip-clear-cancel" aria-label="Cancel clear bet slip"></button>
+  <div class="clear-slip-modal" role="alertdialog" aria-modal="true" aria-labelledby="clearSlipTitle" aria-describedby="clearSlipDesc">
+    <div class="clear-slip-k">BET SLIP</div>
+    <h2 class="clear-slip-title" id="clearSlipTitle">Clear Bet Slip?</h2>
+    <p class="clear-slip-desc" id="clearSlipDesc">This removes all active legs from your slip. Saved slips stay saved on this device.</p>
+    <div class="clear-slip-actions">
+      <button class="btn clear-slip-cancel" type="button" data-action="slip-clear-cancel">Cancel</button>
+      <button class="btn clear-slip-confirm" type="button" data-action="slip-clear-confirm">Clear Bet Slip</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <noscript><div class="wrap"><p class="muted">DEGENKINGS needs JavaScript enabled.</p></div></noscript>
 
-<script src="data.js?v=135"></script>
-<script src="props.js?v=135"></script>
-<script src="live.js?v=135"></script>
-<script src="app.js?v=135"></script>
-<script src="pwa.js?v=135"></script>
+<script src="data.js?v=136"></script>
+<script src="props.js?v=136"></script>
+<script src="live.js?v=136"></script>
+<script src="app.js?v=136"></script>
+<script src="pwa.js?v=136"></script>
 </body>
 </html>

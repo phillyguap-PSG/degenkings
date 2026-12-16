@@ -17,6 +17,8 @@
   var PREFS_KEY = 'dk_prefs';
   var SAVED_SLIPS_KEY = 'dk_saved_slips';
   var ACTIVE_SLIP_KEY = 'dk_active_slip';
+  var UI_KEY = 'dk_ui_v136';
+  var PINS_KEY = 'dk_pins_v136';
   var SAVED_SLIPS_MAX = 40;
 
   function savedSlipStake(sp) {
@@ -75,6 +77,7 @@
       var raw = localStorage.getItem(ACTIVE_SLIP_KEY);
       if (!raw) return empty;
       var data = JSON.parse(raw);
+      if (Array.isArray(data)) return { legs: sanitizeLegs(data), stake: 100, customStake: false, customText: '' };
       if (!data || typeof data !== 'object') return empty;
       var stake = Number(data.stake);
       if (!isFinite(stake) || stake < 0) stake = 100;
@@ -86,7 +89,8 @@
       };
     } catch (e) { return empty; }
   }
-  var slipPersistSig = null;
+  /* Write the active slip on every change. No signature shortcut: a mutation
+     must always reach localStorage so a reload or PWA restart restores it. */
   function persistSlip() {
     try {
       var payload = JSON.stringify({
@@ -95,13 +99,118 @@
         customStake: !!state.slip.customStake,
         customText: state.slip.customText || ''
       });
-      if (payload === slipPersistSig) return true;
       localStorage.setItem(ACTIVE_SLIP_KEY, payload);
-      slipPersistSig = payload;
       return true;
     } catch (e) { return false; }
   }
 
+  function slipSnapshot() {
+    return {
+      legs: copyLegs(state.slip.legs || []),
+      stake: state.slip.stake == null ? 100 : state.slip.stake,
+      customStake: !!state.slip.customStake,
+      customText: state.slip.customText || ''
+    };
+  }
+  function restoreSlipSnapshot(snap) {
+    if (!snap) return;
+    state.slip.legs = copyLegs(snap.legs || []);
+    state.slip.stake = snap.stake == null ? 100 : snap.stake;
+    state.slip.customStake = !!snap.customStake;
+    state.slip.customText = snap.customText || '';
+    state.slipDrawer.clearOpen = false;
+    persistSlip();
+    render();
+    refreshAddSheets();
+    hubTick();
+    renderSlipDrawer();
+    renderClearModal();
+  }
+
+  /* Persisted sport and Entity Hub filters. */
+  function loadUiState() {
+    var out = { sport: 'all', statsSport: 'nba', standingsSport: 'nba', tf: 'L10', situ: 'all' };
+    try {
+      var raw = localStorage.getItem(UI_KEY);
+      var saved = raw ? JSON.parse(raw) : null;
+      if (saved && typeof saved === 'object') {
+        if (typeof saved.sport === 'string') out.sport = saved.sport || 'all';
+        if (typeof saved.statsSport === 'string' && saved.statsSport) out.statsSport = saved.statsSport;
+        if (typeof saved.standingsSport === 'string' && saved.standingsSport) out.standingsSport = saved.standingsSport;
+        if (['L5', 'L10', 'Season', 'H2H', 'Venue'].indexOf(saved.tf) >= 0) out.tf = saved.tf;
+        if (['all', 'close', 'fullmin'].indexOf(saved.situ) >= 0) out.situ = saved.situ;
+      }
+    } catch (e) {}
+    return out;
+  }
+  function saveUiState(patch) {
+    var cur = loadUiState();
+    if (patch && typeof patch === 'object') {
+      for (var k in patch) if (Object.prototype.hasOwnProperty.call(patch, k)) cur[k] = patch[k];
+    }
+    try { localStorage.setItem(UI_KEY, JSON.stringify(cur)); } catch (e) {}
+    return cur;
+  }
+
+  /* Pinned players and teams shown at the top of the Today slate. */
+  function loadPins() {
+    var out = [], seen = {};
+    try {
+      var raw = localStorage.getItem(PINS_KEY);
+      var arr = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(arr)) return out;
+      arr.forEach(function (p) {
+        if (!p || typeof p !== 'object') return;
+        var kind = p.kind === 'team' ? 'team' : (p.kind === 'player' ? 'player' : '');
+        if (!kind || p.id == null || !p.league) return;
+        var k = kind + ':' + p.league + ':' + String(p.id);
+        if (seen[k]) return;
+        seen[k] = 1;
+        out.push({ kind: kind, id: String(p.id), league: String(p.league), name: String(p.name || ''), abbr: String(p.abbr || '') });
+      });
+    } catch (e) { return []; }
+    return out.slice(0, 24);
+  }
+  function savePins() {
+    try { localStorage.setItem(PINS_KEY, JSON.stringify(state.pins || [])); } catch (e) {}
+  }
+  function pinKeyOf(kind, league, id) { return kind + ':' + league + ':' + String(id); }
+  function isPinned(kind, league, id) {
+    var k = pinKeyOf(kind, league, id);
+    return (state.pins || []).some(function (p) { return pinKeyOf(p.kind, p.league, p.id) === k; });
+  }
+  function pinButtonHTML(kind, league, id, name, abbr, cls) {
+    if (!id || !league) return '';
+    var on = isPinned(kind, league, id);
+    var label = name || abbr || kind;
+    return '<button type="button" class="pin-btn ' + (on ? 'on' : 'off') + (cls ? ' ' + cls : '') + '" data-action="toggle-pin" data-kind="' + esc(kind) +
+      '" data-league="' + esc(league) + '" data-id="' + esc(id) + '" data-name="' + esc(name || '') + '" data-abbr="' + esc(abbr || '') +
+      '" aria-pressed="' + (on ? 'true' : 'false') + '" aria-label="' + (on ? 'Unpin ' : 'Pin ') + esc(label) +
+      ' to Today slate" title="' + (on ? 'Pinned — tap to unpin' : 'Pin to Today slate') + '"><span class="pin-star" aria-hidden="true">' + (on ? '★' : '☆') + '</span></button>';
+  }
+
+  function skeletonHTML(kind) {
+    if (kind === 'today') {
+      return '<div class="sk-slate" role="status" aria-label="Loading games">' +
+        '<div class="sk-row sk-chips"><i></i><i></i><i></i><i></i></div>' +
+        '<div class="sk-row sk-pills"><i></i><i></i><i></i></div>' +
+        '<div class="sk-row sk-seg"><i></i><i></i><i></i></div>' +
+        '<div class="sk-card"></div><div class="sk-card"></div><div class="sk-card"></div></div>';
+    }
+    if (kind === 'entity') {
+      return '<div class="sk-entity" role="status" aria-label="Loading entity markets">' +
+        '<div class="sk-card sk-hero"></div>' +
+        '<div class="sk-row sk-four"><i></i><i></i><i></i><i></i></div>' +
+        '<div class="sk-row sk-pills"><i></i><i></i><i></i><i></i></div>' +
+        '<div class="sk-card sk-chart"></div><div class="sk-card sk-list"></div></div>';
+    }
+    return '<div class="skeleton-row sk-fixed" role="status" aria-label="Loading"><span></span><span></span><span></span></div>';
+  }
+
+  var bootUi = loadUiState();
+  var bootLeagueOk = function (v) {
+    return !!(v && window.DK && DK.LEAGUE_IDS && DK.LEAGUE_IDS.indexOf(v) >= 0);
+  };
   var state = {
     tab: 'today',
     book: (function () {
@@ -111,7 +220,8 @@
       return 'dk';
     })(),
     today: {
-      league: 'all', status: 'live', myTeams: loadTeams(), selected: [], q: '',
+      league: (bootUi.sport === 'all' || bootLeagueOk(bootUi.sport)) ? bootUi.sport : 'all',
+      status: 'live', myTeams: loadTeams(), selected: [], q: '',
       /* true once the reader taps a status pill: the boot fallback must never
          override a choice they made themselves. */
       statusPicked: false,
@@ -119,23 +229,25 @@
       /* null = the live board. A YYYYMMDD string means the reader stepped to
          another day/week with the stepper. */
       date: null,
-      loading: false
+      /* Start on the fixed-height skeleton until the first board fetch lands. */
+      loading: true
     },
     stats: {
-      mode: 'players', league: 'nba', cat: 'general', q: '', results: null,
+      mode: 'players', league: bootLeagueOk(bootUi.statsSport) ? bootUi.statsSport : 'nba', cat: 'general', q: '', results: null,
       loading: false, error: null,
       stat: 'points', leaders: null, leadersKey: null, leadersLoading: false, leadersError: null
     },
     feed: { league: 'all', likes: {}, posts: [], shared: [], sharedAt: 0, sharedError: null, sharedBusy: false },
     dkImport: null,
     tail: null,
-    sports: { standingsLeague: 'nba' },
+    sports: { standingsLeague: bootLeagueOk(bootUi.standingsSport) ? bootUi.standingsSport : 'nba' },
     bets: { filter: 'all' },
     notif: loadPrefs(),
+    pins: loadPins(),
     slip: loadActiveSlip(),
     savedSlips: loadSavedSlips(),
     slipHub: { tab: 'book', view: 'games', league: 'all', futuresLeague: 'nba', open: {}, loading: {}, errors: {}, props: {}, markets: {}, marketMeta: {}, names: {}, updated: {}, details: {}, futures: {}, xmarkets: {}, xmeta: {}, xloading: {}, xerrors: {}, xreq: {}, xdk: {} },
-    slipDrawer: { open: false, confirm: false, conflict: null },
+    slipDrawer: { open: false, clearOpen: false, conflict: null },
     bookOdds: { leagues: {}, loading: {}, errors: {}, at: {}, sig: '' },
     /* The last Slip Hub page: scroll, expanded cards and an open player-props
        or market-book sheet. Entering Slip Hub again puts the reader back
@@ -228,11 +340,24 @@
     return '<span class="lg-logo is-mono' + mod + '" style="background:' + esc(lg.color) + '">' +
       esc(lg.icon) + '</span>';
   }
-  function toast(msg) {
-    toastEl.textContent = msg;
+  function toast(msg, opts) {
+    var action = opts && typeof opts.fn === 'function' ? opts : null;
+    toastEl.innerHTML = '<span class="toast-msg">' + esc(msg) + '</span>' +
+      (action ? '<button class="toast-action" type="button" data-action="toast-undo">' + esc(action.label || 'Undo') + '</button>' : '');
+    toastEl.classList.toggle('has-action', !!action);
+    toast._action = action ? action.fn : null;
     toastEl.classList.add('show');
     clearTimeout(toast._t);
-    toast._t = setTimeout(function () { toastEl.classList.remove('show'); }, 2200);
+    toast._t = setTimeout(function () {
+      toastEl.classList.remove('show', 'has-action');
+      toast._action = null;
+    }, 2500);
+  }
+  function toastUndo(msg, fn) {
+    toast(msg, { label: 'Undo', fn: fn });
+  }
+  function showSlipUndoToast(msg, snap) {
+    toastUndo(msg, function () { restoreSlipSnapshot(snap); });
   }
   function initials(name) {
     var p = String(name || '').replace(/[.'-]/g, ' ').trim().split(/\s+/);
@@ -922,6 +1047,27 @@
     });
   }
 
+  function pinnedSlateHTML() {
+    var pins = state.pins || [];
+    if (!pins.length) return '';
+    return '<div class="row-label">★ PINNED</div>' +
+      '<div class="pinned-row">' + pins.map(function (p) {
+        var nm = p.name || p.abbr || p.id;
+        var lg = lgOf(p.league);
+        return '<div class="pin-chip">' +
+          '<button type="button" class="pin-open" data-action="open-pinned" data-kind="' + esc(p.kind) + '" data-league="' + esc(p.league) +
+            '" data-id="' + esc(p.id) + '" data-name="' + esc(nm) + '" data-abbr="' + esc(p.abbr || '') + '">' +
+            '<span class="pin-kind">' + (p.kind === 'team' ? 'TEAM' : 'PLAYER') + '</span>' +
+            '<b>' + esc(nm) + '</b>' +
+            '<small>' + esc((p.kind === 'team' && p.abbr) ? p.abbr : lg.name) + '</small>' +
+          '</button>' +
+          '<button type="button" class="pin-remove" data-action="toggle-pin" data-kind="' + esc(p.kind) + '" data-league="' + esc(p.league) +
+            '" data-id="' + esc(p.id) + '" data-name="' + esc(nm) + '" data-abbr="' + esc(p.abbr || '') +
+            '" aria-label="Unpin ' + esc(nm) + '" aria-pressed="true">★</button>' +
+        '</div>';
+      }).join('') + '</div>';
+  }
+
   function viewToday() {
     var s = DK.store;
     var leagues = s.leagues.length ? s.leagues : DK.LEAGUE_IDS.map(lgOf);
@@ -958,6 +1104,7 @@
         '<h1 class="hero-t">Every game, <em>one place</em></h1>' +
         '<p class="hero-s">Live scores, upcoming games and completed results for the selected day in your local time.</p>' +
       '</section>' +
+      pinnedSlateHTML() +
       '<div class="chip-row" style="margin-top:14px">' +
         [['all', 'ALL']].concat(leagues.map(function (l) { return [l.id, l.name]; })).map(function (l) {
           var lg = l[0] === 'all' ? null : lgOf(l[0]);
@@ -999,7 +1146,9 @@
       (!state.today.loading && Object.keys(s.byLeague).some(function (id) {
         return (!picked || id === picked) && (s.byLeague[id].offset === 'error' || s.byLeague[id].offset === 'slow');
       }) ? '<div class="banner">Some schedule feeds are unavailable; the selected day may be incomplete. <button class="btn sm" data-action="board-reload">RETRY</button></div>' : '') +
-      '<div>' + (state.today.loading ? '<div class="empty">Loading games for ' + esc(fmtDay(boardDate())) + '…</div>' : leagueAccordion(rows, active)) + '</div>' +
+      '<div>' + (state.today.loading
+        ? '<div class="sk-load-label" style="padding:0 16px 8px">Loading games for ' + esc(fmtDay(boardDate())) + '…</div>' + skeletonHTML('today')
+        : leagueAccordion(rows, active)) + '</div>' +
       '<section class="sec">' +
         '<div class="sec-head"><h2 class="sec-title">TOP STORIES</h2>' +
         '<button class="sec-link" data-action="open-feed">SEE ALL</button></div>' +
@@ -2293,6 +2442,7 @@
     var activeId = active && active.id;
     var start = null, end = null;
     if (activeId) { try { start = active.selectionStart; end = active.selectionEnd; } catch (e) {} }
+    if (target === 'slip') persistSlip();
     if (target === 'slip' || target === 'import') softRender();
     else if (target === 'tail') renderTail(true);
     else if (target === 'transfer') renderTransfer(true);
@@ -3567,29 +3717,43 @@
      asks to confirm before anything is cleared).
      ================================================================== */
   var slipDrawerSig = null;
-  var slipConfirmTimer = null;
   var slipRailPrevCount = null;
   var slipRailPulseTimer = null;
   var slipRailRepulse = false;
 
-  function clearSlipConfirmTimer() {
-    if (slipConfirmTimer) { clearTimeout(slipConfirmTimer); slipConfirmTimer = null; }
+  function renderClearModal() {
+    var root = document.getElementById('clearSlipModalRoot');
+    if (!root) return;
+    var legsN = (state.slip.legs || []).length;
+    var open = !!state.slipDrawer.clearOpen && legsN > 0 && !!state.slipDrawer.open;
+    if (!open) state.slipDrawer.clearOpen = false;
+    root.classList.toggle('open', open);
+    root.setAttribute('aria-hidden', open ? 'false' : 'true');
+    var desc = document.getElementById('clearSlipDesc');
+    if (desc) {
+      desc.textContent = 'This removes all ' + legsN + ' active ' + (legsN === 1 ? 'leg' : 'legs') +
+        ' from your slip' + (state.savedSlips.length ? '. Saved slips stay saved on this device.' : '. This cannot be undone.');
+    }
+    var confirmBtn = root.querySelector('[data-action="slip-clear-confirm"]');
+    if (confirmBtn) confirmBtn.disabled = legsN < 1;
   }
-  function armSlipConfirmTimer() {
-    clearSlipConfirmTimer();
-    slipConfirmTimer = setTimeout(function () {
-      slipConfirmTimer = null;
-      if (state.slipDrawer.confirm) {
-        state.slipDrawer.confirm = false;
-        renderSlipDrawer();
-      }
-    }, 4000);
+  function openClearSlipModal() {
+    if (!state.slip.legs.length) return;
+    state.slipDrawer.open = true;
+    state.slipDrawer.clearOpen = true;
+    renderClearModal();
+    var cancel = document.querySelector('#clearSlipModalRoot [data-action="slip-clear-cancel"]');
+    if (cancel) { try { cancel.focus(); } catch (e) {} }
+  }
+  function closeClearSlipModal() {
+    state.slipDrawer.clearOpen = false;
+    renderClearModal();
   }
 
   function openSlipDrawer() {
     state.slipDrawer.open = true;
-    state.slipDrawer.confirm = false;
-    clearSlipConfirmTimer();
+    state.slipDrawer.clearOpen = false;
+    renderClearModal();
   }
 
   /* v135 duplicate and contradiction guardrail. Two picks on the same game,
@@ -3642,6 +3806,7 @@
       if (opts.skipExisting) return 'existing';
       state.slip.legs.splice(sameIdx, 1);
       if (state.slipDrawer.conflict && state.slipDrawer.conflict.existingKey === newLeg.key) state.slipDrawer.conflict = null;
+      persistSlip();
       return 'removed';
     }
     var fam = legConflictIdentity(newLeg);
@@ -3661,7 +3826,42 @@
       return 'conflict';
     }
     state.slip.legs.push(newLeg);
+    persistSlip();
     return 'added';
+  }
+  /* Merge Load Smart Slip / Team Slip / SGP without wiping the active ticket.
+     Every non-conflicting pick is added. The first conflict arms the guardrail
+     banner so the reader can choose Swap or Keep Existing. */
+  function mergeSmartPicks(picks) {
+    var added = 0;
+    var firstConflict = null;
+    (picks || []).forEach(function (pick) {
+      if (!pick || !pick.key) return;
+      if (state.slip.legs.some(function (l) { return l.key === pick.key; })) return;
+      var fam = legConflictIdentity(pick);
+      var hit = null;
+      if (fam) {
+        for (var i = 0; i < state.slip.legs.length; i++) {
+          if (legConflictIdentity(state.slip.legs[i]) === fam) { hit = state.slip.legs[i]; break; }
+        }
+      }
+      if (hit) {
+        if (!firstConflict) {
+          firstConflict = {
+            pending: pick,
+            existingKey: hit.key,
+            existingMarket: hit.market || '',
+            newMarket: pick.market || ''
+          };
+        }
+        return;
+      }
+      state.slip.legs.push(JSON.parse(JSON.stringify(pick)));
+      added++;
+    });
+    if (firstConflict) state.slipDrawer.conflict = firstConflict;
+    if (added) persistSlip();
+    return { added: added, conflict: !!firstConflict };
   }
   function slipConflictHTML() {
     var c = state.slipDrawer && state.slipDrawer.conflict;
@@ -4202,15 +4402,13 @@
   function slipDrawerHTML() {
     var legs = state.slip.legs;
     var stake = state.slip.stake == null ? 100 : Number(state.slip.stake);
-    var confirm = !!state.slipDrawer.confirm;
     var bk = bookOf(state.book);
     var head = '<div class="sd-head">' +
       '<button class="sd-btn" type="button" data-action="slip-drawer-min" aria-label="Slide bet slip away">›</button>' +
       '<div class="sd-title"><div class="sd-k">BET SLIP</div>' +
         '<div class="sd-t">' + legs.length + (legs.length === 1 ? ' leg' : ' legs') + '</div>' +
         '<div class="sd-sub">' + esc(bk.name) + (state.book === 'dk' ? ' · live prices' : (state.book === 'fd' ? ' · live + est' : ' · DK legs live')) + '</div></div>' +
-      '<button class="sd-btn sd-x" type="button" data-action="slip-drawer-x" aria-label="' +
-        (confirm ? 'Cancel clear' : 'Clear bet slip') + '">✕</button>' +
+      '<button class="sd-btn sd-x" type="button" data-action="slip-drawer-x" aria-label="Clear bet slip">✕</button>' +
     '</div>';
     if (!legs.length) {
       return head + '<div class="sd-body" id="slipDrawerBody"><div class="sd-empty">' +
@@ -4298,26 +4496,13 @@
       slipPayoutComparatorHTML() +
       slipBookOddsHTML() +
       (hasEst ? '<p class="sd-note">Model prop lines and assumed -110 odds are estimates, not sportsbook offers.</p>' : '');
-    var foot;
-    if (confirm) {
-      foot = '<div class="sd-clear-confirm" role="group" aria-label="Confirm clear bet slip">' +
-          '<div class="sd-clear-msg">Remove all ' + legs.length + ' ' + (legs.length === 1 ? 'leg' : 'legs') +
-            ' from the active slip?' + (state.savedSlips.length ? ' Saved slips stay saved.' : '') + '</div>' +
-          '<div class="sd-confirm-btns">' +
-            '<button class="btn sm sd-confirm-clear" type="button" data-action="slip-drawer-clear">Confirm Clear?</button>' +
-            '<button class="btn sm sd-confirm-keep" type="button" data-action="slip-drawer-keep" aria-label="Cancel and keep slip">Cancel</button>' +
-          '</div>' +
-        '</div>' +
-        '<p class="sd-foot-note">Nothing is cleared until you tap Confirm Clear?. Resets in 4s.</p>';
-    } else {
-      foot = '<div class="sd-save-row">' +
-          '<button class="btn sm" type="button" data-action="slip-save-later">SAVE FOR LATER</button>' +
-          (state.savedSlips.length ? '<button class="btn sm" type="button" data-action="open-saved-slips">SAVED SLIPS (' + state.savedSlips.length + ')</button>' : '') +
-          '<button class="btn sm sd-clear-link" type="button" data-action="slip-drawer-clear">CLEAR</button>' +
-        '</div>' +
-        '<button class="btn wide primary" type="button" data-action="slip-tail">TAIL ON ' + esc(bk.short) + '</button>' +
-        '<p class="sd-foot-note">Legs are copied and your book opens. DegenKings takes no wagers.</p>';
-    }
+    var foot = '<div class="sd-save-row">' +
+        '<button class="btn sm" type="button" data-action="slip-save-later">SAVE FOR LATER</button>' +
+        (state.savedSlips.length ? '<button class="btn sm" type="button" data-action="open-saved-slips">SAVED SLIPS (' + state.savedSlips.length + ')</button>' : '') +
+        '<button class="btn sm sd-clear-link" type="button" data-action="slip-clear-open">CLEAR</button>' +
+      '</div>' +
+      '<button class="btn wide primary" type="button" data-action="slip-tail">TAIL ON ' + esc(bk.short) + '</button>' +
+      '<p class="sd-foot-note">Legs are copied and your book opens. DegenKings takes no wagers.</p>';
     return head + '<div class="sd-body" id="slipDrawerBody">' + body + '</div>' +
       '<div class="sd-foot">' + foot + '</div>';
   }
@@ -4440,6 +4625,8 @@
     state.slip.stake = savedSlipStake(sp);
     state.slip.customStake = SLIP_STAKES.indexOf(Number(state.slip.stake)) === -1;
     state.slip.customText = state.slip.customStake ? String(state.slip.stake) : '';
+    state.slipDrawer.clearOpen = false;
+    persistSlip();
     if (state.sheet && state.sheet.type === 'saved-slips') closeSheet();
     openSlipDrawer();
     hubTick();
@@ -4528,8 +4715,8 @@
       }
     }
     root.classList.toggle('open', open);
-    root.classList.toggle('confirm', !!state.slipDrawer.confirm);
     root.setAttribute('aria-hidden', open ? 'false' : 'true');
+    renderClearModal();
     var rail = document.getElementById('slipRail');
     if (rail) {
       var hasLegs = legs.length > 0;
@@ -5915,6 +6102,7 @@
       var leg = propLeg(pd, side);
       if (!leg) { toast('DraftKings price is no longer available'); return; }
       if (state.slip.legs.some(function (l) { return l.key === leg.key; })) { toast('Already on the slip'); return; }
+      var propSnap = slipSnapshot();
       var propGuard = addSlipLegGuard(leg);
       if (propGuard === 'conflict') {
         openSlipDrawer();
@@ -5924,7 +6112,7 @@
       }
       openSlipDrawer();
       hubTick();
-      toast(leg.market + ' added at ' + (side === 'under' ? (pd.dk.underText || oddsLine(leg.odds)) : (pd.dk.overText || oddsLine(leg.odds))) + ' · DraftKings price');
+      showSlipUndoToast(leg.market + ' added at ' + (side === 'under' ? (pd.dk.underText || oddsLine(leg.odds)) : (pd.dk.overText || oddsLine(leg.odds))) + ' · DraftKings price', propSnap);
       render();
     }).catch(function (err) {
       if (state.sheet === propSheet) toast('Availability check failed: ' + (err.message || 'try again'));
@@ -8811,6 +8999,7 @@
           (d && d.record ? ' · ' + esc(d.record) : '') +
           (d && d.standing ? ' · ' + esc(d.standing) : '') + '</div>' +
       '</div>' +
+      pinButtonHTML('team', s.league, s.id, t.full || t.name || s.name || s.abbr || 'Team', t.abbr || s.abbr || '') +
     '</div>';
 
     var tabs = '<div class="team-tabs t8">' + TEAM_TABS.map(function (x) {
@@ -8821,7 +9010,7 @@
     if (s.error) {
       body = '<div class="banner" style="margin:12px 14px">' + esc(s.error) + ' <button class="btn sm" data-action="team-retry">RETRY</button></div>';
     } else if (s.loading && !d) {
-      body = '<div class="skeleton-row"><span></span><span></span><span></span></div>';
+      body = skeletonHTML('sheet');
     } else if (d) {
       if (s.tab === 'overview') body = teamOverview(d, s.league);
       else if (s.tab === 'betting') body = teamBetting(d, s.league);
@@ -10439,20 +10628,31 @@
     if (!details || (!details.loading && !details.at)) loadHubDetails(ev);
   }
 
+  function emLogCacheGet(kind, league, id) {
+    return (window.DK_LOG_CACHE && DK_LOG_CACHE.get) ? DK_LOG_CACHE.get(kind, league, id) : null;
+  }
+  function emLogCacheSet(kind, league, id, entity, log) {
+    if (window.DK_LOG_CACHE && DK_LOG_CACHE.set && log) {
+      DK_LOG_CACHE.set(kind, league, id, { entity: entity || null, log: log });
+    }
+  }
+
   function openEntityMarket(kind, league, id, name, abbr) {
     if (!id) { toast('No entity id for this market hub'); return; }
     kind = kind === 'team' ? 'team' : (kind === 'matchup' ? 'matchup' : 'player');
     if (watchedGameId) { DK.unwatchGame(watchedGameId); watchedGameId = null; }
     stopTailPoll();
     stopDkPoll();
+    var uiStart = loadUiState();
     var s = {
       type: 'entity-market', kind: kind, league: league, id: String(id), name: name || '', teamAbbr: abbr || '',
-      loading: true, error: null, tf: 'L10', stat: emDefaultStat(kind, league), view: 'chart',
-      situ: 'all', side: 'over', line: null, lineManual: false, venue: '', entity: null, playerData: null, teamData: null,
-      ev: null, teamIsHome: false, matchup: null
+      loading: true, error: null, tf: uiStart.tf || 'L10', stat: emDefaultStat(kind, league), view: 'chart',
+      situ: (uiStart.situ === 'close' || uiStart.situ === 'fullmin') ? uiStart.situ : 'all',
+      side: 'over', line: null, lineManual: false, venue: '', entity: null, playerData: null, teamData: null,
+      ev: null, teamIsHome: false, matchup: null, fromCache: false
     };
     state.sheet = s;
-    openSheet(emSheetHTML(emStateBodyHTML(s, '<div class="skeleton-row"><span></span><span></span><span></span></div>')));
+    openSheet(emSheetHTML(emStateBodyHTML(s, skeletonHTML('entity'))));
     if (kind === 'matchup') {
       var evNow = emFindEvent(String(id));
       var evReq = evNow ? Promise.resolve(evNow) : DK.API.game(league, String(id)).then(function (g) {
@@ -10477,38 +10677,93 @@
         s.ev = ev;
         s.name = s.name || ((ev.away.abbr || 'AWAY') + ' @ ' + (ev.home.abbr || 'HOME'));
         s.entity = { name: s.name, league: league };
+        var mAway = emLogCacheGet('team', league, String(ev.away.id));
+        var mHome = emLogCacheGet('team', league, String(ev.home.id));
+        if (mAway && mAway.log && mHome && mHome.log) {
+          s.matchup = { away: mAway.log, home: mHome.log };
+          s.loading = false;
+          s.fromCache = true;
+          renderEntityMarketSheet(false);
+          emLoadMarkets(s);
+        }
         return Promise.all([
           DK.API.team(league, String(ev.away.id)).catch(function () { return null; }),
           DK.API.team(league, String(ev.home.id)).catch(function () { return null; })
         ]).then(function (td) {
           if (state.sheet !== s) return;
-          s.matchup = { away: td[0], home: td[1] };
+          var liveAway = td[0] || (s.matchup && s.matchup.away) || null;
+          var liveHome = td[1] || (s.matchup && s.matchup.home) || null;
+          s.matchup = { away: liveAway, home: liveHome };
+          if (td[0]) emLogCacheSet('team', league, String(ev.away.id), null, td[0]);
+          if (td[1]) emLogCacheSet('team', league, String(ev.home.id), null, td[1]);
+          var mHad = !!s.fromCache;
           s.loading = false;
-          renderEntityMarketSheet(false);
+          s.fromCache = false;
+          renderEntityMarketSheet(mHad);
           emLoadMarkets(s);
+        }).catch(function () {
+          if (state.sheet !== s) return;
+          if (s.matchup && s.matchup.away && s.matchup.home) {
+            s.loading = false;
+            renderEntityMarketSheet(true);
+            toast('Showing saved team logs · live refresh failed');
+            return;
+          }
+          s.loading = false;
+          s.error = 'Team logs unavailable';
+          renderEntityMarketSheet(false);
         });
       });
       return;
     }
+    /* Stale-while-revalidate: paint the last saved log immediately, then
+       refresh the log and live odds in the background. */
+    var cached = emLogCacheGet(kind, league, String(id));
+    if (cached && cached.log) {
+      s.entity = cached.entity || { name: s.name || '', league: league, abbr: abbr || '' };
+      if (s.entity && s.entity.name) s.name = s.entity.name;
+      if (s.entity && s.entity.abbr) s.teamAbbr = s.entity.abbr;
+      if (kind === 'player') s.playerData = cached.log; else s.teamData = cached.log;
+      s.loading = false;
+      s.fromCache = true;
+      s.ev = emEnsureEvent(s);
+      var ctid = kind === 'team' ? String(s.id) : String((s.entity && s.entity.team && s.entity.team.id) || '');
+      s.teamIsHome = !!(s.ev && ctid && s.ev.home && String(s.ev.home.id) === ctid);
+      s.venue = s.ev ? (s.teamIsHome ? 'home' : 'away') : '';
+      renderEntityMarketSheet(false);
+      emLoadMarkets(s);
+    }
     Promise.all([
-      DK.loadEntity(league, kind, String(id), name),
+      DK.loadEntity(league, kind, String(id), name).catch(function () { return null; }),
       kind === 'player' ? DK.API.player(league, String(id), 82).catch(function () { return null; })
         : DK.API.team(league, String(id)).catch(function () { return null; })
     ]).then(function (res) {
       if (state.sheet !== s) return;
-      s.entity = res[0] || null;
+      var hadCache = !!s.fromCache;
+      s.entity = res[0] || s.entity || null;
       if (s.entity && s.entity.name) s.name = s.entity.name;
       if (s.entity && s.entity.abbr) s.teamAbbr = s.entity.abbr;
-      if (kind === 'player') s.playerData = res[1]; else s.teamData = res[1];
+      if (res[1]) {
+        if (kind === 'player') s.playerData = res[1]; else s.teamData = res[1];
+        emLogCacheSet(kind, league, String(id), s.entity, res[1]);
+      }
       s.loading = false;
+      s.fromCache = false;
       s.ev = emEnsureEvent(s);
       var tid = kind === 'team' ? String(s.id) : String((s.entity && s.entity.team && s.entity.team.id) || '');
       s.teamIsHome = !!(s.ev && tid && String(s.ev.home.id) === tid);
       s.venue = s.ev ? (s.teamIsHome ? 'home' : 'away') : '';
-      renderEntityMarketSheet(false);
+      renderEntityMarketSheet(hadCache);
       emLoadMarkets(s);
     }).catch(function (err) {
       if (state.sheet !== s) return;
+      if (s.playerData || s.teamData) {
+        s.loading = false;
+        s.fromCache = true;
+        renderEntityMarketSheet(true);
+        toast('Showing saved log · live refresh failed');
+        return;
+      }
       s.loading = false;
       s.error = (err && err.message) || 'Entity feed unavailable';
       renderEntityMarketSheet(false);
@@ -10590,6 +10845,7 @@
       '<div class="em-head-top em-hero-main">' + av +
         '<div class="em-head-info em-hero-info">' +
           '<div class="em-name-line"><h3 class="em-name">' + esc(s.name || ent.name || 'Entity') + '</h3>' +
+            pinButtonHTML(s.kind, s.league, s.id, s.name || ent.name || 'Entity', s.teamAbbr || team.abbr || '') +
             (posBits.length ? '<span class="em-pos">' + esc(posBits.join(' · ')) + '</span>' : '') + '</div>' +
           '<div class="em-meta">' + meta.join(' · ') + '</div>' +
           '<div class="em-matchup">' + statusBits.join('') + '</div>' +
@@ -10951,49 +11207,198 @@
     }).join('') + '</span>';
   }
 
-  function emAllMarketsHTML(s) {
+  var EM_BOARD_OPEN = { main: true, combo: false, milestone: false, specials: false };
+  var EM_COMBO_KEYS = { 'PRA': 1, 'P+R': 1, 'P+A': 1, 'A+R': 1, 'STL+BLK': 1 };
+
+  function emStickyBarHTML(s) {
+    if (!s || s.kind === 'matchup') return '';
     var defs = emStatDefs(s.kind, s.league).filter(function (d) { return d.primary || emRawRows(s, d.key).length > 0; });
-    var rowsHtml = defs.map(function (d) {
-      var raw = emRawRows(s, d.key);
-      if (!raw.length) return '';
-      var ctx = emMarketContext(s, d.key);
-      var line = ctx.mainLine;
-      var l10 = raw.slice(0, 10);
-      var hit = emHit(l10, line, d.key);
+    var hasActive = defs.some(function (d) { return d.key === s.stat; });
+    if (!hasActive) defs = [{ key: s.stat, label: emStatLabel(s.kind, s.stat) }].concat(defs);
+    var opts = defs.map(function (d) {
+      var label = d.label || emStatLabel(s.kind, d.key);
+      return '<option value="' + esc(d.key) + '"' + (d.key === s.stat ? ' selected' : '') + '>' + esc(label) + '</option>';
+    }).join('');
+    var nm = s.name || (s.entity && s.entity.name) || 'Entity';
+    return '<div class="em-stickybar" id="emStickyBar" aria-hidden="true">' +
+      '<button class="em-sb-back" type="button" data-action="sheet-back" aria-label="Back">←</button>' +
+      '<div class="em-sb-title"><b>' + esc(nm) + '</b><span class="em-sb-dot" aria-hidden="true">•</span>' +
+        '<label class="em-sb-statwrap"><span class="em-sr-only">Active stat</span>' +
+          '<select class="em-sb-stat" id="emStickyStat" aria-label="Active stat">' + opts + '</select></label></div>' +
+    '</div>';
+  }
+  function syncEmStickyBar() {
+    var s = state.sheet;
+    if (!s || s.type !== 'entity-market' || s.kind === 'matchup') return;
+    var bodyEl = sheetEl.querySelector('.sheet-body');
+    var bar = bodyEl && bodyEl.querySelector('#emStickyBar');
+    if (!bodyEl || !bar) return;
+    var hero = bodyEl.querySelector('.em-hstats') || bodyEl.querySelector('.em-head-card');
+    var show = false;
+    if (hero) {
+      var br = bodyEl.getBoundingClientRect();
+      var hr = hero.getBoundingClientRect();
+      show = hr.bottom <= br.top + 2;
+    }
+    bar.classList.toggle('show', show);
+    bar.setAttribute('aria-hidden', show ? 'false' : 'true');
+  }
+  function queueEmStickySync() {
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(syncEmStickyBar);
+    else setTimeout(syncEmStickyBar, 0);
+  }
+  function emBoardIsCombo(key) { return !!EM_COMBO_KEYS[key]; }
+  function emBoardRowHTML(s, opts) {
+    var key = opts.key, line = opts.line;
+    var raw = emRawRows(s, key);
+    var l10 = raw.slice(0, 10);
+    var hit = emHit(l10, line, key, !!opts.milestone);
+    var lineTxt = opts.lineText != null ? opts.lineText : emFmtLine(line);
+    var sparkVals = l10.slice().reverse().map(function (r) { return r.v; });
+    return '<tr role="button" tabindex="0" data-action="em-open-stat" data-stat="' + esc(key) + '">' +
+      '<td class="em-td-m"><b>' + esc(opts.label) + '</b><span>' + hit.pct + '% L10</span></td>' +
+      '<td class="em-td-l"><b>' + esc(lineTxt) + '</b><span>P:' + hit.avg.toFixed(1) + '</span></td>' +
+      '<td class="em-td-s">' + emSparkHTML(sparkVals, line, key) + '</td>' +
+      '<td class="em-td-o">' + (opts.over || '<span class="em-noprice">—</span>') + '</td>' +
+      '<td class="em-td-u">' + (opts.under || '<span class="em-noprice">—</span>') + '</td>' +
+      '<td class="em-td-t">' + (opts.noTrend ? '<span class="em-noprice">—</span>' :
+        '<button type="button" class="em-trends-btn" data-action="em-open-stat" data-stat="' + esc(key) + '">📈 Trends</button>') + '</td>' +
+    '</tr>';
+  }
+  function emBoardDefRow(s, d) {
+    var raw = emRawRows(s, d.key);
+    if (!raw.length) return '';
+    var ctx = emMarketContext(s, d.key);
+    var line = ctx.mainLine;
+    var ov = '', un = '';
+    if (s.kind === 'team' && (d.key === 'Spread' || d.key === 'Total')) {
+      var view = { line: line, ctx: ctx, key: d.key };
+      var pairs = emTeamMainPairs(s, view);
+      pairs.forEach(function (p) { if (p.side === 'over') ov += p.html; else un += p.html; });
+    } else {
       var q = emPrimaryQuote(ctx.quotes, line);
-      var ov = '', un = '';
-      if (s.kind === 'team' && (d.key === 'Spread' || d.key === 'Total')) {
-        var view = { line: line, ctx: ctx, key: d.key };
-        var pairs = emTeamMainPairs(s, view);
-        pairs.forEach(function (p) { if (p.side === 'over') ov += p.html; else un += p.html; });
-      } else if (q) {
+      if (q) {
         ov = emSideBtn(s, q, 'over', d.key);
         un = emSideBtn(s, q, 'under', d.key);
       }
-      var lineTxt = (ctx.mainSource === 'avg' ? '~' : '') + (d.key === 'Spread' ? ((Number(line) > 0 ? '+' : '') + emFmtLine(line)) : emFmtLine(line));
-      var sparkVals = l10.slice().reverse().map(function (r) { return r.v; });
-      return '<tr role="button" tabindex="0" data-action="em-open-stat" data-stat="' + esc(d.key) + '">' +
-        '<td class="em-td-m"><b>' + esc(d.label) + '</b><span>' + hit.pct + '% L10</span></td>' +
-        '<td class="em-td-l"><b>' + esc(lineTxt) + '</b><span>P:' + hit.avg.toFixed(1) + '</span></td>' +
-        '<td class="em-td-s">' + emSparkHTML(sparkVals, line, d.key) + '</td>' +
-        '<td class="em-td-o">' + (ov || '<span class="em-noprice">—</span>') + '</td>' +
-        '<td class="em-td-u">' + (un || '<span class="em-noprice">—</span>') + '</td>' +
-        '<td class="em-td-t"><button type="button" class="em-trends-btn" data-action="em-open-stat" data-stat="' + esc(d.key) + '">📈 Trends</button></td>' +
-      '</tr>';
-    }).join('');
-    if (!rowsHtml) rowsHtml = '<tr><td colspan="6"><div class="em-empty">No game log published for this entity yet.</div></td></tr>';
+    }
+    var lineTxt = (ctx.mainSource === 'avg' ? '~' : '') + (d.key === 'Spread' ? ((Number(line) > 0 ? '+' : '') + emFmtLine(line)) : emFmtLine(line));
+    return emBoardRowHTML(s, { key: d.key, label: d.label, line: line, lineText: lineTxt, over: ov, under: un });
+  }
+  function emBoardMilestoneRows(s) {
+    var defs = emStatDefs(s.kind, s.league);
+    var seen = {}, items = [];
+    defs.forEach(function (d) {
+      if (!emRawRows(s, d.key).length) return;
+      emQuotesFor(s, d.key).forEach(function (q) {
+        if (!q.milestone || !q.over) return;
+        var ln = Number(q.line);
+        if (!isFinite(ln)) return;
+        var k = d.key + '|' + ln;
+        if (seen[k]) return;
+        seen[k] = 1;
+        items.push({ key: d.key, label: d.label, line: ln, quote: q });
+      });
+    });
+    items.sort(function (a, b) { return a.line - b.line; });
+    return items.map(function (it) {
+      return emBoardRowHTML(s, {
+        key: it.key,
+        label: it.label + ' ' + emFmtLine(it.line) + '+',
+        line: it.line,
+        lineText: emFmtLine(it.line) + '+',
+        milestone: true,
+        over: emSideBtn(s, it.quote, 'over', it.key),
+        under: ''
+      });
+    });
+  }
+  function emBoardSpecialRows(s) {
+    var ev = s.ev;
+    if (!ev) return [];
+    var out = [];
+    var tname = (s.entity && s.entity.team && (s.entity.team.full || s.entity.team.name)) || s.name || '';
+    function addGroup(book, g) {
+      if (!g || !g.selections || !g.selections.length) return;
+      var cat = String(g.category || '').toLowerCase();
+      if (!(cat === 'specials' || g.format === 'single')) return;
+      var title = g.entityName || g.title || g.name || '';
+      var groupOwned = String(g.entityId || '') === String(s.id) ||
+        (s.kind === 'player' ? namesMatch(title, s.name) : namesMatch(title, tname, true));
+      /* Some books publish one specials group (e.g. "1+ Threes") with a
+         selection for every player. Keep only the selections that belong to
+         this entity unless the group itself is already entity-specific. */
+      var sels = groupOwned ? g.selections.slice() : g.selections.filter(function (sel) {
+        var sl = sel.label || sel.text || sel.name || '';
+        if (sel.entityType === 'athlete' && sel.entityId && String(sel.entityId) === String(s.id)) return true;
+        if (s.kind === 'player') return namesMatch(sl, s.name);
+        return namesMatch(sl, tname, true);
+      });
+      if (!sels.length) return;
+      sels.forEach(function (sel) {
+        var price = Number(sel.odds);
+        if (!isFinite(price) || price === 0) return;
+        var sideLabel = sel.label || sel.text || sel.name || 'Selection';
+        var btn = book === 'dk'
+          ? emDkOddsBtn(ev, g, sel, sideLabel, 'DK')
+          : emXOddsBtn(ev, book, g, sel, sideLabel, EM_BOOK_TAG[book] || String(book).toUpperCase());
+        if (!btn) return;
+        out.push('<tr>' +
+          '<td class="em-td-m"><b>' + esc((g.type || g.title || g.name || 'Special') + ' · ' + sideLabel) + '</b><span>SPECIAL</span></td>' +
+          '<td class="em-td-l"><b>—</b><span>—</span></td>' +
+          '<td class="em-td-s"><span class="em-noprice">—</span></td>' +
+          '<td class="em-td-o">' + btn + '</td>' +
+          '<td class="em-td-u"><span class="em-noprice">—</span></td>' +
+          '<td class="em-td-t"><span class="em-noprice">—</span></td>' +
+        '</tr>');
+      });
+    }
+    (state.slipHub.markets[ev.id] || []).forEach(function (g) { addGroup('dk', g); });
+    EM_EXTRA_BOOKS.forEach(function (book) {
+      (state.slipHub.xmarkets[xKey(book, ev.id)] || []).forEach(function (g) { addGroup(book, g); });
+    });
+    return out;
+  }
+
+  function emAllMarketsHTML(s) {
+    var defs = emStatDefs(s.kind, s.league).filter(function (d) { return d.primary || emRawRows(s, d.key).length > 0; });
+    var mainRows = [], comboRows = [];
+    defs.forEach(function (d) {
+      var row = emBoardDefRow(s, d);
+      if (!row) return;
+      if (emBoardIsCombo(d.key)) comboRows.push(row); else mainRows.push(row);
+    });
+    var sections = [
+      { id: 'main', title: 'Main Lines', rows: mainRows, empty: 'No main line markets posted for this entity yet.' },
+      { id: 'combo', title: 'Combo Props', rows: comboRows, empty: 'No combo prop markets posted for this entity yet.' },
+      { id: 'milestone', title: 'Alternate Milestones', rows: emBoardMilestoneRows(s), empty: 'No alternate milestone markets posted for this entity yet.' },
+      { id: 'specials', title: 'Specials', rows: emBoardSpecialRows(s), empty: 'No special markets posted for this entity yet.' }
+    ];
     var hub = state.slipHub, ev = s.ev;
     var loading = false;
     if (ev) {
       var dkMeta = hub.marketMeta[ev.id];
       loading = !!hub.loading[ev.id] || !dkMeta && !hub.errors[ev.id];
     }
+    var secHtml = sections.map(function (sec) {
+      var open = sec.id === 'main' ? EM_BOARD_OPEN.main !== false : !!EM_BOARD_OPEN[sec.id];
+      var body = sec.rows.length
+        ? '<div class="em-tablewrap"><table class="em-table"><thead><tr><th>MARKET</th><th>LINE</th><th>L10 TREND</th><th>OVER</th><th>UNDER</th><th>CHART</th></tr></thead><tbody>' + sec.rows.join('') + '</tbody></table></div>'
+        : '<div class="em-board-empty">' + esc(sec.empty) + '</div>';
+      return '<section class="em-acc' + (open ? ' open' : '') + '">' +
+        '<button type="button" class="em-acc-head" data-action="em-acc-toggle" data-sec="' + sec.id + '" aria-expanded="' + (open ? 'true' : 'false') + '" aria-controls="emAcc' + sec.id + '">' +
+          '<span class="em-acc-title">' + esc(sec.title) + '</span>' +
+          '<span class="em-acc-count">' + sec.rows.length + (sec.rows.length === 1 ? ' item' : ' items') + '</span>' +
+          '<span class="em-acc-caret" aria-hidden="true">' + (open ? '▾' : '▸') + '</span>' +
+        '</button>' +
+        '<div class="em-acc-body" id="emAcc' + sec.id + '"' + (open ? '' : ' hidden') + '>' + body + '</div>' +
+      '</section>';
+    }).join('');
     return '<div class="card em-allcard">' +
       '<div class="em-allhead"><div><b>ALL MARKETS TERMINAL</b><span>' + esc(s.name || 'Entity') + ' · L10 Hit Rates &amp; Projections</span></div>' +
         '<em class="em-sync' + (loading ? ' wait' : '') + '">' + (loading ? 'SYNCING' : 'SYNCED LIVE') + '</em></div>' +
-      '<div class="em-tablewrap"><table class="em-table"><thead><tr><th>MARKET</th><th>LINE</th><th>L10 TREND</th><th>OVER</th><th>UNDER</th><th>CHART</th></tr></thead>' +
-      '<tbody>' + rowsHtml + '</tbody></table></div>' +
-      '<div class="em-note">Tap 📈 Trends on any row to jump straight into that stat’s chart. Prices come from live feeds; missing lines are omitted.</div>' +
+      '<div class="em-acc-list">' + secHtml + '</div>' +
+      '<div class="em-note">Tap any section to open or close it. Tap 📈 Trends to jump straight into that stat’s chart. Prices come from live feeds; missing lines are omitted.</div>' +
     '</div>';
   }
 
@@ -11023,7 +11428,7 @@
     var bodyEl = sheetEl.querySelector('.sheet-body');
     var y = keepScroll && bodyEl ? bodyEl.scrollTop : 0;
     if (s.loading) {
-      openSheet(emSheetHTML(emStateBodyHTML(s, '<div class="skeleton-row"><span></span><span></span><span></span></div>')));
+      openSheet(emSheetHTML(emStateBodyHTML(s, skeletonHTML('entity'))));
       return;
     }
     if (s.error) {
@@ -11032,7 +11437,7 @@
       return;
     }
     if (s.kind !== 'matchup') s.ev = emEnsureEvent(s);
-    var bodyHtml = emBodyHTML(s);
+    var bodyHtml = (s.kind === 'matchup' ? '' : emStickyBarHTML(s)) + emBodyHTML(s);
     /* Heal the hub in place so threshold steps and live price ticks keep
        scroll, nodes and the animated chart marker instead of rebuilding the
        whole sheet through openSheet(). */
@@ -11062,6 +11467,7 @@
         }
       }
       if (keepScroll && y) bodyEl.scrollTop = y;
+      queueEmStickySync();
       return;
     }
     openSheet(emSheetHTML(bodyHtml));
@@ -11070,6 +11476,7 @@
       nb.__emSig = bodyHtml;
       if (y) nb.scrollTop = y;
     }
+    queueEmStickySync();
   }
 
   /* ----------------------------------------------------------- PLAYER SHEET */
@@ -11078,7 +11485,7 @@
     if (!id) { toast('No athlete id for this player'); return; }
     state.sheet = { type: 'player', id: id, league: league, name: name, tab: 'season' };
     openSheet(shell(esc(name || 'Player'), leagueLogo(league, 'chip') + esc(lgOf(league).name) + ' · loading…',
-      '<div class="skeleton-row"><span></span><span></span><span></span></div>'));
+      skeletonHTML('sheet'), pinButtonHTML('player', league, id, name || 'Player', '')));
     DK.API.player(league, id).then(function (data) {
       if (!state.sheet || state.sheet.type !== 'player' || state.sheet.id !== id) return;
       state.sheet.data = data;
@@ -11367,7 +11774,7 @@
       ? '<button class="btn primary em-cta" data-action="open-entity-market" data-kind="player" data-id="' + esc(s.id) +
         '" data-league="' + esc(s.league) + '" data-name="' + esc(s.name) + '">View Live Market</button>'
       : '';
-    openSheet(shell(esc(s.name), sub, body, playerCta));
+    openSheet(shell(esc(s.name), sub, body, pinButtonHTML('player', s.league, s.id, s.name || (d && d.displayName) || 'Player', '') + playerCta));
   }
 
   /* The tile tag names the state of the game in the sport's own words:
@@ -14037,10 +14444,58 @@
         if (controlled) controlled.classList.toggle('on', !wasOpen);
         break;
       }
+      case 'toast-undo': {
+        var undoFn = toast._action;
+        clearTimeout(toast._t);
+        toastEl.classList.remove('show', 'has-action');
+        toast._action = null;
+        if (undoFn) undoFn();
+        break;
+      }
+      case 'toggle-pin': {
+        var pKind = el.dataset.kind === 'team' ? 'team' : 'player';
+        var pLeague = el.dataset.league || '';
+        var pId = el.dataset.id || '';
+        if (!pId || !pLeague) break;
+        var pKey = pinKeyOf(pKind, pLeague, pId);
+        var pIdx = -1;
+        state.pins.forEach(function (p, i) { if (pinKeyOf(p.kind, p.league, p.id) === pKey) pIdx = i; });
+        if (pIdx >= 0) {
+          state.pins.splice(pIdx, 1);
+          toast('Unpinned ' + (el.dataset.name || ''));
+        } else {
+          state.pins.push({ kind: pKind, id: String(pId), league: pLeague, name: el.dataset.name || '', abbr: el.dataset.abbr || '' });
+          toast('Pinned to Today · ' + (el.dataset.name || ''));
+        }
+        savePins();
+        render();
+        if (state.sheet && state.sheet.type === 'team') renderTeamSheet(true);
+        if (state.sheet && state.sheet.type === 'player') renderPlayerSheet();
+        if (state.sheet && state.sheet.type === 'entity-market') renderEntityMarketSheet(true);
+        break;
+      }
+      case 'open-pinned': {
+        var opKind = el.dataset.kind === 'team' ? 'team' : 'player';
+        var opId = el.dataset.id || '';
+        var opLeague = el.dataset.league || '';
+        var opName = el.dataset.name || '';
+        if (!opId || !opLeague) break;
+        if (opKind === 'team') openEntityMarket('team', opLeague, opId, opName, el.dataset.abbr || '');
+        else openEntityMarket('player', opLeague, opId, opName, '');
+        break;
+      }
+      case 'em-acc-toggle': {
+        var accSec = el.dataset.sec;
+        if (!accSec || EM_BOARD_OPEN[accSec] == null) break;
+        EM_BOARD_OPEN[accSec] = !EM_BOARD_OPEN[accSec];
+        if (state.sheet && state.sheet.type === 'entity-market') renderEntityMarketSheet(true);
+        break;
+      }
       case 'today-league':
         if (v === 'ufc') { openUfc('hub'); break; }
         state.today.league = v;
         state.today.open = (v && v !== 'all') ? v : null;
+        saveUiState({ sport: v || 'all' });
         render();
         break;
       case 'board-prev': stepBoard(-1); break;
@@ -14263,6 +14718,7 @@
         break;
       case 'sports-standings':
         state.sports.standingsLeague = v;
+        saveUiState({ standingsSport: v });
         render();
         break;
       case 'open-stats-teams':
@@ -14422,6 +14878,7 @@
         break;
       case 'stats-league': {
         state.stats.league = v;
+        saveUiState({ statsSport: v });
         state.stats.results = null;
         state.stats.q = '';
         /* A new league ranks by its own stats, so reset to that league's first
@@ -14487,6 +14944,7 @@
         if (state.sheet && state.sheet.type === 'entity-market') {
           state.sheet.tf = v || 'L10';
           if (state.sheet.tf === 'Venue' && !state.sheet.venue) state.sheet.venue = state.sheet.teamIsHome ? 'home' : 'away';
+          saveUiState({ tf: state.sheet.tf });
           renderEntityMarketSheet(true);
         }
         break;
@@ -14521,6 +14979,7 @@
       case 'em-situ':
         if (state.sheet && state.sheet.type === 'entity-market') {
           state.sheet.situ = (v === 'close' || v === 'fullmin') ? v : 'all';
+          saveUiState({ situ: state.sheet.situ });
           renderEntityMarketSheet(true);
         }
         break;
@@ -14605,12 +15064,13 @@
           emRung: true, emSubject: rSubj, emStat: rMkey
         };
         emAttachSaferLeg(rLeg);
+        var rSnap = slipSnapshot();
         var rRes = addSlipLegGuard(rLeg);
         if (rRes === 'added') {
           openSlipDrawer();
-          toast('Added · ' + bookOf(rBook).name + ' ' + oddsLine(rOdds));
+          showSlipUndoToast('Added · ' + bookOf(rBook).name + ' ' + oddsLine(rOdds), rSnap);
         } else if (rRes === 'removed') {
-          toast('Removed from slip');
+          showSlipUndoToast('Removed from slip', rSnap);
         } else if (rRes === 'conflict') {
           openSlipDrawer();
           toast('Same market already on the slip — choose Swap or Keep Existing');
@@ -14980,13 +15440,14 @@
           xLineText: xg2.lineText || xs2.lineText || ''
         };
         emAttachSaferLeg(xLeg);
+        var xSnap = slipSnapshot();
         var xRes = addSlipLegGuard(xLeg);
         if (xRes === 'added') {
           openSlipDrawer();
           loadXMarkets(xev2, xb, true);
-          toast('Added · ' + bookOf(xb).name + ' ' + (xs2.text || oddsLine(xOdds)));
+          showSlipUndoToast('Added · ' + bookOf(xb).name + ' ' + (xs2.text || oddsLine(xOdds)), xSnap);
         } else if (xRes === 'removed') {
-          toast('Removed from slip');
+          showSlipUndoToast('Removed from slip', xSnap);
         } else if (xRes === 'conflict') {
           openSlipDrawer();
           toast('Same market already on the slip — choose Swap or Keep Existing');
@@ -15034,13 +15495,14 @@
           dkType: dkMg.type
         };
         emAttachSaferLeg(dkLeg);
+        var dkSnap = slipSnapshot();
         var dkRes = addSlipLegGuard(dkLeg);
         if (dkRes === 'added') {
           openSlipDrawer();
           loadHubProps(dkEv, true, true);
-          toast('Added · DraftKings ' + (dkMs.text || oddsLine(dkOdds)));
+          showSlipUndoToast('Added · DraftKings ' + (dkMs.text || oddsLine(dkOdds)), dkSnap);
         } else if (dkRes === 'removed') {
-          toast('Removed from slip');
+          showSlipUndoToast('Removed from slip', dkSnap);
         } else if (dkRes === 'conflict') {
           openSlipDrawer();
           toast('Same market already on the slip — choose Swap or Keep Existing');
@@ -15078,13 +15540,14 @@
           futureGroup: fGrp.key,
           futureSel: fSel.key
         };
+        var fSnap = slipSnapshot();
         var fRes = addSlipLegGuard(fLeg);
         if (fRes === 'added') {
           openSlipDrawer();
           loadHubFutures(fLg, true);
-          toast('Added · DraftKings future ' + (fSel.text || oddsLine(fOdds)));
+          showSlipUndoToast('Added · DraftKings future ' + (fSel.text || oddsLine(fOdds)), fSnap);
         } else if (fRes === 'removed') {
-          toast('Removed from slip');
+          showSlipUndoToast('Removed from slip', fSnap);
         } else if (fRes === 'conflict') {
           openSlipDrawer();
           toast('Same market already on the slip — choose Swap or Keep Existing');
@@ -15146,13 +15609,14 @@
           emStat: emStatKeyFromType(propType || '')
         };
         emAttachSaferLeg(propLeg);
+        var propSnap2 = slipSnapshot();
         var propRes = addSlipLegGuard(propLeg);
         if (propRes === 'added') {
           openSlipDrawer();
           loadHubProps(propEv, true, true);
-          toast('Added · DraftKings price ' + oddsLine(propOdds));
+          showSlipUndoToast('Added · DraftKings price ' + oddsLine(propOdds), propSnap2);
         } else if (propRes === 'removed') {
-          toast('Removed from slip');
+          showSlipUndoToast('Removed from slip', propSnap2);
         } else if (propRes === 'conflict') {
           openSlipDrawer();
           toast('Same market already on the slip — choose Swap or Keep Existing');
@@ -15165,11 +15629,14 @@
         if (!sEv) { toast('That game left the board'); break; }
         var sLeg = legFrom(sEv, el.dataset.kind, el.dataset.side, hubOddsFor(sEv));
         if (!sLeg) { toast('No line for that market'); break; }
+        var sSnap = slipSnapshot();
         var sRes = addSlipLegGuard(sLeg);
         if (sRes === 'added') {
           openSlipDrawer();
           hubEnsureDetails();
-          toast(sLeg.market + ' added');
+          showSlipUndoToast(sLeg.market + ' added', sSnap);
+        } else if (sRes === 'removed') {
+          showSlipUndoToast('Removed from slip', sSnap);
         } else if (sRes === 'conflict') {
           openSlipDrawer();
           toast('Same market already on the slip — choose Swap or Keep Existing');
@@ -15183,12 +15650,13 @@
         if (!ssa || ssa.type !== 'entity-market' || !ssa.smart || !ssa.smart.picks) break;
         var saPick = ssa.smart.picks[Number(el.dataset.idx)];
         if (!saPick) { toast('That smart pick is gone'); break; }
+        var saSnap = slipSnapshot();
         var saRes = addSlipLegGuard(saPick);
         if (saRes === 'added') {
           openSlipDrawer();
-          toast('Added · ' + (saPick.market || 'Smart pick'));
+          showSlipUndoToast('Added · ' + (saPick.market || 'Smart pick'), saSnap);
         } else if (saRes === 'removed') {
-          toast('Removed from slip');
+          showSlipUndoToast('Removed from slip', saSnap);
         } else if (saRes === 'conflict') {
           openSlipDrawer();
           toast('Same market already on the slip — choose Swap or Keep Existing');
@@ -15200,33 +15668,33 @@
       case 'smart-load': {
         var ssl = state.sheet;
         if (!ssl || ssl.type !== 'entity-market' || !ssl.smart || !ssl.smart.picks || !ssl.smart.picks.length) break;
-        var slAdded = 0, slConflict = false;
-        for (var sli = 0; sli < ssl.smart.picks.length; sli++) {
-          var slPick = ssl.smart.picks[sli];
-          var slRes = addSlipLegGuard(slPick, { skipExisting: true });
-          if (slRes === 'added') slAdded++;
-          else if (slRes === 'conflict') { slConflict = true; break; }
-        }
+        var slSnap = slipSnapshot();
+        var slMerge = mergeSmartPicks(ssl.smart.picks);
+        var slAdded = slMerge.added, slConflict = slMerge.conflict;
         if (slAdded || slConflict) openSlipDrawer();
         render();
         refreshAddSheets();
-        if (slConflict) toast('Same market already on the slip — choose Swap or Keep Existing');
-        else if (slAdded) toast((ssl.smart.ctaLabel || 'Smart slip loaded') + ' · ' + slAdded + ' leg' + (slAdded === 1 ? '' : 's'));
+        if (slConflict && slAdded) showSlipUndoToast('Added ' + slAdded + ' leg' + (slAdded === 1 ? '' : 's') + ' · choose Swap or Keep Existing', slSnap);
+        else if (slConflict) toast('Same market already on the slip — choose Swap or Keep Existing');
+        else if (slAdded) showSlipUndoToast((ssl.smart.ctaLabel || 'Smart slip loaded') + ' · ' + slAdded + ' leg' + (slAdded === 1 ? '' : 's'), slSnap);
         else toast('All smart picks are already on the slip');
         break;
       }
       case 'slip-conflict-swap': {
         var scf = state.slipDrawer.conflict;
         if (!scf || !scf.pending) break;
+        var swSnap = slipSnapshot();
         var scIdx = -1;
         state.slip.legs.forEach(function (l, i) { if (l.key === scf.existingKey) scIdx = i; });
-        if (scIdx >= 0) state.slip.legs[scIdx] = scf.pending;
-        else state.slip.legs.push(scf.pending);
+        var swLeg = JSON.parse(JSON.stringify(scf.pending));
+        if (scIdx >= 0) state.slip.legs[scIdx] = swLeg;
+        else state.slip.legs.push(swLeg);
         state.slipDrawer.conflict = null;
+        persistSlip();
         openSlipDrawer();
         render();
         refreshAddSheets();
-        toast('Leg swapped');
+        showSlipUndoToast('Leg swapped', swSnap);
         break;
       }
       case 'slip-conflict-keep':
@@ -15250,11 +15718,13 @@
         if (sfDup) { toast('That safer line is already on the slip'); break; }
         var sfCopy = JSON.parse(JSON.stringify(sfNext));
         delete sfCopy.safer;
+        var sfSnap = slipSnapshot();
         state.slip.legs[sfIdx] = sfCopy;
+        persistSlip();
         render();
         refreshAddSheets();
         renderSlipDrawer();
-        toast('Safer line loaded · ' + (sfCopy.market || ''));
+        showSlipUndoToast('Safer line loaded · ' + (sfCopy.market || ''), sfSnap);
         break;
       }
       case 'slip-save-later':
@@ -15328,18 +15798,38 @@
         toast('Saved slip removed');
         break;
       }
-      case 'slip-remove':
+      case 'slip-remove': {
+        var rmSnap = slipSnapshot();
         state.slip.legs = state.slip.legs.filter(function (l) { return l.key !== el.dataset.key; });
         if (state.slipDrawer.conflict && state.slipDrawer.conflict.existingKey === el.dataset.key) state.slipDrawer.conflict = null;
+        persistSlip();
         render();
         refreshAddSheets();
-        break;
-      case 'slip-clear':
-        state.slipDrawer.open = true;
-        state.slipDrawer.confirm = true;
-        armSlipConfirmTimer();
         renderSlipDrawer();
+        showSlipUndoToast('Leg removed', rmSnap);
         break;
+      }
+      case 'slip-clear':
+      case 'slip-clear-open':
+        openClearSlipModal();
+        break;
+      case 'slip-clear-cancel':
+        closeClearSlipModal();
+        break;
+      case 'slip-clear-confirm': {
+        if (!state.slipDrawer.clearOpen || !state.slip.legs.length) break;
+        state.slip.legs = [];
+        state.slipDrawer.clearOpen = false;
+        state.slipDrawer.conflict = null;
+        persistSlip();
+        render();
+        refreshAddSheets();
+        hubTick();
+        renderSlipDrawer();
+        renderClearModal();
+        toast('Bet slip cleared');
+        break;
+      }
       case 'slip-drawer-open':
         openSlipDrawer();
         hubTick();
@@ -15347,53 +15837,25 @@
         break;
       case 'slip-drawer-min':
         state.slipDrawer.open = false;
-        state.slipDrawer.confirm = false;
+        state.slipDrawer.clearOpen = false;
         state.slipDrawer.conflict = null;
-        clearSlipConfirmTimer();
         renderSlipDrawer();
+        renderClearModal();
         break;
       case 'slip-drawer-x':
         if (!state.slip.legs.length) {
           state.slipDrawer.open = false;
-          state.slipDrawer.confirm = false;
-          clearSlipConfirmTimer();
-        } else if (state.slipDrawer.confirm) {
-          state.slipDrawer.confirm = false;
-          clearSlipConfirmTimer();
+          state.slipDrawer.clearOpen = false;
+        } else if (state.slipDrawer.clearOpen) {
+          closeClearSlipModal();
         } else {
-          state.slipDrawer.open = true;
-          state.slipDrawer.confirm = true;
-          armSlipConfirmTimer();
+          openClearSlipModal();
         }
         renderSlipDrawer();
-        break;
-      case 'slip-drawer-keep':
-        state.slipDrawer.confirm = false;
-        clearSlipConfirmTimer();
-        renderSlipDrawer();
-        break;
-      case 'slip-drawer-clear':
-        if (!state.slipDrawer.confirm) {
-          /* Step 1: ask inline. Never remove legs on the first tap. */
-          state.slipDrawer.open = true;
-          state.slipDrawer.confirm = true;
-          armSlipConfirmTimer();
-          renderSlipDrawer();
-          break;
-        }
-        /* Step 2: confirmed. Clear the legs and reset the guardrail. */
-        state.slip.legs = [];
-        state.slipDrawer.confirm = false;
-        state.slipDrawer.conflict = null;
-        clearSlipConfirmTimer();
-        render();
-        refreshAddSheets();
-        hubTick();
-        toast('Bet slip cleared');
         break;
       case 'slip-goto-hub':
         state.slipDrawer.open = false;
-        state.slipDrawer.confirm = false;
+        state.slipDrawer.clearOpen = false;
         state.slipDrawer.conflict = null;
         setTab('plus');
         break;
@@ -15401,6 +15863,7 @@
         state.slip.stake = Number(v) || 100;
         state.slip.customStake = false;
         state.slip.customText = '';
+        persistSlip();
         render();
         break;
       case 'open-slip-builder':
@@ -15480,12 +15943,42 @@
 
   document.addEventListener('change', function (e) {
     var t = e.target;
+    if (t && t.id === 'emStickyStat') {
+      var ss = state.sheet;
+      if (!ss || ss.type !== 'entity-market') return;
+      ss.stat = t.value || emDefaultStat(ss.kind, ss.league);
+      ss.side = 'over';
+      ss.line = null;
+      ss.lineManual = false;
+      renderEntityMarketSheet(true);
+      return;
+    }
     if (!t || !t.dataset || t.dataset.action !== 'notif-toggle') return;
     state.notif[t.dataset.key] = !!t.checked;
     var head = sheetEl.querySelector('.sec-head .badge');
     if (head && state.sheet && state.sheet.type === 'notifications') {
       head.textContent = prefsOnCount() + ' OF ' + PREF_ROWS.length + ' ON';
     }
+  });
+
+  /* Sticky Entity Hub bar is driven by the sheet scroll position. Scroll does
+     not bubble, so listen in the capture phase on the sheet root. */
+  sheetEl.addEventListener('scroll', function (e) {
+    if (e.target && e.target.classList && e.target.classList.contains('sheet-body')) syncEmStickyBar();
+  }, true);
+
+  window.addEventListener('pagehide', function () { persistSlip(); });
+  window.addEventListener('storage', function (e) {
+    if (e.key !== ACTIVE_SLIP_KEY) return;
+    var next = loadActiveSlip();
+    state.slip.legs = next.legs;
+    state.slip.stake = next.stake;
+    state.slip.customStake = next.customStake;
+    state.slip.customText = next.customText;
+    render();
+    refreshAddSheets();
+    renderSlipDrawer();
+    renderClearModal();
   });
 
   document.addEventListener('input', function (e) {
@@ -15547,10 +16040,10 @@
     function swipeClose() {
       if (!state.slipDrawer.open) return;
       state.slipDrawer.open = false;
-      state.slipDrawer.confirm = false;
+      state.slipDrawer.clearOpen = false;
       state.slipDrawer.conflict = null;
-      clearSlipConfirmTimer();
       renderSlipDrawer();
+      renderClearModal();
     }
     function bindSwipe(el, onSwipe) {
       if (!el) return;
@@ -15596,7 +16089,11 @@
   });
 
   document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape') closeSheet();
+    if (e.key === 'Escape') {
+      if (state.slipDrawer.clearOpen) { closeClearSlipModal(); return; }
+      if (state.slipDrawer.open) { state.slipDrawer.open = false; state.slipDrawer.conflict = null; renderSlipDrawer(); return; }
+      closeSheet();
+    }
     if (e.key === 'Enter' && e.target && e.target.id === 'statsSearch') runSearch(e.target.value, state.stats.league);
 
     /* Name links and cards are spans/divs, so give them Enter/Space too. */
@@ -15765,11 +16262,13 @@
 
   render();
   DK.refreshBoard().then(function () {
+    state.today.loading = false;
     settleTodayStatus();
     DK.startPolling();
     DK.store.events.forEach(recordProb);
     softRender();
   }).catch(function (err) {
+    state.today.loading = false;
     DK.store.boardError = err.message || 'feed unavailable';
     DK.startPolling();
     softRender();

@@ -3,11 +3,15 @@
 /* Increment for every app-shell release, including changes to any file in SHELL.
    A new worker installs a complete version before replacing the old one. */
 var CACHE_PREFIX = 'degenkings-shell-';
-var CACHE_VERSION = CACHE_PREFIX + 'v135';
+var CACHE_VERSION = CACHE_PREFIX + 'v136';
+/* Player and team logs use stale-while-revalidate. This cache is separate from
+   the shell cache so it survives shell releases. Live odds and board routes
+   stay network-only. */
+var LOG_CACHE = 'degenkings-log-cache-v1';
 /* Script and style URLs carry the release tag. A cached copy under an older tag
    can sit in a proxy, so a fresh tag is the only way to be sure the browser
    installs the bytes that were just written. Bump it with CACHE_VERSION. */
-var V = '?v=135';
+var V = '?v=136';
 var SHELL = [
   '/index.html', '/styles.css' + V, '/data.js' + V, '/props.js' + V, '/live.js' + V, '/app.js' + V, '/pwa.js' + V,
   '/manifest.webmanifest', '/assets/icons/apple-touch-icon.png', '/assets/icons/icon-192.png',
@@ -66,11 +70,39 @@ self.addEventListener('message', function (event) {
   else if (data.type === 'CLIENT_READY' && id) readyClients[id] = String(data.version || '');
 });
 
+function staleLogResponse(event, request) {
+  var cacheP = caches.open(LOG_CACHE);
+  /* Start the network refresh now and keep the worker alive for it even when
+     a cached log is returned immediately. */
+  var updateP = cacheP.then(function (cache) {
+    return fetch(request).then(function (response) {
+      if (response && response.ok) {
+        return cache.put(request, response.clone()).then(function () { return response; });
+      }
+      return response;
+    });
+  });
+  event.waitUntil(updateP.catch(function () {}));
+  return cacheP.then(function (cache) {
+    return cache.match(request).then(function (cached) {
+      return cached || updateP;
+    });
+  });
+}
+
 self.addEventListener('fetch', function (event) {
   var request = event.request;
   if (request.method !== 'GET') return;
   var url = new URL(request.url);
-  if (url.origin !== self.location.origin || url.pathname.indexOf('/api/') === 0) return;
+  if (url.origin !== self.location.origin) return;
+
+  /* Previously viewed player and team logs: stale-while-revalidate. Live
+     odds, scores, props and every other API route stay network-only. */
+  if (url.pathname === '/api/player' || url.pathname === '/api/team') {
+    event.respondWith(staleLogResponse(event, request));
+    return;
+  }
+  if (url.pathname.indexOf('/api/') === 0) return;
 
   /* Only known shell files are cached. Navigation to the app root uses the
      matching version of the shell; all other requests stay on the network. */

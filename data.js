@@ -203,3 +203,61 @@ var DIVISIONS = {
     ] }
   ]
 };
+
+/* v136: stale-while-revalidate cache for previously viewed player and team
+   logs. Each entry holds the last live entity lookup and game log so the
+   Entity Hub can paint right away on the next visit while fresh logs and live
+   odds load in the background. Bad or expired entries are ignored safely. */
+var DK_LOG_CACHE = (function () {
+  'use strict';
+  var KEY = 'dk_log_cache_v1';
+  var MAX_ENTRIES = 12;
+  var MAX_AGE = 7 * 24 * 60 * 60 * 1000;
+  var memory = null;
+
+  function keyFor(kind, league, id) {
+    var k = kind === 'team' ? 'team' : 'player';
+    return k + ':' + String(league || '') + ':' + String(id || '');
+  }
+  function read() {
+    if (memory) return memory;
+    try {
+      var raw = localStorage.getItem(KEY);
+      var data = raw ? JSON.parse(raw) : {};
+      memory = data && typeof data === 'object' && !Array.isArray(data) ? data : {};
+    } catch (e) { memory = {}; }
+    return memory;
+  }
+  function write(map) {
+    try { localStorage.setItem(KEY, JSON.stringify(map)); } catch (e) {}
+  }
+  function get(kind, league, id) {
+    var map = read();
+    var k = keyFor(kind, league, id);
+    var hit = map[k];
+    if (!hit || typeof hit !== 'object' || !hit.at) return null;
+    if (Date.now() - Number(hit.at) > MAX_AGE) {
+      delete map[k];
+      write(map);
+      return null;
+    }
+    if (!hit.log || typeof hit.log !== 'object') return null;
+    return hit;
+  }
+  function set(kind, league, id, payload) {
+    if (!payload || !payload.log) return;
+    var map = read();
+    map[keyFor(kind, league, id)] = {
+      at: Date.now(),
+      entity: payload.entity && typeof payload.entity === 'object' ? payload.entity : null,
+      log: payload.log
+    };
+    var keys = Object.keys(map);
+    if (keys.length > MAX_ENTRIES) {
+      keys.sort(function (a, b) { return Number(map[a] && map[a].at || 0) - Number(map[b] && map[b].at || 0); });
+      while (keys.length > MAX_ENTRIES) delete map[keys.shift()];
+    }
+    write(map);
+  }
+  return { get: get, set: set, keyFor: keyFor };
+})();
