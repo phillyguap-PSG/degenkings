@@ -92,8 +92,13 @@ var DK = (function () {
       return get('/api/book-props?league=' + encodeURIComponent(league) + '&book=' + encodeURIComponent(book) +
         '&event=' + encodeURIComponent(eventId), 26000);
     },
-    player: function (league, id) {
-      return get('/api/player?league=' + encodeURIComponent(league) + '&id=' + encodeURIComponent(id));
+    player: function (league, id, log) {
+      return get('/api/player?league=' + encodeURIComponent(league) + '&id=' + encodeURIComponent(id) +
+        (log ? '&log=' + encodeURIComponent(log) : ''));
+    },
+    entity: function (league, kind, id, name) {
+      return get('/api/entity?league=' + encodeURIComponent(league) + '&kind=' + encodeURIComponent(kind || 'player') +
+        '&id=' + encodeURIComponent(id) + (name ? '&name=' + encodeURIComponent(name) : ''), 20000);
     },
     leaders: function (league, stat, limit) {
       return get('/api/leaders?league=' + encodeURIComponent(league) +
@@ -403,6 +408,20 @@ var DK = (function () {
     });
   }
 
+  /* ------------------------------------------------------------- entity lookup */
+  var entityCache = {};
+  var ENTITY_CACHE_MS = 120000;
+
+  function loadEntity(league, kind, id, name) {
+    var key = league + ':' + kind + ':' + id;
+    var hit = entityCache[key];
+    if (hit && Date.now() - hit.at < ENTITY_CACHE_MS) return Promise.resolve(hit.data);
+    return API.entity(league, kind, id, name).then(function (d) {
+      entityCache[key] = { at: Date.now(), data: d };
+      return d;
+    });
+  }
+
   /* ---------------------------------------------------------------- selectors */
   function findEvent(id) {
     for (var i = 0; i < store.events.length; i++) if (store.events[i].id === id) return store.events[i];
@@ -507,6 +526,7 @@ var DK = (function () {
     loadTeam: loadTeam,
     loadMatchup: loadMatchup,
     loadPlayer: loadPlayer,
+    loadEntity: loadEntity,
     findEvent: findEvent,
     eventsFor: eventsFor,
     liveCountFor: liveCountFor,

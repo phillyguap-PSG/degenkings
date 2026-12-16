@@ -2788,7 +2788,8 @@ async function apiPlayer(query) {
   if (!lg) throw httpError(400, 'unknown league');
   const id = String(query.id || '');
   if (!id) throw httpError(400, 'missing id');
-  const key = 'player:' + lg.id + ':' + id;
+  const limit = Math.max(10, Math.min(82, parseInt(query.log, 10) || 10));
+  const key = 'player:' + lg.id + ':' + id + ':' + limit;
   return cached(key, 300000, async function () {
     const base = 'https://site.web.api.espn.com/apis/common/v3/sports/' + lg.sport + '/' + lg.slug + '/athletes/' + encodeURIComponent(id);
     const out = { id: id, league: lg.id, labels: [], seasons: [], totals: null, games: null, gameLabels: [], bio: null };
@@ -2879,15 +2880,17 @@ async function apiPlayer(query) {
 
         out.gameLabels = chosen.labels;
         out.gameSeason = chosen.season;
-        out.games = events.slice(0, 10).map(function (e) {
+        out.games = events.slice(0, limit).map(function (e) {
           const meta = evs[e.eventId] || evs[String(e.eventId)] || {};
           const opp = meta.opponent || {};
           return {
             eventId: e.eventId,
             date: meta.gameDate || '',
             opponent: opp.abbreviation || opp.displayName || '',
+            opponentId: opp.id || '',
             result: meta.gameResult || '',
             score: meta.score || '',
+            homeAway: meta.atVs === '@' ? 'away' : (meta.atVs === 'vs' ? 'home' : ''),
             stats: e.stats || []
           };
         }).filter(function (g) { return g.stats && g.stats.length; });
@@ -5060,6 +5063,59 @@ async function apiBookProps(query) {
   };
 }
 
+/* ------------------------------------------------------- entity hub lookup
+ * One lightweight call for the Entity Live Market Hub: a player's team,
+ * position, jersey, headshot and next fixture, or a team's next fixture.
+ * The season log stays on /api/player and the market feeds on the prop routes.
+ */
+async function apiEntity(query) {
+  const lg = BY_ID[query.league];
+  if (!lg) throw httpError(400, 'unknown league');
+  const id = String(query.id || '');
+  if (!id) throw httpError(400, 'missing id');
+  const kind = query.kind === 'team' ? 'team' : 'player';
+  const key = 'entity:' + lg.id + ':' + kind + ':' + id;
+  return cached(key, 120000, async function () {
+    if (kind === 'team') {
+      const t = await apiTeam({ league: lg.id, id: id, light: '1' });
+      const tm = t.team || {};
+      const team = { id: String(tm.id || id), abbr: tm.abbr || query.abbr || '', name: tm.name || query.name || '', full: tm.full || tm.name || query.name || '', logo: tm.logo || '', color: tm.color || '' };
+      const upcoming = t.upcoming || [];
+      return {
+        kind: 'team', league: lg.id, id: id, name: team.full || team.name || 'Team', abbr: team.abbr,
+        logo: team.logo, color: team.color, position: '', jersey: '', headshot: '',
+        team: team, record: t.record || '', standing: t.standing || '',
+        upcoming: upcoming, event: upcoming[0] || null
+      };
+    }
+    const p = await apiPlayer({ league: lg.id, id: id, log: '82', name: query.name || '' });
+    const seasons = (p.seasons || []).filter(function (s) { return s && s.teamId; });
+    const cur = seasons.length ? seasons[seasons.length - 1] : null;
+    const teamId = cur ? String(cur.teamId) : '';
+    let team = { id: teamId, abbr: '', name: '', full: '', logo: '', color: '' };
+    let upcoming = [];
+    let rp = null;
+    if (teamId) {
+      try {
+        const t = await apiTeam({ league: lg.id, id: teamId, light: '1' });
+        const tm = t.team || {};
+        team = { id: String(tm.id || teamId), abbr: tm.abbr || '', name: tm.name || '', full: tm.full || tm.name || '', logo: tm.logo || '', color: tm.color || '' };
+        upcoming = t.upcoming || [];
+        rp = (t.roster || []).filter(function (r) { return String(r.id) === id; })[0] || null;
+      } catch (e) {}
+    }
+    return {
+      kind: 'player', league: lg.id, id: id,
+      name: (rp && rp.name) || query.name || ('Player ' + id),
+      short: (rp && rp.short) || '',
+      position: (rp && rp.pos) || (cur && cur.position) || '',
+      jersey: (rp && rp.jersey) || '', headshot: (rp && rp.headshot) || '',
+      team: team, upcoming: upcoming, event: upcoming[0] || null,
+      gameSeason: p.gameSeason || ''
+    };
+  });
+}
+
 /* ------------------------------------------------------------------- router */
 
 const ROUTES = {
@@ -5082,6 +5138,7 @@ const ROUTES = {
   '/api/board': apiBoard,
   '/api/game': apiGame,
   '/api/team': apiTeam,
+  '/api/entity': apiEntity,
   '/api/matchup': apiMatchup,
   '/api/odds': apiOdds,
   '/api/book-odds': apiBookOdds,
