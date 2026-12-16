@@ -81,6 +81,11 @@ var DK = (function () {
     dkFutures: function (league) {
       return get('/api/dk-futures?league=' + encodeURIComponent(league), 20000);
     },
+    /* Real main-line prices from FanDuel, BetMGM and DraftKings (10m delayed
+       public snapshot) for the slip's overall odds by book. */
+    bookOdds: function (league) {
+      return get('/api/book-odds?league=' + encodeURIComponent(league), 16000);
+    },
     player: function (league, id) {
       return get('/api/player?league=' + encodeURIComponent(league) + '&id=' + encodeURIComponent(id));
     },

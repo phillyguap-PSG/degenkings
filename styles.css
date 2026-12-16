@@ -3412,3 +3412,33 @@ html{touch-action:manipulation}
   input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not([type="submit"]),
   textarea, select{font-size:16px !important}
 }
+
+/* v123: OTHER custom stake + overall odds by book */
+.stake-row{flex-wrap:nowrap !important;gap:5px !important;overflow:visible !important}
+.stake-row .pill{flex:1 1 0;min-width:0;padding:0 4px;height:36px;justify-content:center;font-size:11px;letter-spacing:.01em}
+.stake-row .pill.stake-other{font-size:9.5px;letter-spacing:.03em}
+.stake-custom{display:flex;align-items:center;gap:6px;margin-top:8px;padding:0 2px}
+.stake-custom>span{font-size:16px;font-weight:900;color:var(--gold);flex:none}
+.stake-input{flex:1;min-width:0;height:42px;border-radius:11px;border:1px solid rgba(255,210,74,.42);background:rgba(8,12,20,.86);color:#fff;font:inherit;font-size:16px;font-weight:800;padding:0 12px;outline:none;font-variant-numeric:tabular-nums}
+.stake-input:focus{border-color:var(--gold);box-shadow:0 0 0 1px rgba(255,210,74,.35)}
+.stake-input::placeholder{color:var(--muted-2);font-weight:600;font-size:13px}
+.sd-stakes .stake-other{letter-spacing:.03em}
+.sd-book-odds{margin-top:10px}
+.sd-book-odds-head{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px}
+.sd-book-odds-k{font-size:9px;font-weight:900;letter-spacing:.09em;color:var(--muted-2)}
+.sd-book-best{font-size:9.5px;font-weight:900;letter-spacing:.03em;color:var(--green);font-variant-numeric:tabular-nums;white-space:nowrap}
+.sd-book-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.sd-book-btn{appearance:none;font:inherit;color:#fff;text-align:left;min-height:46px;padding:5px 6px;border-radius:10px;border:1px solid rgba(255,255,255,.12);background:linear-gradient(160deg,rgba(255,255,255,.06),rgba(255,255,255,.02));display:flex;flex-direction:column;gap:1px;cursor:pointer;position:relative;min-width:0}
+.sd-book-btn.active{border-color:rgba(255,210,74,.78);background:linear-gradient(160deg,rgba(255,210,74,.18),rgba(255,79,163,.08))}
+.sd-book-btn.best{border-color:rgba(126,242,192,.62);box-shadow:inset 0 0 0 1px rgba(126,242,192,.24)}
+.sd-book-btn.best.active{border-color:var(--gold);box-shadow:inset 0 0 0 1px rgba(126,242,192,.38)}
+.sd-book-btn.off{opacity:.72}
+.sd-bk-top{display:flex;align-items:center;justify-content:space-between;gap:3px;width:100%}
+.sd-bk-top b{font-size:9.5px;font-weight:900;letter-spacing:.04em;color:var(--muted)}
+.sd-bk-top em{font-style:normal;font-size:7px;font-weight:900;letter-spacing:.05em;color:#04120c;background:var(--green);border-radius:4px;padding:1px 3px;line-height:1.1;flex:none}
+.sd-bk-odds{font-size:13px;font-weight:900;font-variant-numeric:tabular-nums;color:var(--gold);line-height:1.15;white-space:nowrap}
+.sd-book-btn.off .sd-bk-odds{color:var(--muted-2)}
+.sd-bk-sub{font-size:8px;font-weight:800;letter-spacing:.02em;color:var(--muted-2);line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:100%}
+.sd-book-btn.best:not(.off) .sd-bk-sub{color:var(--green)}
+.sd-book-btn.active .sd-bk-top b{color:var(--gold)}
+.sd-book-note{margin:6px 2px 0;font-size:8.5px;font-weight:700;line-height:1.4;color:var(--muted-2)}

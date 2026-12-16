@@ -1348,6 +1348,97 @@ async function apiOdds(query) {
   return { league: lg.id, odds: out };
 }
 
+/* Real multi-book main lines for the slip's overall odds by book. TheRundown's
+   keyless public snapshot exposes DraftKings (19), BetMGM (22) and FanDuel
+   (23) moneyline, handicap and total prices with a 10-minute delay. It does
+   not carry player props, alternate lines or futures, so those legs stay on
+   the DraftKings feed and no other book's price is guessed. */
+const RUNDOWN_SPORT_IDS = { cfb: 1, nfl: 2, mlb: 3, nba: 4, cbb: 5, nhl: 6, soccer: 10 };
+const RUNDOWN_BOOK_AFF = { fd: '23', mgm: '22', dk: '19' };
+const RUNDOWN_BOOK_ORDER = ['fd', 'mgm', 'dk'];
+
+function rundownPrice(prices, aff) {
+  if (!prices || !prices[aff]) return null;
+  const p = num(prices[aff].price);
+  if (p == null || p === 0 || Math.abs(p - 0.0001) < 0.00001) return null;
+  return Math.round(p);
+}
+
+function normRundownPublic(data, leagueId) {
+  const meta = (data && data.meta) || {};
+  const delay = Number(meta.delay_seconds) || 600;
+  const events = [];
+  (data && data.events || []).forEach(function (e) {
+    const teams = e.teams_normalized || [];
+    const away = teams.filter(function (t) { return t.is_away; })[0] || null;
+    const home = teams.filter(function (t) { return t.is_home; })[0] || null;
+    if (!away || !home) return;
+    const row = {
+      id: String(e.event_id || ''), date: e.event_date || '',
+      awayAbbr: away.abbreviation || '', homeAbbr: home.abbreviation || '',
+      awayName: [away.name, away.mascot].filter(Boolean).join(' '),
+      homeName: [home.name, home.mascot].filter(Boolean).join(' '),
+      books: {}
+    };
+    RUNDOWN_BOOK_ORDER.forEach(function (bid) {
+      row.books[bid] = { ml: {}, spreads: [], totals: [] };
+    });
+    (e.markets || []).forEach(function (m) {
+      if (Number(m.period_id || 0) !== 0) return;
+      const mid = Number(m.market_id);
+      if (mid !== 1 && mid !== 2 && mid !== 3) return;
+      (m.participants || []).forEach(function (p) {
+        (p.lines || []).forEach(function (ln) {
+          RUNDOWN_BOOK_ORDER.forEach(function (bid) {
+            const aff = RUNDOWN_BOOK_AFF[bid];
+            const price = rundownPrice(ln.prices, aff);
+            if (price == null) return;
+            const target = row.books[bid];
+            if (mid === 1) {
+              const side = (away.team_id != null && String(p.id) === String(away.team_id)) ? 'away'
+                : ((home.team_id != null && String(p.id) === String(home.team_id)) ? 'home' : null);
+              if (side) target.ml[side] = price;
+            } else if (mid === 2) {
+              const side = (away.team_id != null && String(p.id) === String(away.team_id)) ? 'away'
+                : ((home.team_id != null && String(p.id) === String(home.team_id)) ? 'home' : null);
+              const line = num(ln.value);
+              if (!side || line == null) return;
+              if (target.spreads.some(function (x) { return x.side === side && x.line === line; })) return;
+              target.spreads.push({ side: side, line: line, price: price, main: !!(ln.prices[aff] && ln.prices[aff].is_main_line) });
+            } else {
+              const name = String(p.name || '').toLowerCase();
+              const side = name.indexOf('over') === 0 ? 'over' : (name.indexOf('under') === 0 ? 'under' : null);
+              const line = num(ln.value);
+              if (!side || line == null) return;
+              if (target.totals.some(function (x) { return x.side === side && x.line === line; })) return;
+              target.totals.push({ side: side, line: line, price: price, main: !!(ln.prices[aff] && ln.prices[aff].is_main_line) });
+            }
+          });
+        });
+      });
+    });
+    events.push(row);
+  });
+  return {
+    league: leagueId, supported: true, asOf: meta.as_of || '', delaySeconds: delay,
+    books: RUNDOWN_BOOK_ORDER.map(function (bid) {
+      return { id: bid, delaySeconds: delay };
+    }),
+    events: events
+  };
+}
+
+async function apiBookOdds(query) {
+  const lg = BY_ID[query.league];
+  if (!lg) throw httpError(400, 'unknown league');
+  const sid = RUNDOWN_SPORT_IDS[lg.id];
+  if (!sid) return { league: lg.id, supported: false, delaySeconds: 600, books: [], events: [] };
+  return cached('bookodds:' + lg.id, 120000, async function () {
+    const data = await fetchJson('https://therundown.io/api/v2/public/odds/' + sid, 12000);
+    return normRundownPublic(data, lg.id);
+  });
+}
+
 async function apiGame(query) {
   const lg = BY_ID[query.league];
   if (!lg) throw httpError(400, 'unknown league');
@@ -4142,6 +4233,7 @@ const ROUTES = {
   '/api/team': apiTeam,
   '/api/matchup': apiMatchup,
   '/api/odds': apiOdds,
+  '/api/book-odds': apiBookOdds,
   '/api/news': apiNews,
   '/api/standings': apiStandings,
   '/api/cfb/bracket': apiCfbBracket,

@@ -87,10 +87,11 @@
     sports: { standingsLeague: 'nba' },
     bets: { filter: 'all' },
     notif: loadPrefs(),
-    slip: { legs: [], stake: 100 },
+    slip: { legs: [], stake: 100, customStake: false, customText: '' },
     savedSlips: loadSavedSlips(),
     slipHub: { tab: 'book', view: 'games', league: 'all', futuresLeague: 'nba', open: {}, loading: {}, errors: {}, props: {}, markets: {}, marketMeta: {}, names: {}, updated: {}, details: {}, futures: {} },
     slipDrawer: { open: false, confirm: false },
+    bookOdds: { leagues: {}, loading: {}, errors: {}, at: {}, sig: '' },
     /* The last Slip Hub page: scroll, expanded cards and an open player-props
        or market-book sheet. Entering Slip Hub again puts the reader back
        there instead of at the top of the board. */
@@ -1890,7 +1891,7 @@
     if (!im.legs || !im.legs.length) return '';
 
     var meta = slipBookMeta(im);
-    var stake = im.stake || 25;
+    var stake = im.stake == null ? 25 : Number(im.stake);
     var dec = im.legs.reduce(function (p, l) { return l.odds != null ? p * toDecimal(l.odds) : p; }, 1);
     var total = toAmerican(dec);
 
@@ -1914,13 +1915,9 @@
       (im.warnings && im.warnings.length
         ? '<div class="dk-warn">' + im.warnings.map(function (w) { return '<p>' + esc(w) + '</p>'; }).join('') + '</div>'
         : '') +
-      '<div class="chip-row" style="padding:0;margin-top:10px">' +
-        SLIP_STAKES.map(function (s) {
-          return '<button class="pill' + (stake === s ? ' active' : '') + '" data-action="dk-stake" data-v="' + s + '">$' + s + '</button>';
-        }).join('') +
-      '</div>' +
+      stakeChoicesHTML({ stake: stake, custom: im.customStake, customText: im.customText, action: 'dk-stake', target: 'import', inputId: 'importStakeInput', rowStyle: 'padding:0;margin-top:10px', inputStyle: 'padding:0;margin-top:8px' }) +
       '<div class="slipcard-foot">' +
-        '<div class="slipcard-pay"><span class="slipcard-k">$' + stake + ' pays</span><b>$' + (stake * dec).toFixed(2) + '</b></div>' +
+        '<div class="slipcard-pay"><span class="slipcard-k">' + (stake > 0 ? stakeAmountText(stake) + ' pays' : 'Enter custom amount') + '</span><b>' + (stake > 0 ? '$' + (stake * dec).toFixed(2) : '—') + '</b></div>' +
         '<button class="btn sm primary" data-action="dk-post">POST SLIP</button>' +
       '</div>' +
     '</div>';
@@ -2050,7 +2047,7 @@
        so a Novig slip tails toward Novig instead of the user's last book. */
     var tailBook = state.book;
     BOOKS.forEach(function (b) { if (slip.bookKey && b.id === slip.bookKey) tailBook = b.id; });
-    state.tail = { slip: slip, book: tailBook, stake: slip.stake || 25, done: false };
+    state.tail = { slip: slip, book: tailBook, stake: slip.stake || 25, customStake: false, customText: '', done: false };
     state.sheet = { type: 'tail' };
     renderTail();
     /* Re-price while the sheet is open so the posted → now columns move with
@@ -2078,8 +2075,8 @@
       if (r.live && r.live.price != null) livePriced++;
     });
     var complete = priced === rows.length && rows.length > 0;
-    var stake = Number(t.stake) || 25;
-    var pays = complete ? stake * dec : 0;
+    var stake = t.stake == null ? 25 : Number(t.stake);
+    var pays = complete && stake > 0 ? stake * dec : 0;
 
     var body =
       '<div class="wrap dk-tail-head">' +
@@ -2115,20 +2112,16 @@
               (r.live ? esc(oddsLine(r.live.price)) : 'no live price') + '</span></div>' +
         '</div>';
       }).join('') +
-      '<div class="chip-row" style="margin-top:8px">' +
-        SLIP_STAKES.map(function (s) {
-          return '<button class="pill' + (stake === s ? ' active' : '') + '" data-action="tail-stake" data-v="' + s + '">$' + s + '</button>';
-        }).join('') +
-      '</div>' +
+      stakeChoicesHTML({ stake: stake, custom: t.customStake, customText: t.customText, action: 'tail-stake', target: 'tail', inputId: 'tailStakeInput', rowStyle: 'margin-top:8px' }) +
       '<div class="xfer-sum">' +
         '<div><span class="xfer-k">Priced live</span><b>' + livePriced + '/' + rows.length + '</b></div>' +
         '<div><span class="xfer-k">Current odds</span><b style="color:var(--gold)">' + (complete ? esc(oddsLine(toAmerican(dec))) : '—') + '</b></div>' +
-        '<div><span class="xfer-k">$' + stake + ' pays</span><b style="color:var(--green)">' + (complete ? '$' + pays.toFixed(2) : '—') + '</b></div>' +
+        '<div><span class="xfer-k">' + (stake > 0 ? stakeAmountText(stake) + ' pays' : 'Enter stake') + '</span><b style="color:var(--green)">' + (complete && stake > 0 ? '$' + pays.toFixed(2) : '—') + '</b></div>' +
       '</div>' +
       (complete ? '' : '<div class="wrap"><p class="muted" style="font-size:10px;margin:0">Player props and any leg without a live price keep their posted number; the total only shows when every leg is priced.</p></div>') +
       (t.done
         ? '<div class="xfer-done"><div class="xfer-done-k">LEGS COPIED FOR ' + esc(bk.name.toUpperCase()) + '</div>' +
-            '<div class="xfer-done-t">Legs copied · $' + stake + ' · ' + (complete ? esc(oddsLine(toAmerican(dec))) : 'check the book\'s price') + '</div>' +
+            '<div class="xfer-done-t">Legs copied · ' + stakeAmountText(stake) + ' · ' + (complete ? esc(oddsLine(toAmerican(dec))) : 'check the book\'s price') + '</div>' +
             '<div class="xfer-done-s">Paste them into ' + esc(bk.name) + ' — books do not accept prefilled slips from a link.</div></div>' +
           '<div class="wrap" style="margin-top:10px;display:flex;gap:8px">' +
             '<a class="btn primary" style="flex:1" href="' + esc(bk.url) + '" target="_blank" rel="noopener noreferrer">OPEN ' + esc(bk.name.toUpperCase()) + '</a>' +
@@ -2179,6 +2172,83 @@
      ================================================================== */
 
   var SLIP_STAKES = [25, 50, 100, 250];
+
+  /* The preset stake chips plus an OTHER chip that opens a custom amount
+     field. The amount feeds the total-odds payout and saved slips directly. */
+  function stakeAmountText(v) {
+    var n = Number(v);
+    if (!isFinite(n) || n <= 0) return '$0';
+    var r = Math.round(n * 100) / 100;
+    return '$' + r.toLocaleString('en-US', { minimumFractionDigits: r % 1 ? 2 : 0, maximumFractionDigits: 2 });
+  }
+  function cleanStakeText(raw) {
+    var v = String(raw == null ? '' : raw).replace(/[^0-9.]/g, '');
+    var i = v.indexOf('.');
+    if (i !== -1) v = v.slice(0, i + 1) + v.slice(i + 1).replace(/\./g, '');
+    return v.slice(0, 12);
+  }
+  function parseStakeValue(raw) {
+    var n = Number(cleanStakeText(raw));
+    if (!isFinite(n) || n <= 0) return 0;
+    return Math.min(1000000, Math.round(n * 100) / 100);
+  }
+  function stakeChoicesHTML(opts) {
+    var stake = Number(opts.stake) || 0;
+    var customOn = !!opts.custom || SLIP_STAKES.indexOf(stake) === -1;
+    var customText = opts.customText != null && opts.customText !== '' ? opts.customText
+      : (customOn && stake > 0 ? String(stake) : '');
+    var html = '<div class="' + ((opts.rowClass || 'chip-row') + ' stake-row') + '"' + (opts.rowStyle ? ' style="' + opts.rowStyle + '"' : '') + '>' +
+      SLIP_STAKES.map(function (s) {
+        return '<button class="pill' + (!customOn && stake === s ? ' active' : '') + '" type="button" data-action="' + opts.action + '" data-v="' + s + '">$' + s + '</button>';
+      }).join('') +
+      '<button class="pill stake-other' + (customOn ? ' active' : '') + '" type="button" data-action="stake-other" data-target="' + opts.target + '" data-input="' + opts.inputId + '" aria-expanded="' + (customOn ? 'true' : 'false') + '">OTHER</button>' +
+    '</div>';
+    if (customOn) {
+      html += '<div class="stake-custom"' + (opts.inputStyle ? ' style="' + opts.inputStyle + '"' : '') + '>' +
+        '<span aria-hidden="true">$</span>' +
+        '<input id="' + opts.inputId + '" class="stake-input" type="text" inputmode="decimal" autocomplete="off" placeholder="Enter custom amount" aria-label="Custom bet amount" value="' + esc(customText) + '" />' +
+      '</div>';
+    }
+    return html;
+  }
+  function stakeContext(target) {
+    if (target === 'slip') return state.slip;
+    if (target === 'tail') return state.tail;
+    if (target === 'transfer') return state.transfer;
+    if (target === 'import') return state.dkImport;
+    return null;
+  }
+  function stakeInputIdFor(target) {
+    return target === 'slip' ? 'slipStakeInput' : target === 'tail' ? 'tailStakeInput'
+      : target === 'transfer' ? 'transferStakeInput' : target === 'import' ? 'importStakeInput' : '';
+  }
+  function focusStakeInput(id, selectAll) {
+    if (!id) return;
+    setTimeout(function () {
+      var el = document.getElementById(id);
+      if (!el) return;
+      try { el.focus(); } catch (e) {}
+      if (selectAll) { try { el.select(); } catch (e) {} }
+    }, 0);
+  }
+  function renderStakeContext(target, focusId, selectAll) {
+    var active = document.activeElement;
+    var activeId = active && active.id;
+    var start = null, end = null;
+    if (activeId) { try { start = active.selectionStart; end = active.selectionEnd; } catch (e) {} }
+    if (target === 'slip' || target === 'import') softRender();
+    else if (target === 'tail') renderTail(true);
+    else if (target === 'transfer') renderTransfer(true);
+    if (focusId) focusStakeInput(focusId, selectAll);
+    else if (activeId && (target === 'tail' || target === 'transfer')) {
+      setTimeout(function () {
+        var el = document.getElementById(activeId);
+        if (!el) return;
+        try { el.focus(); } catch (e) {}
+        if (start != null && el.setSelectionRange) { try { el.setSelectionRange(start, end); } catch (e) {} }
+      }, 0);
+    }
+  }
   /* How often a book skips a leg. Real sportsbooks need their own feed,
      so this is a stable sample model, not live book data. */
   var BOOK_SKIP = { espn: 10, dk: 20, fd: 25, mgm: 30, czr: 35, pin: 15, novig: 20 };
@@ -2308,8 +2378,8 @@
 
   function slipCardHTML() {
     var legs = state.slip.legs;
-    var stake = state.slip.stake || 100;
-    var pays = stake * combinedDecimal(legs);
+    var stake = state.slip.stake == null ? 100 : Number(state.slip.stake);
+    var pays = stake > 0 ? stake * combinedDecimal(legs) : 0;
     return '<div class="slipcard">' +
       '<div class="slipcard-top">' +
         '<div><div class="slipcard-k">DEGENKINGS SLIP</div>' +
@@ -2326,13 +2396,9 @@
         '</div>';
       }).join('') +
       (legs.some(function (l) { return l.estimated; }) ? '<p class="muted" style="font-size:10px">Model prop lines and assumed -110 odds are estimates, not sportsbook offers. Verify availability and price before betting.</p>' : '') +
-      '<div class="chip-row" style="padding:0;margin-top:10px">' +
-        SLIP_STAKES.map(function (s) {
-          return '<button class="pill' + (stake === s ? ' active' : '') + '" data-action="slip-stake" data-v="' + s + '">$' + s + '</button>';
-        }).join('') +
-      '</div>' +
+      stakeChoicesHTML({ stake: stake, custom: state.slip.customStake, customText: state.slip.customText, action: 'slip-stake', target: 'slip', inputId: 'slipCardStakeInput', rowStyle: 'padding:0;margin-top:10px', inputStyle: 'padding:0;margin-top:8px' }) +
       '<div class="slipcard-foot">' +
-        '<div class="slipcard-pay"><span class="slipcard-k">$' + stake + (legs.some(function (l) { return l.estimated; }) ? ' estimated payout' : ' pays') + '</span><b>$' + pays.toFixed(2) + '</b></div>' +
+        '<div class="slipcard-pay"><span class="slipcard-k">' + (stake > 0 ? stakeAmountText(stake) + (legs.some(function (l) { return l.estimated; }) ? ' estimated payout' : ' pays') : 'Enter custom amount') + '</span><b>' + (stake > 0 ? '$' + pays.toFixed(2) : '—') + '</b></div>' +
         '<button class="btn sm primary" data-action="slip-tail">TAIL ON ' + esc(bookOf(state.book).short) + '</button>' +
       '</div>' +
       '<div class="slipcard-save">' +
@@ -3086,7 +3152,7 @@
 
   function openTransfer(slip) {
     if (!slip || !slip.legs || !slip.legs.length) { toast('That slip has no legs'); return; }
-    state.transfer = { slip: slip, book: state.book, stake: slip.stake || 100, done: false };
+    state.transfer = { slip: slip, book: state.book, stake: slip.stake || 100, customStake: false, customText: '', done: false };
     state.sheet = { type: 'transfer' };
     renderTransfer();
   }
@@ -3102,7 +3168,8 @@
     var avail = rows.filter(function (r) { return r.ok; }).map(function (r) { return r.leg; });
     var skipped = rows.filter(function (r) { return !r.ok; });
     var dec = combinedDecimal(avail);
-    var pays = avail.length ? t.stake * dec : 0;
+    var stake = t.stake == null ? 100 : Number(t.stake);
+    var pays = avail.length && stake > 0 ? stake * dec : 0;
 
     var body =
       '<div class="wrap" style="padding-bottom:8px"><p class="muted" style="font-size:11.5px;margin:0">' +
@@ -3132,21 +3199,17 @@
           '<span class="badge ' + (r.ok ? 'b-green' : 'b-dtd') + '">' + (r.ok ? 'AVAILABLE' : 'SKIPPED') + '</span>' +
         '</div>';
       }).join('') +
-      '<div class="chip-row" style="margin-top:8px">' +
-        SLIP_STAKES.map(function (s) {
-          return '<button class="pill' + (t.stake === s ? ' active' : '') + '" data-action="transfer-stake" data-v="' + s + '">$' + s + '</button>';
-        }).join('') +
-      '</div>' +
+      stakeChoicesHTML({ stake: stake, custom: t.customStake, customText: t.customText, action: 'transfer-stake', target: 'transfer', inputId: 'transferStakeInput', rowStyle: 'margin-top:8px' }) +
       (avail.length
         ? '<div class="xfer-sum">' +
             '<div><span class="xfer-k">Odds</span><b style="color:var(--gold)">' + esc(oddsLine(toAmerican(dec))) + '</b></div>' +
-            '<div><span class="xfer-k">$' + t.stake + ' pays</span><b style="color:var(--green)">$' + pays.toFixed(2) + '</b></div>' +
+            '<div><span class="xfer-k">' + (stake > 0 ? stakeAmountText(stake) + ' pays' : 'Enter stake') + '</span><b style="color:var(--green)">' + (stake > 0 ? '$' + pays.toFixed(2) : '—') + '</b></div>' +
           '</div>' +
           (t.done
             ? '<div class="xfer-done">' +
                 '<div class="xfer-done-k">LEGS COPIED FOR ' + esc(bk.short) + '</div>' +
                 '<div class="xfer-done-t">' + avail.length + ' of ' + t.slip.legs.length + ' legs on ' + esc(bk.name) + '</div>' +
-                '<div class="xfer-done-s">' + esc(oddsLine(toAmerican(dec))) + ' · $' + t.stake + ' pays $' + pays.toFixed(2) + '</div>' +
+                '<div class="xfer-done-s">' + esc(oddsLine(toAmerican(dec))) + ' · ' + (stake > 0 ? stakeAmountText(stake) + ' pays $' + pays.toFixed(2) : 'no stake set') + '</div>' +
                 (skipped.length
                   ? '<div class="xfer-done-s" style="color:var(--gold)">Left out: ' +
                     skipped.map(function (r) { return esc(r.leg.market); }).join(', ') + '</div>'
@@ -3253,16 +3316,213 @@
     return k === 'est' ? 'MODEL ESTIMATE' : k === 'future' ? 'DRAFTKINGS FUTURES' : 'DRAFTKINGS';
   }
 
+  /* Overall slip odds by book. DraftKings is priced live from the app's own
+     feed for every leg. FanDuel and BetMGM come from TheRundown's keyless
+     public snapshot (10+ minute delay), and only cover main lines: moneyline,
+     spread and total. Player props, alternates and futures stay DraftKings
+     only, and books with no feed show a dash. No book price is ever guessed. */
+  function slipMainLegEvent(leg) {
+    if (!leg || (leg.kind !== 'ml' && leg.kind !== 'spread' && leg.kind !== 'total')) return null;
+    if (leg.dkFuture || leg.dkGame || leg.propGame || leg.onlyBook === 'dk') return null;
+    var eid = String(leg.key || '').split(':')[0];
+    var ev = /^\d+$/.test(eid) ? DK.findEvent(eid) : null;
+    if (!ev) ev = legEvent(leg);
+    return ev || null;
+  }
+  function slipBookLeagues(legs) {
+    var seen = {};
+    (legs || []).forEach(function (l) {
+      var ev = slipMainLegEvent(l);
+      if (ev && ev.league) seen[ev.league] = 1;
+    });
+    return Object.keys(seen);
+  }
+  function loadBookOdds(league) {
+    var bo = state.bookOdds;
+    if (!league || bo.loading[league]) return;
+    bo.loading[league] = true;
+    DK.API.bookOdds(league).then(function (d) {
+      bo.loading[league] = false;
+      bo.at[league] = Date.now();
+      bo.errors[league] = null;
+      bo.leagues[league] = d || { events: [], books: [] };
+      renderSlipDrawer();
+    }).catch(function (err) {
+      bo.loading[league] = false;
+      bo.at[league] = Date.now();
+      bo.errors[league] = (err && err.message) || 'Multi-book odds unavailable';
+      renderSlipDrawer();
+    });
+  }
+  function ensureBookOdds() {
+    var bo = state.bookOdds;
+    var legs = state.slip.legs || [];
+    var sig = legs.map(function (l) { return String(l.key || ''); }).join('|');
+    if (sig !== bo.sig) { bo.sig = sig; bo.at = {}; }
+    slipBookLeagues(legs).forEach(function (lg) {
+      if (bo.loading[lg]) return;
+      var last = bo.at[lg] || 0;
+      if (Date.now() - last < 60000 && (bo.leagues[lg] || bo.errors[lg])) return;
+      loadBookOdds(lg);
+    });
+  }
+  function findRundownEvent(ev) {
+    var data = state.bookOdds.leagues[ev && ev.league];
+    if (!data || !data.events) return null;
+    var awayAb = String(ev.away && ev.away.abbr || '').toUpperCase();
+    var homeAb = String(ev.home && ev.home.abbr || '').toUpperCase();
+    var namesA = teamNames(ev.away || {});
+    var namesH = teamNames(ev.home || {});
+    var startRaw = (ev.status && ev.status.start) || ev.date || '';
+    var evTime = startRaw ? new Date(startRaw).getTime() : 0;
+    var best = null, bestScore = 0;
+    data.events.forEach(function (r) {
+      var ra = String(r.awayAbbr || '').toUpperCase();
+      var rh = String(r.homeAbbr || '').toUpperCase();
+      var s = 0;
+      if (ra && awayAb && ra === awayAb) s += 4;
+      else if (namesA.some(function (n) { return n.length > 2 && String(r.awayName || '').toLowerCase().indexOf(n) >= 0; })) s += 2;
+      if (rh && homeAb && rh === homeAb) s += 4;
+      else if (namesH.some(function (n) { return n.length > 2 && String(r.homeName || '').toLowerCase().indexOf(n) >= 0; })) s += 2;
+      if (s < 4) return;
+      if (evTime && r.date) {
+        var dt = Math.abs(new Date(r.date).getTime() - evTime);
+        if (dt > 48 * 3600 * 1000) return;
+        s += 1;
+      }
+      if (s > bestScore) { bestScore = s; best = r; }
+    });
+    return bestScore >= 4 ? best : null;
+  }
+  function rundownLegPrice(leg, rd, bookId) {
+    if (!rd || !rd.books || !rd.books[bookId]) return null;
+    var ev = slipMainLegEvent(leg);
+    if (!ev) return null;
+    var bk = rd.books[bookId];
+    var side = null;
+    if (leg.kind === 'ml' || leg.kind === 'spread') {
+      var ta = String(leg.team || '').toUpperCase();
+      if (ta && ta === String(ev.away && ev.away.abbr || '').toUpperCase()) side = 'away';
+      else if (ta && ta === String(ev.home && ev.home.abbr || '').toUpperCase()) side = 'home';
+      else if (leg.side === 'away' || leg.side === 'home') side = leg.side;
+      if (!side) return null;
+    }
+    if (leg.kind === 'ml') {
+      var p = Number(bk.ml && bk.ml[side]);
+      return isFinite(p) && p !== 0 ? p : null;
+    }
+    if (leg.kind === 'spread') {
+      var sl = Number(leg.line);
+      if (!isFinite(sl)) return null;
+      var sh = (bk.spreads || []).filter(function (x) { return x.side === side && Math.abs(Number(x.line) - sl) < 0.01; })[0];
+      return sh ? Number(sh.price) : null;
+    }
+    if (leg.kind === 'total') {
+      var ts = leg.side === 'under' ? 'under' : 'over';
+      var tl = Number(leg.line);
+      if (!isFinite(tl)) return null;
+      var th = (bk.totals || []).filter(function (x) { return x.side === ts && Math.abs(Number(x.line) - tl) < 0.01; })[0];
+      return th ? Number(th.price) : null;
+    }
+    return null;
+  }
+  function slipBookTotals() {
+    var legs = state.slip.legs || [];
+    var bo = state.bookOdds;
+    var mainLeagues = slipBookLeagues(legs);
+    var anyLoading = mainLeagues.some(function (lg) { return !!bo.loading[lg]; });
+    var rdCache = {};
+    return BOOKS.map(function (b) {
+      var complete = legs.length > 0;
+      var dec = 1, delayed = false, why = '';
+      if (b.id === 'dk') {
+        legs.forEach(function (l) {
+          var now = slipDrawerLegLive(l);
+          var p = now && now.price != null ? Number(now.price) : (l.odds != null ? Number(l.odds) : NaN);
+          if (isFinite(p) && p !== 0) dec *= toDecimal(p);
+          else complete = false;
+        });
+      } else if (b.id === 'fd' || b.id === 'mgm') {
+        legs.forEach(function (l) {
+          var ev = slipMainLegEvent(l);
+          var price = null, rd = null;
+          if (ev) {
+            if (!Object.prototype.hasOwnProperty.call(rdCache, ev.id)) rdCache[ev.id] = findRundownEvent(ev);
+            rd = rdCache[ev.id];
+            price = rundownLegPrice(l, rd, b.id);
+          }
+          if (price != null && isFinite(price) && price !== 0) {
+            dec *= toDecimal(price);
+            delayed = true;
+          } else {
+            complete = false;
+            if (!why) {
+              if (!ev) why = 'no props';
+              else if (!rd) why = anyLoading ? 'loading' : 'no price';
+              else if (!rundownLegPrice(l, rd, b.id)) why = 'line differs';
+              else why = 'no price';
+            }
+          }
+        });
+      } else {
+        complete = false;
+        why = 'no feed';
+      }
+      return {
+        id: b.id, short: b.short, name: b.name,
+        complete: complete && legs.length > 0,
+        odds: complete && legs.length > 0 ? toAmerican(dec) : null,
+        dec: complete && legs.length > 0 ? dec : null,
+        delayed: delayed,
+        why: why,
+        loading: anyLoading && why === 'loading'
+      };
+    });
+  }
+  function slipBookOddsHTML() {
+    var legs = state.slip.legs || [];
+    if (!legs.length) return '';
+    var totals = slipBookTotals();
+    var complete = totals.filter(function (t) { return t.complete; });
+    var best = null;
+    complete.forEach(function (t) {
+      if (!best || t.dec > best.dec) best = t;
+    });
+    var showBest = complete.length > 1;
+    return '<div class="sd-book-odds">' +
+      '<div class="sd-book-odds-head"><span class="sd-book-odds-k">OVERALL ODDS BY BOOK</span>' +
+        (showBest && best ? '<span class="sd-book-best">BEST ' + esc(best.short) + ' ' + esc(oddsLine(best.odds)) + '</span>' : '') + '</div>' +
+      '<div class="sd-book-grid">' +
+        totals.map(function (t) {
+          var active = state.book === t.id;
+          var isBest = showBest && best && best.id === t.id;
+          var sub = t.complete ? (t.delayed ? '10m delay' : 'live') : (t.loading ? 'loading' : t.why);
+          var title = t.name + (t.complete
+            ? ' overall odds ' + oddsLine(t.odds) + (t.delayed ? ' (10+ minute delay)' : ' (live)')
+            : ' — ' + (t.loading ? 'loading' : t.why));
+          return '<button class="sd-book-btn' + (active ? ' active' : '') + (isBest ? ' best' : '') + (t.complete ? '' : ' off') +
+            '" type="button" data-action="set-book" data-v="' + esc(t.id) + '" aria-pressed="' + (active ? 'true' : 'false') +
+            '" aria-label="' + esc(title) + '" title="' + esc(title) + '">' +
+            '<span class="sd-bk-top"><b>' + esc(t.short) + '</b>' + (isBest ? '<em>BEST</em>' : '') + '</span>' +
+            '<span class="sd-bk-odds">' + (t.complete ? esc(oddsLine(t.odds)) : (t.loading ? '…' : '—')) + '</span>' +
+            '<span class="sd-bk-sub">' + (t.complete ? (t.delayed ? '10m delay' : 'live') : esc(sub)) + '</span>' +
+          '</button>';
+        }).join('') +
+      '</div>' +
+      '<p class="sd-book-note">DK is live. FD and MGM are real feed prices delayed 10+ minutes and cover main lines, spreads and totals only. Other books have no live feed, so no price is guessed.</p>' +
+    '</div>';
+  }
+
   function slipDrawerHTML() {
     var legs = state.slip.legs;
-    var stake = state.slip.stake || 100;
+    var stake = state.slip.stake == null ? 100 : Number(state.slip.stake);
     var confirm = !!state.slipDrawer.confirm;
     var bk = bookOf(state.book);
     var head = '<div class="sd-head">' +
       (confirm ? '' : '<button class="sd-btn" type="button" data-action="slip-drawer-min" aria-label="Slide bet slip away">›</button>') +
       '<div class="sd-title"><div class="sd-k">BET SLIP</div>' +
         '<div class="sd-t">' + legs.length + (legs.length === 1 ? ' leg' : ' legs') + '</div>' +
-        '<div class="sd-sub">' + esc(bk.name) + ' · live prices</div></div>' +
+        '<div class="sd-sub">' + esc(bk.name) + (state.book === 'dk' ? ' · live prices' : ' · DK legs live') + '</div></div>' +
       '<button class="sd-btn sd-x" type="button" data-action="slip-drawer-x" aria-label="' +
         (confirm ? 'Cancel clear' : 'Clear bet slip') + '">✕</button>' +
     '</div>';
@@ -3323,33 +3583,24 @@
       '</div>';
     }).join('');
     var complete = priced === legs.length && legs.length > 0;
-    var pays = complete ? stake * dec : 0;
+    var pays = complete && stake > 0 ? stake * dec : 0;
     var body = '<div class="sd-list">' + rows + '</div>' +
       (livePriced < legs.length
         ? '<p class="sd-note">' + (legs.length - livePriced) + ' leg' + (legs.length - livePriced === 1 ? ' shows' : 's show') +
           ' the posted price: no live price is loaded for ' + (legs.length - livePriced === 1 ? 'it' : 'them') + ' right now.</p>'
         : '') +
-      '<div class="sd-stakes">' +
-        SLIP_STAKES.map(function (s) {
-          return '<button class="pill' + (stake === s ? ' active' : '') + '" type="button" data-action="slip-stake" data-v="' + s + '">$' + s + '</button>';
-        }).join('') +
-      '</div>' +
+      stakeChoicesHTML({ stake: stake, custom: state.slip.customStake, customText: state.slip.customText, action: 'slip-stake', target: 'slip', inputId: 'slipStakeInput', rowClass: 'sd-stakes' }) +
       '<div class="sd-sum">' +
         '<div><span class="xfer-k">' + (hasEst ? 'EST. TOTAL ODDS' : 'TOTAL ODDS') + '</span><b style="color:var(--gold)">' +
           (complete ? esc(oddsLine(toAmerican(dec))) : '—') + '</b></div>' +
-        '<div><span class="xfer-k">$' + stake + ' pays</span><b style="color:var(--green)">' +
-          (complete ? '$' + pays.toFixed(2) : '—') + '</b></div>' +
+        '<div><span class="xfer-k">' + (stake > 0 ? stakeAmountText(stake) + ' pays' : 'Enter stake') + '</span><b style="color:var(--green)">' +
+          (complete && stake > 0 ? '$' + pays.toFixed(2) : '—') + '</b></div>' +
       '</div>' +
+      slipBookOddsHTML() +
       (hasEst ? '<p class="sd-note">Model prop lines and assumed -110 odds are estimates, not sportsbook offers.</p>' : '');
     var foot = '<div class="sd-save-row">' +
         '<button class="btn sm" type="button" data-action="slip-save-later">SAVE FOR LATER</button>' +
         (state.savedSlips.length ? '<button class="btn sm" type="button" data-action="open-saved-slips">SAVED SLIPS (' + state.savedSlips.length + ')</button>' : '') +
-      '</div>' +
-      '<div class="sd-books">' +
-        '<span class="hub-books-k">TAIL TO</span>' +
-        BOOKS.map(function (b) {
-          return '<button class="pill' + (b.id === state.book ? ' active' : '') + '" type="button" data-action="set-book" data-v="' + esc(b.id) + '">' + esc(b.short) + '</button>';
-        }).join('') +
       '</div>' +
       '<button class="btn wide primary" type="button" data-action="slip-tail">TAIL ON ' + esc(bk.short) + '</button>' +
       '<p class="sd-foot-note">Legs are copied and your book opens. DegenKings takes no wagers.</p>';
@@ -3473,6 +3724,8 @@
     var copy = copyLegs(sp.legs);
     state.slip.legs = copy;
     state.slip.stake = savedSlipStake(sp);
+    state.slip.customStake = SLIP_STAKES.indexOf(Number(state.slip.stake)) === -1;
+    state.slip.customText = state.slip.customStake ? String(state.slip.stake) : '';
     if (state.sheet && state.sheet.type === 'saved-slips') closeSheet();
     openSlipDrawer();
     hubTick();
@@ -3547,6 +3800,7 @@
     if (!root || !el) return;
     var open = !!state.slipDrawer.open;
     var legs = state.slip.legs;
+    ensureBookOdds();
     var html = slipDrawerHTML();
     /* Keep the drawer scroll where the reader left it while prices tick. */
     var bodyEl = document.getElementById('slipDrawerBody');
@@ -10335,14 +10589,20 @@
   function softRender() {
     var active = document.activeElement;
     var id = active && active.id;
-    var pos = null;
-    try { pos = active && active.selectionStart; } catch (e) {}
+    var pos = null, posEnd = null;
+    try { pos = active && active.selectionStart; posEnd = active && active.selectionEnd; } catch (e) {}
     render();
     if (id) {
       var el = document.getElementById(id);
       if (el) {
         el.focus();
-        try { el.selectionStart = el.selectionEnd = pos; } catch (e) {}
+        try {
+          if (pos != null) {
+            var end = posEnd != null ? posEnd : pos;
+            if (el.setSelectionRange) el.setSelectionRange(pos, end);
+            else { el.selectionStart = pos; el.selectionEnd = end; }
+          }
+        } catch (e) {}
       }
     }
   }
@@ -11010,7 +11270,9 @@
           text: dkRaw,
           link: dkLink ? dkLink.value.trim() : '',
           book: (state.dkImport && state.dkImport.book) || 'dk',
-          stake: (state.dkImport && state.dkImport.stake) || 25
+          stake: state.dkImport && state.dkImport.stake != null ? Number(state.dkImport.stake) : 25,
+          customStake: !!(state.dkImport && state.dkImport.customStake),
+          customText: (state.dkImport && state.dkImport.customText) || ''
         };
         state.dkImport = importState;
         render();
@@ -11049,15 +11311,27 @@
         render();
         break;
       }
+      case 'stake-other': {
+        var otherTarget = el.dataset.target || 'slip';
+        var otherCtx = stakeContext(otherTarget);
+        if (!otherCtx) break;
+        otherCtx.customStake = true;
+        if (otherCtx.customText == null || otherCtx.customText === '') otherCtx.customText = otherCtx.stake > 0 ? String(otherCtx.stake) : '';
+        renderStakeContext(otherTarget, el.dataset.input || stakeInputIdFor(otherTarget), true);
+        break;
+      }
       case 'dk-stake':
         if (state.dkImport) {
           state.dkImport.stake = Number(v) || 25;
+          state.dkImport.customStake = false;
+          state.dkImport.customText = '';
           render();
         }
         break;
       case 'dk-post': {
         var toPost = state.dkImport;
         if (!toPost || !toPost.legs || !toPost.legs.length) { toast('Generate the slip first'); break; }
+        if (!(Number(toPost.stake) > 0)) { toast('Enter a custom bet amount first'); break; }
         var postText = toPost.legs.map(function (l) {
           return (l.game ? l.game + '\n' : '') + l.market + (l.odds != null ? ' ' + l.odds : '');
         }).join('\n');
@@ -11088,6 +11362,8 @@
       case 'tail-stake':
         if (state.tail) {
           state.tail.stake = Number(v) || 25;
+          state.tail.customStake = false;
+          state.tail.customText = '';
           renderTail(true);
         }
         break;
@@ -11097,6 +11373,7 @@
       case 'tail-confirm': {
         var tailState = state.tail;
         if (!tailState) break;
+        if (!(Number(tailState.stake) > 0)) { toast('Enter a custom bet amount first'); break; }
         var liveDec = 1, livePriced = 0;
         tailState.slip.legs.forEach(function (l) {
           var lp = tailLegPrice(l);
@@ -11512,6 +11789,8 @@
         break;
       case 'slip-stake':
         state.slip.stake = Number(v) || 100;
+        state.slip.customStake = false;
+        state.slip.customText = '';
         render();
         break;
       case 'open-slip-builder':
@@ -11547,12 +11826,15 @@
       case 'transfer-stake':
         if (state.transfer) {
           state.transfer.stake = Number(v) || 100;
+          state.transfer.customStake = false;
+          state.transfer.customText = '';
           renderTransfer(true);
         }
         break;
       case 'transfer-confirm':
         if (state.transfer) {
           var tf = state.transfer;
+          if (!(Number(tf.stake) > 0)) { toast('Enter a custom bet amount first'); break; }
           var tfBook = bookOf(tf.book);
           var carried = tf.slip.legs.filter(function (l) { return legAvailable(l, tfBook.id); });
           state.transfer.done = true;
@@ -11596,6 +11878,21 @@
   });
 
   document.addEventListener('input', function (e) {
+    var stakeTarget = e.target && (e.target.id === 'slipStakeInput' || e.target.id === 'slipCardStakeInput') ? 'slip'
+      : e.target && e.target.id === 'tailStakeInput' ? 'tail'
+      : e.target && e.target.id === 'transferStakeInput' ? 'transfer'
+      : e.target && e.target.id === 'importStakeInput' ? 'import' : '';
+    if (stakeTarget) {
+      var sCtx = stakeContext(stakeTarget);
+      if (sCtx) {
+        var cleaned = cleanStakeText(e.target.value);
+        sCtx.customStake = true;
+        sCtx.customText = cleaned;
+        sCtx.stake = parseStakeValue(cleaned);
+        renderStakeContext(stakeTarget);
+      }
+      return;
+    }
     if (e.target && e.target.id === 'statsSearch') state.stats.q = e.target.value;
     if (e.target && e.target.id === 'dkMarketSearch' && state.sheet && state.sheet.type === 'dkmarkets') {
       state.sheet.q = e.target.value;
