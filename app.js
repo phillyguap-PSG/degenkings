@@ -16,6 +16,7 @@
   var BOOK_KEY = 'dk_book';
   var PREFS_KEY = 'dk_prefs';
   var SAVED_SLIPS_KEY = 'dk_saved_slips';
+  var TRACKED_KEY = 'dk_tracked_v137';
   var ACTIVE_SLIP_KEY = 'dk_active_slip';
   var UI_KEY = 'dk_ui_v136';
   var PINS_KEY = 'dk_pins_v136';
@@ -51,6 +52,31 @@
   }
   function persistSavedSlips(list) {
     try { localStorage.setItem(SAVED_SLIPS_KEY, JSON.stringify(list)); return true; } catch (e) { return false; }
+  }
+  /* v137: tickets kept for Live Sweat after their saved-slip copy would have
+     been pruned when the game started. Each entry is a frozen leg snapshot. */
+  function loadTrackedTickets() {
+    try {
+      var raw = localStorage.getItem(TRACKED_KEY);
+      var arr = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(arr)) return [];
+      var out = [], seen = {};
+      for (var i = 0; i < arr.length && out.length < 12; i++) {
+        var t = arr[i];
+        if (!t || typeof t !== 'object' || !Array.isArray(t.legs)) continue;
+        var legs = sanitizeLegs(t.legs);
+        if (!legs.length) continue;
+        var id = t.id ? String(t.id) : 't' + i;
+        while (seen[id]) id = id + 'x';
+        seen[id] = 1;
+        var at = Number(t.at);
+        out.push({ id: id, at: isFinite(at) && at > 0 ? at : 0, stake: savedSlipStake(t), legs: legs });
+      }
+      return out;
+    } catch (e) { return []; }
+  }
+  function persistTrackedTickets(list) {
+    try { localStorage.setItem(TRACKED_KEY, JSON.stringify(list || [])); return true; } catch (e) { return false; }
   }
   /* Both saved and active slips pass through one check: a damaged or old
      localStorage entry cannot break the slip drawer or the saved list. */
@@ -246,8 +272,13 @@
     pins: loadPins(),
     slip: loadActiveSlip(),
     savedSlips: loadSavedSlips(),
+    trackedTickets: loadTrackedTickets(),
     slipHub: { tab: 'book', view: 'games', league: 'all', futuresLeague: 'nba', open: {}, loading: {}, errors: {}, props: {}, markets: {}, marketMeta: {}, names: {}, updated: {}, details: {}, futures: {}, xmarkets: {}, xmeta: {}, xloading: {}, xerrors: {}, xreq: {}, xdk: {} },
-    slipDrawer: { open: false, clearOpen: false, conflict: null },
+    slipDrawer: {
+      open: false, clearOpen: false, conflict: null, view: 'slip',
+      importText: '', importBusy: false, importResult: null, importError: '', importToken: 0,
+      importSearch: {}, sweatReq: {}, sweatFocus: ''
+    },
     bookOdds: { leagues: {}, loading: {}, errors: {}, at: {}, sig: '' },
     /* The last Slip Hub page: scroll, expanded cards and an open player-props
        or market-book sheet. Entering Slip Hub again puts the reader back
@@ -895,6 +926,7 @@
         '<div class="wp-bar"><div class="wp-a" style="width:' + awayP + '%"></div><div class="wp-b" style="width:' + homeP + '%"></div></div>' +
         '<canvas class="wp-canvas" data-id="' + esc(ev.id) + '" data-chart="card"></canvas>' +
       '</div>' +
+      sweatGameStripHTML(ev) +
       '<div class="gc-foot">' +
         '<button class="btn sm" data-action="open-game" data-game="' + esc(ev.id) + '" data-league="' + esc(ev.league) + '" data-gtab="box">BOX SCORE</button>' +
         '<button class="btn sm" data-action="open-game" data-game="' + esc(ev.id) + '" data-league="' + esc(ev.league) + '" data-gtab="players">PLAYERS</button>' +
@@ -1285,7 +1317,9 @@
   /* Team colours for the My Teams chips. The live board carries ESPN's own
      colours; the fallback map covers a team that is not playing today. Very
      dark shades are lifted so the label stays readable on the dark background. */
-  var TEAM_COLORS = {
+  /* Fallback colours for NHL and other clubs that are not in the NBA/NFL
+     TEAM_COLORS map in live.js (which carries primary + secondary pairs). */
+  var TEAM_COLOR_FALLBACK = {
     KC: '#e31837', DEN: '#0e2240', COL: '#6f263d', BUF: '#00338d', BOS: '#007a33',
     LAL: '#552583', GSW: '#1d428a', NY: '#006bb6', IND: '#002d62', MIL: '#00471b',
     PHI: '#006bb6', LAC: '#c8102e', PHX: '#1d1160', OKC: '#007ac1', POR: '#e03a3e',
@@ -1309,9 +1343,17 @@
       return (n < 16 ? '0' : '') + n.toString(16);
     }).join('');
   }
-  function teamColorForAbbr(abbr) {
+  function teamColorForAbbr(abbr, league) {
     var key = String(abbr || '').toUpperCase();
-    var hex = TEAM_COLORS[key];
+    var hex = '';
+    if (DK && DK.teamColorsFor) {
+      var known = (!league || league === 'nba' || league === 'nfl')
+        ? ((league && DK.TEAM_COLORS && DK.TEAM_COLORS[league] && DK.TEAM_COLORS[league][key]) ||
+          (DK.TEAM_COLORS && ((DK.TEAM_COLORS.nba && DK.TEAM_COLORS.nba[key]) || (DK.TEAM_COLORS.nfl && DK.TEAM_COLORS.nfl[key]))))
+        : null;
+      if (known) hex = DK.teamColorsFor(league, key).primary;
+    }
+    if (!hex) hex = TEAM_COLOR_FALLBACK[key];
     if (!hex) {
       var evs = DK.store.events || [];
       for (var i = 0; i < evs.length && !hex; i++) {
@@ -1323,7 +1365,7 @@
     var rgb = hexRgb(hex);
     if (!rgb) return null;
     var lum = (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255;
-    /* Only near-black club colours need lifting to read on the dark UI. */
+    /* Only near-black fallback colours need lifting to read on the dark UI. */
     if (lum < 0.16) rgb = rgb.map(function (v) { return v + (255 - v) * 0.45; });
     return rgbHex(rgb);
   }
@@ -2491,6 +2533,7 @@
   }
   function legAvailable(leg, bookId) {
     if (leg.estimated) return false; /* Model props are not verified sportsbook offers. */
+    if (leg.imported) return true; /* Converted cross-book legs can be tailed to any book to check. */
     if (leg.dkGame || leg.propGame || leg.kind === 'prop' || leg.xBook) return true; /* Props can be tailed to any book to check. */
     if (leg.onlyBook) {
       if (leg.onlyBook === bookId) return true;
@@ -3659,7 +3702,7 @@
       '</div>' +
       '<div style="height:10px"></div>' +
       rows.map(function (r) {
-        var srcBook = r.leg.xBook || ((r.leg.dkGame || r.leg.propGame || r.leg.kind === 'prop') ? 'dk' : '');
+        var srcBook = r.leg.importBook || r.leg.xBook || ((r.leg.dkGame || r.leg.propGame || r.leg.kind === 'prop') ? 'dk' : '');
         var ownPrice = !srcBook || srcBook === bk.id;
         return '<div class="trend-row"' + (r.ok ? '' : ' style="opacity:.62"') + '>' +
           '<div><div class="trend-name">' + esc(r.leg.game) + '</div>' +
@@ -3668,6 +3711,7 @@
               ? (srcBook && !ownPrice ? ' · ' + esc(bookOf(srcBook).short) + ' posted price; check ' + esc(bk.short) + ' line and odds'
                 : (r.leg.showOdds ? ' · ' + esc(oddsLine(r.leg.odds)) : ''))
               : (r.leg.estimated ? ' · model estimate; not a verified sportsbook offer'
+                : r.leg.imported ? ' · converted snapshot; pick another book, or check its line and odds'
                 : r.leg.onlyBook ? ' · DraftKings price only; tail this leg on DraftKings'
                 : ' · not offered on ' + esc(bk.name))) + '</div></div>' +
           '<span class="badge ' + (r.ok ? 'b-green' : 'b-dtd') + '">' + (r.ok ? 'AVAILABLE' : 'SKIPPED') + '</span>' +
@@ -3750,9 +3794,10 @@
     renderClearModal();
   }
 
-  function openSlipDrawer() {
+  function openSlipDrawer(keepView) {
     state.slipDrawer.open = true;
     state.slipDrawer.clearOpen = false;
+    if (keepView !== true) { state.slipDrawer.view = 'slip'; state.slipDrawer.sweatFocus = ''; }
     renderClearModal();
   }
 
@@ -3901,6 +3946,8 @@
      loaded for it. */
   function slipDrawerLegLive(leg) {
     if (!leg) return null;
+    /* Imported legs keep the converted book price as their posted snapshot. */
+    if (leg.imported) return null;
     if (leg.xBook) {
       var xgs = state.slipHub.xmarkets[xKey(leg.xBook, leg.xGame)];
       if (!xgs) return null;
@@ -3968,6 +4015,7 @@
     return 'live';
   }
   function slipLegSource(l) {
+    if (l && l.imported && l.importBook) return (bookOf(l.importBook).name || l.importBook).toUpperCase() + ' · CONVERTED';
     var k = slipLegKind(l);
     if (k === 'x') return (bookOf(l.xBook).name || l.xBook).toUpperCase();
     return k === 'est' ? 'MODEL ESTIMATE' : k === 'future' ? 'DRAFTKINGS FUTURES' : 'DRAFTKINGS';
@@ -4181,23 +4229,37 @@
     function legRealPrice(c, bookId) {
       var l = c.leg, evMain = c.evMain;
       var isAsk = bookId === 'novig' || bookId === 'poly' || bookId === 'kalshi';
+      /* A converted leg stores only one snapshot, from its source book. That
+         snapshot must never be attributed to another book, especially DK. */
+      var ownSnap = (l.imported && l.importBook === bookId && l.odds != null) ? Number(l.odds) : NaN;
       if (evMain) {
         if (bookId === 'dk') {
           var now = slipDrawerLegLive(l);
-          var p = now && now.price != null ? Number(now.price) : (l.odds != null ? Number(l.odds) : NaN);
-          return isFinite(p) && p !== 0 ? { price: p } : { why: anyLoading ? 'loading' : 'no price' };
+          if (!now && l.imported) {
+            var liveDk = tailLegPrice(l);
+            if (liveDk && (l.kind === 'spread' || l.kind === 'total') && l.line != null &&
+              liveDk.line != null && Math.abs(Number(liveDk.line) - Number(l.line)) > 0.01) {
+              return { why: 'line differs' };
+            }
+            now = liveDk;
+          }
+          if (now && now.price != null && isFinite(Number(now.price)) && Number(now.price) !== 0) return { price: Number(now.price) };
+          if (isFinite(ownSnap) && ownSnap !== 0) return { price: ownSnap, snapshot: true };
+          return { why: anyLoading ? 'loading' : 'no price' };
         }
         if (bookId === 'fd' || bookId === 'mgm') {
           if (!Object.prototype.hasOwnProperty.call(rdCache, evMain.id)) rdCache[evMain.id] = findRundownEvent(evMain);
           var rd = rdCache[evMain.id];
           var rp = rundownLegPrice(l, rd, bookId);
           if (rp != null && isFinite(rp) && rp !== 0) return { price: rp, delayed: true };
+          if (isFinite(ownSnap) && ownSnap !== 0) return { price: ownSnap, snapshot: true };
           return { why: !rd ? (anyLoading ? 'loading' : 'no price') : 'line differs' };
         }
         if (isAsk) {
           var row = extraRow(evMain, bookId);
           var ap = row ? feedLegPrice(l, evMain, row) : null;
           if (ap != null && isFinite(ap) && ap !== 0) return { price: ap };
+          if (isFinite(ownSnap) && ownSnap !== 0) return { price: ownSnap, snapshot: true };
           if (!row) return { why: anyLoading ? 'loading' : 'no price' };
           return { why: (l.kind === 'spread' || l.kind === 'total') ? 'line differs' : 'no price' };
         }
@@ -4272,7 +4334,7 @@
     });
     return BOOKS.map(function (b) {
       var complete = legs.length > 0;
-      var dec = 1, delayed = false, why = '', anyLegLoading = false, estCount = 0;
+      var dec = 1, delayed = false, why = '', anyLegLoading = false, estCount = 0, snapCount = 0;
       var askBook = b.id === 'novig' || b.id === 'poly' || b.id === 'kalshi';
       ctxs.forEach(function (c) {
         var l = c.leg;
@@ -4281,6 +4343,7 @@
         if (r.price != null && isFinite(r.price) && r.price !== 0) {
           price = r.price;
           if (r.delayed) delayed = true;
+          if (r.snapshot) snapCount++;
         } else if (c.isFuture) {
           legWhy = b.id === 'dk' ? 'no price' : 'DK only';
         } else if (c.pending || r.why === 'loading') {
@@ -4293,7 +4356,7 @@
             if (o.price != null && isFinite(o.price) && o.price !== 0) anchors.push({ price: o.price, bookId: ob.id });
           });
           if (!anchors.length) {
-            var src = l.xBook || ((l.dkGame || l.kind === 'prop' || l.propGame) ? 'dk' : '');
+            var src = l.importBook || l.xBook || ((l.dkGame || l.kind === 'prop' || l.propGame) ? 'dk' : (l.imported ? '' : 'dk'));
             var op = l.odds != null ? Number(l.odds) : NaN;
             if (isFinite(op) && op !== 0) anchors.push({ price: op, bookId: src || 'dk', weight: 0.75 });
           }
@@ -4318,6 +4381,7 @@
         ask: askBook,
         estimated: estCount > 0,
         estLegs: estCount,
+        snapshot: snapCount > 0,
         why: why,
         loading: why === 'loading'
       };
@@ -4345,8 +4409,8 @@
       '<div class="sd-compare-grid">' + comp.map(function (t) {
         var isBest = !!(best && best.id === t.id);
         var pay = (t.complete && stake > 0) ? '$' + (stake * t.dec).toFixed(2) : '—';
-        var sub = t.complete ? (t.estimated ? 'EST close' : (t.delayed ? '10m delay' : (t.ask ? 'ask live' : 'live quotes'))) : (t.loading ? 'loading' : (t.why || 'no price'));
-        var tip = t.name + (t.complete ? ' combined payout ' + pay + (t.estimated ? ' (estimated close, not a book quote)' : '') : ' — ' + sub);
+        var sub = t.complete ? (t.estimated ? 'EST close' : (t.snapshot ? 'posted snapshot' : (t.delayed ? '10m delay' : (t.ask ? 'ask live' : 'live quotes')))) : (t.loading ? 'loading' : (t.why || 'no price'));
+        var tip = t.name + (t.complete ? ' combined payout ' + pay + (t.estimated ? ' (estimated close, not a book quote)' : (t.snapshot ? ' (posted snapshot from the source book, not live)' : '')) : ' — ' + sub);
         return '<button class="sd-compare-tile' + (isBest ? ' is-best' : '') + (t.complete ? '' : ' off') +
           '" type="button" data-action="set-book" data-v="' + esc(t.id) + '" title="' + esc(tip) + '">' +
           '<span class="sd-compare-book"><b>' + esc(t.name) + '</b>' + (isBest ? '<em>★ BEST PAYOUT</em>' : (t.complete && t.estimated ? '<em class="est">EST</em>' : '')) + '</span>' +
@@ -4355,7 +4419,7 @@
           '<span class="sd-compare-sub">' + esc(sub) + '</span>' +
         '</button>';
       }).join('') + '</div>' +
-      '<p class="sd-book-note">Novig, DraftKings, FanDuel and Caesars combined payout for the current stake. EST tiles use marked close estimates, not book quotes; BEST prefers real quotes.</p>' +
+      '<p class="sd-book-note">Novig, DraftKings, FanDuel and Caesars combined payout for the current stake. EST tiles use marked close estimates, not book quotes; BEST prefers real quotes. Converted legs keep a posted snapshot only on their source book.</p>' +
     '</div>';
   }
 
@@ -4378,12 +4442,13 @@
           var active = state.book === t.id;
           var isBest = showBest && best && best.id === t.id;
           var sub = t.complete
-            ? (t.estimated ? 'est. close' : (t.delayed ? '10m delay' : (t.ask ? 'ask' : 'live')))
+            ? (t.estimated ? 'est. close' : (t.snapshot ? 'snapshot' : (t.delayed ? '10m delay' : (t.ask ? 'ask' : 'live'))))
             : (t.loading ? 'loading' : t.why);
           var how = t.complete
             ? (t.estimated
               ? ' (estimated close to ' + t.name + ', not a book quote' + (t.delayed ? '; main lines 10+ min delayed' : '') + ')'
-              : (t.delayed ? ' (10+ minute delay)' : (t.ask ? ' (live ask before fees)' : ' (live)')))
+              : (t.snapshot ? ' (posted snapshot from the source book, not a live quote)'
+                : (t.delayed ? ' (10+ minute delay)' : (t.ask ? ' (live ask before fees)' : ' (live)'))))
             : ' — ' + (t.loading ? 'loading' : t.why);
           var title = t.name + (t.complete ? ' overall odds ' + oddsLine(t.odds) + how : how);
           return '<button class="sd-book-btn' + (active ? ' active' : '') + (isBest ? ' best' : '') + (t.complete ? '' : ' off') +
@@ -4395,7 +4460,1306 @@
           '</button>';
         }).join('') +
       '</div>' +
-      '<p class="sd-book-note">DK is live. FD player props use FanDuel\'s public feed; FD and MGM main lines can be 10+ minutes delayed. NV, POLY and KALSHI are live asks before fees. EST means a close estimate from real prices and typical book margin, not a book quote; BEST uses real quotes only. CZR has no live feed.</p>' +
+      '<p class="sd-book-note">DK is live. FD player props use FanDuel\'s public feed; FD and MGM main lines can be 10+ minutes delayed. NV, POLY and KALSHI are live asks before fees. EST means a close estimate from real prices and typical book margin, not a book quote; BEST uses real quotes only. Converted legs keep a posted snapshot only on their source book. CZR has no live feed.</p>' +
+    '</div>';
+  }
+
+  /* ==================================================================
+     v137 · CROSS-BOOK BET LINK CONVERTER & UNIVERSAL SLIP IMPORTER
+     Parses a share URL or raw slip text locally with PROPS.parseImportedSlip,
+     matches legs against loaded board/player/market feeds, prices each leg
+     across Novig, DraftKings, FanDuel and Caesars, flags weak links and merges
+     converted legs through the existing duplicate/contradiction guardrail.
+     ================================================================== */
+  var IMPORT_BOOKS = ['novig', 'dk', 'fd', 'czr'];
+
+  function importTeamLike(team, query) {
+    if (!team || !query) return false;
+    var q = propPersonKey(query), ab = String(team.abbr || '').toLowerCase();
+    var nm = propPersonKey(team.name || ''), full = propPersonKey(team.full || '');
+    if (!q) return false;
+    if (q === ab) return true;
+    if (nm && q.length >= 3 && (q === nm || nm.indexOf(q) >= 0 || q.indexOf(nm) >= 0)) return true;
+    if (full && q.length >= 3 && (q === full || full.indexOf(q) >= 0 || q.indexOf(full) >= 0)) return true;
+    return false;
+  }
+  function importGameHintMatch(ev, hint) {
+    if (!ev || !hint) return false;
+    var m = String(hint).match(/([A-Za-z]{2,4})\s*@\s*([A-Za-z]{2,4})/);
+    if (!m) return false;
+    var a = m[1].toUpperCase(), b = m[2].toUpperCase();
+    var ea = String(ev.away && ev.away.abbr || '').toUpperCase();
+    var eh = String(ev.home && ev.home.abbr || '').toUpperCase();
+    return (ea === a && eh === b) || (ea === b && eh === a);
+  }
+  function importFindEventByGameHint(hint) {
+    if (!hint) return null;
+    var list = (DK.store.events || []).filter(function (ev) { return importGameHintMatch(ev, hint); });
+    return list[0] || null;
+  }
+  function importFindEventByTeam(query, league, gameHint) {
+    if (!query) return null;
+    var best = null, bestScore = -1;
+    (DK.store.events || []).forEach(function (ev) {
+      var hitA = importTeamLike(ev.away, query), hitH = importTeamLike(ev.home, query);
+      if (!hitA && !hitH) return;
+      var s = 4;
+      if (league && ev.league === league) s += 3;
+      if (gameHint && importGameHintMatch(ev, gameHint)) s += 3;
+      if (ev.status && ev.status.state === 'live') s += 1.5;
+      else if (ev.status && ev.status.state === 'up') s += 0.5;
+      if (s > bestScore) { bestScore = s; best = ev; }
+    });
+    return best;
+  }
+  function importFindEventByAbbr(abbr, league, gameHint) {
+    if (!abbr) return null;
+    var want = String(abbr).toUpperCase();
+    var best = null, bestScore = -1;
+    (DK.store.events || []).forEach(function (ev) {
+      var hit = String(ev.away && ev.away.abbr || '').toUpperCase() === want || String(ev.home && ev.home.abbr || '').toUpperCase() === want;
+      if (!hit) return;
+      var s = 4;
+      if (league && ev.league === league) s += 3;
+      if (gameHint && importGameHintMatch(ev, gameHint)) s += 3;
+      if (ev.status && ev.status.state === 'live') s += 1.5;
+      else if (ev.status && ev.status.state === 'up') s += 0.5;
+      if (s > bestScore) { bestScore = s; best = ev; }
+    });
+    return best;
+  }
+  function importFindLoadedPlayerEvent(entity, gameHint) {
+    if (!entity) return null;
+    var hub = state.slipHub, hit = null;
+    Object.keys(hub.names || {}).forEach(function (gid) {
+      if (hit) return;
+      var names = hub.names[gid] || {};
+      Object.keys(names).forEach(function (id) {
+        if (hit) return;
+        var p = names[id];
+        if (!p || !p.name) return;
+        if (!namesMatch(entity, p.name) && !(p.short && namesMatch(entity, p.short))) return;
+        var ev = emFindEvent(gid);
+        if (!ev) return;
+        if (gameHint && !importGameHintMatch(ev, gameHint)) return;
+        hit = { ev: ev, player: { id: (p.id || id), name: p.name, teamAbbr: p.team || p.teamAbbr || '', league: ev.league } };
+      });
+    });
+    if (hit) return hit;
+    Object.keys(hub.markets || {}).forEach(function (gid) {
+      if (hit) return;
+      var ev = emFindEvent(gid);
+      if (!ev || (gameHint && !importGameHintMatch(ev, gameHint))) return;
+      var groups = hub.markets[gid] || [];
+      for (var i = 0; i < groups.length && !hit; i++) {
+        var g = groups[i];
+        if (!g || g.entityType !== 'athlete' || !g.entityId) continue;
+        var nm = importGroupEntityName(ev, g, gid);
+        if (nm && namesMatch(entity, nm)) hit = { ev: ev, player: { id: String(g.entityId), name: nm, teamAbbr: '', league: ev.league } };
+      }
+    });
+    return hit;
+  }
+  function importSearchPlayer(entity) {
+    var key = propPersonKey(entity) || String(entity || '').toLowerCase();
+    var cache = state.slipDrawer.importSearch;
+    if (Object.prototype.hasOwnProperty.call(cache, key)) return Promise.resolve(cache[key]);
+    state.slipDrawer.importSearchReq = state.slipDrawer.importSearchReq || {};
+    if (state.slipDrawer.importSearchReq[key]) return state.slipDrawer.importSearchReq[key];
+    var p = DK.API.search(entity, null).then(function (data) {
+      var players = (data && data.players) || [];
+      var exact = players.filter(function (x) {
+        return x && (namesMatch(entity, x.name) || (x.short && namesMatch(entity, x.short)));
+      })[0];
+      var hit = exact || players[0] || null;
+      cache[key] = hit;
+      delete state.slipDrawer.importSearchReq[key];
+      return hit;
+    }).catch(function () {
+      delete state.slipDrawer.importSearchReq[key];
+      return null;
+    });
+    state.slipDrawer.importSearchReq[key] = p;
+    return p;
+  }
+  function importInitialResolve(parsed) {
+    var out = { parsed: parsed, ev: null, isTeam: false, player: null, teamAbbr: '', side: '' };
+    if (parsed.kind === 'total') {
+      if (parsed.game) out.ev = importFindEventByGameHint(parsed.game);
+      return out;
+    }
+    var teamEv = parsed.entity ? importFindEventByTeam(parsed.entity, parsed.league, parsed.game) : null;
+    if (!teamEv && parsed.team) teamEv = importFindEventByTeam(parsed.team, parsed.league, parsed.game);
+    if (teamEv) {
+      out.ev = teamEv;
+      out.isTeam = true;
+      if (importTeamLike(teamEv.away, parsed.entity) || importTeamLike(teamEv.away, parsed.team)) { out.side = 'away'; out.teamAbbr = teamEv.away.abbr; }
+      else if (importTeamLike(teamEv.home, parsed.entity) || importTeamLike(teamEv.home, parsed.team)) { out.side = 'home'; out.teamAbbr = teamEv.home.abbr; }
+      return out;
+    }
+    var loaded = importFindLoadedPlayerEvent(parsed.entity, parsed.game);
+    if (loaded) { out.ev = loaded.ev; out.player = loaded.player; }
+    return out;
+  }
+  function importResolveEvents(parsed) {
+    var matches = (parsed.legs || []).map(importInitialResolve);
+    var pending = matches.filter(function (m) {
+      return !m.ev && m.parsed.entity && m.parsed.kind !== 'total' && !m.isTeam;
+    });
+    return Promise.all(pending.map(function (m) {
+      return importSearchPlayer(m.parsed.entity).then(function (player) {
+        if (!player) return;
+        m.player = player;
+        var ev = importFindEventByAbbr(player.teamAbbr || '', player.league || m.parsed.league, m.parsed.game);
+        if (!ev) ev = importFindEventByTeam(player.team || player.teamAbbr || '', player.league || m.parsed.league, m.parsed.game);
+        if (ev) m.ev = ev;
+      });
+    })).then(function () {
+      var evMap = {};
+      matches.forEach(function (m) { if (m.ev) evMap[m.ev.id] = m.ev; });
+      var jobs = [];
+      Object.keys(evMap).forEach(function (id) {
+        var ev = evMap[id];
+        var needProps = matches.some(function (m) {
+          return m.ev && String(m.ev.id) === String(id) &&
+            (m.parsed.kind === 'prop' || m.parsed.kind === 'team_total' ||
+              (m.isTeam && m.parsed.kind !== 'spread' && m.parsed.kind !== 'ml'));
+        });
+        var needMain = matches.some(function (m) {
+          return m.ev && String(m.ev.id) === String(id) &&
+            (m.parsed.kind === 'ml' || m.parsed.kind === 'spread' || m.parsed.kind === 'total');
+        });
+        if (needMain || needProps) {
+          jobs.push(getBookOddsData(ev.league).catch(function () { return null; }));
+          jobs.push(Promise.resolve(loadHubDetails(ev)).catch(function () { return null; }));
+        }
+        if (needProps) {
+          jobs.push(loadHubProps(ev, true, true).catch(function () { return null; }));
+          jobs.push(loadXMarkets(ev, 'fd', true).catch(function () { return null; }));
+          jobs.push(loadXMarkets(ev, 'novig', true).catch(function () { return null; }));
+        }
+      });
+      return Promise.all(jobs).then(function () { return matches; });
+    });
+  }
+  function importFeedLegFor(match) {
+    var p = match.parsed;
+    if (p.kind === 'total') return { kind: 'total', side: p.side, line: Number(p.line), team: '' };
+    if (p.kind === 'spread' || p.kind === 'ml') {
+      if (!match.side || !match.teamAbbr) return null;
+      return { kind: p.kind, side: match.side, team: match.teamAbbr, line: p.line != null ? Number(p.line) : null };
+    }
+    return null;
+  }
+  function importMainBookQuote(match, bookId) {
+    var ev = match.ev, p = match.parsed, leg = importFeedLegFor(match);
+    if (!ev || !leg || bookId === 'czr') return null;
+    if (bookId === 'dk') {
+      var o = hubOddsFor(ev) || ev.odds || {};
+      if (p.kind === 'ml') {
+        if (match.side !== 'away' && match.side !== 'home') return null;
+        var price = Number(match.side === 'away' ? o.awayML : o.homeML);
+        var opp = Number(match.side === 'away' ? o.homeML : o.awayML);
+        if (!isFinite(price) || price === 0) return null;
+        return { price: price, sideOdds: price, oppOdds: isFinite(opp) && opp !== 0 ? opp : null, line: null };
+      }
+      if (p.kind === 'spread') {
+        if (match.side !== 'away' && match.side !== 'home') return null;
+        var fl = Number(match.side === 'away' ? o.awaySpread : o.homeSpread);
+        if (!isFinite(fl) || Math.abs(fl - Number(p.line)) > 0.01) return { lineDiff: isFinite(fl) ? fl : null };
+        var spp = Number(match.side === 'away' ? o.awaySpreadOdds : o.homeSpreadOdds);
+        var ospp = Number(match.side === 'away' ? o.homeSpreadOdds : o.awaySpreadOdds);
+        if (!isFinite(spp) || spp === 0) return null;
+        return { price: spp, sideOdds: spp, oppOdds: isFinite(ospp) && ospp !== 0 ? ospp : null, line: fl };
+      }
+      if (p.kind === 'total') {
+        var tl = Number(o.total);
+        if (!isFinite(tl) || Math.abs(tl - Number(p.line)) > 0.01) return { lineDiff: isFinite(tl) ? tl : null };
+        var tp = Number(p.side === 'under' ? o.underOdds : o.overOdds);
+        var otp = Number(p.side === 'under' ? o.overOdds : o.underOdds);
+        if (!isFinite(tp) || tp === 0) return null;
+        return { price: tp, sideOdds: tp, oppOdds: isFinite(otp) && otp !== 0 ? otp : null, line: tl };
+      }
+      return null;
+    }
+    var row = null, delayed = false;
+    if (bookId === 'fd') {
+      var rd = findRundownEvent(ev);
+      row = rd && rd.books && rd.books.fd;
+      delayed = true;
+    } else if (bookId === 'novig') {
+      row = findExtraEvent(ev, 'novig');
+    }
+    if (!row) return null;
+    var fp = feedLegPrice(leg, ev, row);
+    if (fp == null || !isFinite(fp) || fp === 0) return null;
+    var oppP = null;
+    if (p.kind === 'ml') {
+      var os = match.side === 'away' ? 'home' : 'away';
+      oppP = row.ml ? Number(row.ml[os]) : null;
+    } else if (p.kind === 'spread') {
+      var other = match.side === 'away' ? 'home' : 'away';
+      var arr = (row.spreads || []).filter(function (x) { return x.side === other; });
+      var pick = arr.filter(function (x) { return x.main; })[0] ||
+        arr.filter(function (x) { return Math.abs(Number(x.line) + Number(p.line)) < 0.01; })[0] || arr[0];
+      oppP = pick ? Number(pick.price) : null;
+    } else if (p.kind === 'total') {
+      var os2 = p.side === 'under' ? 'over' : 'under';
+      var op = (row.totals || []).filter(function (x) {
+        return x.side === os2 && Math.abs(Number(x.line) - Number(p.line)) < 0.01;
+      })[0];
+      oppP = op ? Number(op.price) : null;
+    }
+    return {
+      price: Number(fp), sideOdds: Number(fp), oppOdds: isFinite(oppP) && oppP !== 0 ? oppP : null,
+      line: p.line != null ? Number(p.line) : null, delayed: delayed
+    };
+  }
+  function importGroupEntityName(ev, g, gid) {
+    var nm = g.entityName || g.title || g.name || '';
+    if (nm) return nm;
+    if (g.entityType === 'athlete' && g.entityId) {
+      var p = (state.slipHub.names[gid] || {})[String(g.entityId)];
+      if (p && p.name) return p.name;
+      var hn = hubAthleteName(gid, g.entityId);
+      if (hn && !/^Athlete\s/.test(hn)) return hn;
+    }
+    if (g.entityType === 'team' && g.entityId) {
+      var tn = hubTeamName(ev, g.entityId);
+      if (tn) return tn;
+    }
+    return '';
+  }
+  function importNameMatches(a, b) {
+    if (!a || !b) return false;
+    var x = propPersonKey(a), y = propPersonKey(b);
+    if (!x || !y) return false;
+    if (x === y) return true;
+    if (x.length >= 3 && y.length >= 3 && (x.indexOf(y) >= 0 || y.indexOf(x) >= 0)) return true;
+    return false;
+  }
+  function importPropBookQuote(match, bookId) {
+    var ev = match.ev, p = match.parsed, gid = ev.id;
+    var groups = bookId === 'dk' ? state.slipHub.markets[gid]
+      : (bookId === 'fd' || bookId === 'novig') ? state.slipHub.xmarkets[xKey(bookId, gid)] : null;
+    if (!groups || !groups.length) return null;
+    var isTeam = !!(match.isTeam || p.kind === 'team_total');
+    var pid = match.player && match.player.id ? String(match.player.id) : '';
+    var wantName = isTeam ? (match.teamAbbr || p.entity) : (p.entity || (match.player && match.player.name) || '');
+    var rawLower = String(p.raw || '').toLowerCase();
+    var best = null;
+    function consider(g, sel, line, milestone, oppSel) {
+      if (!sel || !isFinite(Number(sel.odds)) || Number(sel.odds) === 0) return;
+      var label = String(g.type || g.title || g.name || '');
+      /* "(Protected)" is an insurance-style alt product with its own odds,
+         not the standard prop market the slip text asked for. */
+      if (/\(protected\)/i.test(label) && rawLower.indexOf('protected') < 0) return;
+      var score = 0;
+      if (!/\(protected\)/i.test(label)) score += 3;
+      if (/\b(alt|alternate)\b/i.test(label)) score -= 1;
+      if (g.category === (isTeam ? 'team' : 'props')) score += 1;
+      if (oppSel) score += 1;
+      if (g.format === 'ou') score += 1;
+      if (milestone && /milestone|\+/i.test(label + ' ' + (sel.lineText || ''))) score += 1;
+      if (!best || score > best.score) {
+        best = {
+          score: score, group: g, sel: sel, price: Number(sel.odds), sideOdds: Number(sel.odds),
+          oppOdds: oppSel && isFinite(Number(oppSel.odds)) && Number(oppSel.odds) !== 0 ? Number(oppSel.odds) : null,
+          line: line, milestone: !!milestone
+        };
+      }
+    }
+    for (var i = 0; i < groups.length; i++) {
+      var g = groups[i];
+      if (!g || !g.selections || !g.selections.length) continue;
+      if (isTeam) { if (g.category !== 'team') continue; }
+      else if (g.category === 'team' || g.category === 'game') continue;
+      var ge = importGroupEntityName(ev, g, gid);
+      var hitEntity = !!(pid && g.entityId != null && String(g.entityId) === pid);
+      if (!hitEntity && ge && importNameMatches(ge, wantName)) hitEntity = true;
+      if (!hitEntity && isTeam && g.entityType === 'team' && g.entityId) {
+        var ab = hubTeamAbbr(ev, g.entityId);
+        if (ab && match.teamAbbr && ab === match.teamAbbr) hitEntity = true;
+      }
+      if (!hitEntity) continue;
+      var statKey = isTeam ? 'team_total' : (g.statKey || xStatKeyFromType(g.type || g.title || ''));
+      if (!isTeam && p.statKey !== 'total' && statKey !== p.statKey) continue;
+      var gm = !!(g.category === 'milestones' || g.format === 'milestone');
+      /* "10+ REB" is a one-sided milestone ("10+ Rebounds"). It must only
+         match a milestone market, never a two-way alt line at 10 rebounds.
+         A normal "Over 10.5 REB" must also never match a milestone market. */
+      if (p.milestone !== gm) continue;
+      var milestone = !!gm;
+      if (milestone) {
+        for (var j = 0; j < g.selections.length; j++) {
+          var ms = g.selections[j];
+          var mstx = String(ms.lineText || ms.label || '');
+          if (ms.line == null && !/\d+\s*\+/.test(mstx)) continue;
+          var mline = ms.line != null ? Number(ms.line) : null;
+          if (mline == null) {
+            var lm = mstx.match(/(\d+(?:\.\d+)?)/);
+            if (lm) mline = Number(lm[1]);
+          }
+          if (mline != null && Math.abs(mline - Number(p.line)) < 0.01) consider(g, ms, mline, true, null);
+        }
+        continue;
+      }
+      var gl = g.line != null ? Number(g.line) : null;
+      if (gl == null) {
+        for (var j2 = 0; j2 < g.selections.length; j2++) {
+          var ss = g.selections[j2];
+          var sl = ss.line != null ? Number(ss.line) : null;
+          if (sl == null) {
+            var lm2 = String(ss.lineText || ss.label || '').match(/(\d+(?:\.\d+)?)/);
+            if (lm2) sl = Number(lm2[1]);
+          }
+          if (sl != null && Math.abs(sl - Number(p.line)) < 0.01) consider(g, ss, sl, false, null);
+        }
+        continue;
+      }
+      if (Math.abs(gl - Number(p.line)) > 0.01) continue;
+      var found = null, oppSel = null;
+      for (var k = 0; k < g.selections.length; k++) {
+        var sel = g.selections[k];
+        var sk = xSideKey(sel.key || sel.label || '');
+        if (sk === p.side) found = sel;
+        else if ((p.side === 'over' && sk === 'under') || (p.side === 'under' && sk === 'over')) oppSel = sel;
+      }
+      if (found) consider(g, found, gl, false, oppSel);
+    }
+    if (!best) return null;
+    return best;
+  }
+  function importQuoteMatrix(match) {
+    var p = match.parsed, quotes = {}, lineDiff = null;
+    ['dk', 'fd', 'novig'].forEach(function (bookId) {
+      var isMain = p.kind === 'ml' || p.kind === 'spread' || p.kind === 'total';
+      var q = isMain ? importMainBookQuote(match, bookId) : importPropBookQuote(match, bookId);
+      if (q && q.price != null && isFinite(q.price) && q.price !== 0) {
+        quotes[bookId] = {
+          book: bookId, price: Math.round(Number(q.price)), real: true, estimated: false,
+          sideOdds: q.sideOdds, oppOdds: q.oppOdds, line: q.line,
+          group: q.group || null, sel: q.sel || null, milestone: !!q.milestone, delayed: !!q.delayed
+        };
+      } else if (q && q.lineDiff != null) {
+        lineDiff = q.lineDiff;
+      }
+    });
+    var fairs = [];
+    ['dk', 'fd', 'novig'].forEach(function (bookId) {
+      var q = quotes[bookId];
+      if (!q || q.sideOdds == null || q.oppOdds == null || !window.PROPS || !PROPS.calcNoVigEdge) return;
+      var edge = PROPS.calcNoVigEdge(q.sideOdds, q.oppOdds, q.price);
+      if (edge && edge.fairProb != null && isFinite(edge.fairProb)) fairs.push(edge.fairProb);
+    });
+    var fair = fairs.length ? fairs.reduce(function (a, b) { return a + b; }, 0) / fairs.length : null;
+    var anchors = [];
+    ['dk', 'fd', 'novig'].forEach(function (bookId) {
+      if (quotes[bookId]) anchors.push({ price: quotes[bookId].price, bookId: bookId });
+    });
+    if (!anchors.length && p.sourceOdds != null && isFinite(Number(p.sourceOdds)) && Number(p.sourceOdds) !== 0) {
+      anchors.push({ price: Number(p.sourceOdds), bookId: p.sourceBook || 'dk', weight: 0.75 });
+    }
+    var isProp = p.kind === 'prop' || p.kind === 'team_total';
+    var category = (match.isTeam || p.kind === 'team_total') ? 'team' : (isProp ? 'props' : '');
+    IMPORT_BOOKS.forEach(function (bookId) {
+      if (quotes[bookId]) {
+        var q = quotes[bookId];
+        q.evPct = fair != null && window.PROPS && PROPS.evFromFair ? PROPS.evFromFair(fair, q.price) : null;
+        return;
+      }
+      var est = null;
+      if (anchors.length) est = slipEstimatedPrice(anchors, bookId, isProp, category);
+      if (est != null && isFinite(Number(est)) && Number(est) !== 0) {
+        var price = Math.round(Number(est));
+        quotes[bookId] = {
+          book: bookId, price: price, real: false, estimated: true, sideOdds: null, oppOdds: null, line: null,
+          evPct: fair != null && window.PROPS && PROPS.evFromFair ? PROPS.evFromFair(fair, price) : null
+        };
+      }
+    });
+    return { quotes: quotes, lineDiff: lineDiff };
+  }
+  function importDisplayMarket(match, bookId) {
+    var p = match.parsed;
+    var lbl = p.line != null && isFinite(Number(p.line))
+      ? (Math.abs(Number(p.line) - Math.round(Number(p.line))) < 0.001 ? String(Math.round(Number(p.line))) : String(Number(p.line))) : '';
+    if (p.kind === 'ml') return (match.teamAbbr || p.entity) + ' moneyline';
+    if (p.kind === 'spread') return (match.teamAbbr || p.entity) + ' ' + oddsLine(p.line);
+    if (p.kind === 'total') return (p.side === 'under' ? 'Under ' : 'Over ') + lbl + ' total';
+    var who = p.entity || (match.player && match.player.name) || match.teamAbbr || 'Selection';
+    if (p.kind === 'team_total') return who + ' Team Total ' + (p.side === 'under' ? 'Under ' : 'Over ') + lbl;
+    if (p.milestone) return who + ' ' + lbl + '+ ' + (p.statAbbr || p.stat || '');
+    return who + ' ' + (p.side === 'under' ? 'Under ' : 'Over ') + lbl + ' ' + (p.statAbbr || p.stat || '');
+  }
+  function importBuildMainLeg(match, q, bookId) {
+    var ev = match.ev, p = match.parsed;
+    if (!ev || !q) return null;
+    var o = {};
+    var base = hubOddsFor(ev) || ev.odds || {};
+    Object.keys(base).forEach(function (k) { o[k] = base[k]; });
+    if (p.kind === 'spread') {
+      if (match.side === 'away') { o.awaySpread = Number(p.line); o.awaySpreadOdds = q.price; }
+      else if (match.side === 'home') { o.homeSpread = Number(p.line); o.homeSpreadOdds = q.price; }
+      else return null;
+    } else if (p.kind === 'total') {
+      o.total = Number(p.line);
+      if (p.side === 'under') o.underOdds = q.price; else o.overOdds = q.price;
+    } else if (p.kind === 'ml') {
+      if (match.side === 'away') o.awayML = q.price;
+      else if (match.side === 'home') o.homeML = q.price;
+      else return null;
+    }
+    var leg = legFrom(ev, p.kind, p.kind === 'total' ? p.side : match.side, o);
+    if (!leg) return null;
+    leg.odds = q.price; leg.dec = toDecimal(q.price); leg.showOdds = true;
+    leg.imported = true; leg.importBook = bookId;
+    leg.emSubject = match.teamAbbr || leg.team || '';
+    leg.emStat = p.kind === 'total' ? 'total' : p.kind;
+    leg.statKey = leg.emStat;
+    leg.line = p.line != null ? Number(p.line) : leg.line;
+    leg.side = p.kind === 'total' ? p.side : match.side;
+    leg.team = leg.team || match.teamAbbr || '';
+    return leg;
+  }
+  function importBuildPropLeg(match, q, bookId) {
+    var ev = match.ev, p = match.parsed, g = q && q.group, sel = q && q.sel;
+    if (!ev || !g || !sel) return null;
+    var isTeam = !!(match.isTeam || p.kind === 'team_total');
+    var entityName = isTeam ? (p.entity || hubTeamName(ev, g.entityId) || match.teamAbbr || 'Team')
+      : (p.entity || (match.player && match.player.name) || importGroupEntityName(ev, g, ev.id));
+    var line = p.line != null ? Number(p.line) : q.line;
+    var side = p.side === 'under' ? 'under' : 'over';
+    var display = importDisplayMarket(match, bookId);
+    var base = {
+      game: ev.away.abbr + ' @ ' + ev.home.abbr,
+      market: display,
+      odds: Math.round(Number(q.price)),
+      dec: toDecimal(q.price),
+      showOdds: true,
+      estimated: false,
+      imported: true,
+      importBook: bookId,
+      importLeague: ev.league,
+      emSubject: entityName,
+      emStat: p.statKey,
+      statKey: p.statKey,
+      line: line,
+      side: side,
+      milestone: !!p.milestone,
+      team: isTeam ? (match.teamAbbr || '') : (match.teamAbbr || ''),
+      importTeam: match.teamAbbr || '',
+      importPlayerId: match.player && match.player.id ? String(match.player.id) : ''
+    };
+    if (bookId === 'dk') {
+      var dkLeg = Object.assign({}, base, {
+        key: 'dk:' + ev.id + ':' + g.key + ':' + sel.key,
+        kind: 'dk',
+        onlyBook: 'dk',
+        dkGame: ev.id, dkLeague: ev.league, dkMarket: g.key, dkSel: sel.key,
+        dkCat: g.category, dkFmt: g.format, dkGroupType: g.type,
+        dkEntityType: g.entityType, dkEntityId: g.entityId || '',
+        dkLine: g.line != null ? g.line : (sel.line != null ? sel.line : line),
+        dkLineText: g.lineText || sel.lineText || '',
+        dkType: g.type
+      });
+      return dkLeg;
+    }
+    if (bookId === 'fd' || bookId === 'novig') {
+      return Object.assign({}, base, {
+        key: bookId + ':' + ev.id + ':' + g.key + ':' + sel.key,
+        kind: 'xprop',
+        xBook: bookId, xGame: ev.id, xLeague: ev.league, xMarket: g.key, xSel: sel.key,
+        xSelLabel: sel.label || '', xCat: g.category, xFmt: g.format, xType: g.type,
+        xStat: g.statKey || xStatKeyFromType(g.type || g.title || ''),
+        xEntityName: g.entityName || g.title || entityName,
+        xLine: g.line != null ? g.line : (sel.line != null ? sel.line : line),
+        xLineText: g.lineText || sel.lineText || ''
+      });
+    }
+    return null;
+  }
+  function importBookTotals(rows, stake) {
+    return IMPORT_BOOKS.map(function (id) {
+      var dec = 1, complete = rows.length > 0, estimated = false, evSum = 0, evN = 0;
+      rows.forEach(function (r) {
+        var q = (r.quotes || []).filter(function (x) { return x && x.book === id; })[0];
+        if (!q || q.price == null) { complete = false; return; }
+        dec *= toDecimal(q.price);
+        if (q.estimated) estimated = true;
+        if (q.evPct != null && isFinite(q.evPct)) { evSum += q.evPct; evN++; }
+      });
+      var bk = bookOf(id);
+      return {
+        id: id, short: bk.short, name: bk.name,
+        complete: complete && rows.length > 0,
+        dec: complete && rows.length > 0 ? dec : null,
+        odds: complete && rows.length > 0 ? toAmerican(dec) : null,
+        payout: complete && rows.length > 0 && stake > 0 ? stake * dec : 0,
+        estimated: estimated,
+        realComplete: complete && rows.length > 0 && !estimated,
+        evPct: evN ? evSum / evN : null
+      };
+    });
+  }
+  function importBuildResult(parsed, matches) {
+    var stake = state.slip.stake == null ? 100 : Number(state.slip.stake);
+    var result = {
+      parsed: parsed, loading: false, legs: [], warnings: (parsed.warnings || []).slice(),
+      matchedCount: 0, mergeLegs: [], books: [], bestBook: '', stake: stake
+    };
+    (matches || []).forEach(function (match) {
+      var p = match.parsed;
+      var row = {
+        parsed: p, matched: false, ev: match.ev || null,
+        game: match.ev ? match.ev.away.abbr + ' @ ' + match.ev.home.abbr : '',
+        market: importDisplayMarket(match), quotes: [], bestBook: '', leg: null,
+        weak: false, weakReason: '', warning: '', lineDiff: null, isTeam: !!match.isTeam
+      };
+      (p.warnings || []).forEach(function (w) { result.warnings.push((p.entity || p.raw) + ': ' + w); });
+      if (!match.ev) {
+        row.warning = p.kind === 'total' && !p.game
+          ? 'Add the matchup (for example WSH @ BOS) so this total can be matched to a game.'
+          : 'No loaded game or team matched "' + (p.entity || p.raw) + '".';
+        result.warnings.push(row.warning);
+        result.legs.push(row);
+        return;
+      }
+      var matrix = importQuoteMatrix(match);
+      row.lineDiff = matrix.lineDiff;
+      var ordered = IMPORT_BOOKS.map(function (id) { return matrix.quotes[id] || null; });
+      row.quotes = ordered;
+      var real = ordered.filter(function (q) { return q && q.real; });
+      if (!real.length) {
+        row.warning = 'No live book price found for "' + p.raw + '"' +
+          (matrix.lineDiff != null ? ' (feed line is ' + oddsLine(matrix.lineDiff) + ')' : '') + '.';
+        result.warnings.push(row.warning);
+        result.legs.push(row);
+        return;
+      }
+      var best = null;
+      real.forEach(function (q) {
+        if (!best || toDecimal(q.price) > toDecimal(best.price)) best = q;
+      });
+      ordered.forEach(function (q) { if (q) q.best = !!(best && q.book === best.book); });
+      row.bestBook = best.book;
+      row.matched = true;
+      row.market = importDisplayMarket(match, best.book);
+      row.leg = (p.kind === 'ml' || p.kind === 'spread' || p.kind === 'total')
+        ? importBuildMainLeg(match, best, best.book)
+        : importBuildPropLeg(match, best, best.book);
+      if (!row.leg) {
+        row.matched = false;
+        row.warning = 'Could not build a slip leg for "' + p.raw + '".';
+        result.warnings.push(row.warning);
+      } else if (Number(best.price) >= 100) {
+        row.weak = true;
+        row.weakReason = 'long odds (' + oddsLine(best.price) + ')';
+      }
+      result.legs.push(row);
+    });
+    var matched = result.legs.filter(function (r) { return r.matched && r.leg; });
+    if (matched.length > 1) {
+      var probs = matched.map(function (r) {
+        var bq = r.quotes.filter(function (q) { return q && q.best; })[0];
+        return { row: r, prob: bq ? oddsToProb(bq.price) : null };
+      });
+      var minP = null;
+      probs.forEach(function (x) { if (x.prob != null && (minP == null || x.prob < minP)) minP = x.prob; });
+      if (minP != null && minP < 0.55) {
+        probs.forEach(function (x) {
+          if (x.prob === minP) {
+            x.row.weak = true;
+            x.row.weakReason = x.row.weakReason ? x.row.weakReason + ' · lowest win probability' : 'lowest win probability';
+          }
+        });
+      }
+    }
+    result.legs.forEach(function (r) {
+      if (r.matched && r.weak && r.weakReason) r.warning = 'Weak link: ' + r.weakReason + '.';
+    });
+    result.matchedCount = matched.length;
+    result.mergeLegs = matched.map(function (r) { return r.leg; });
+    result.books = importBookTotals(matched, stake);
+    var bestBook = null;
+    result.books.forEach(function (b) { if (b.realComplete && (!bestBook || b.dec > bestBook.dec)) bestBook = b; });
+    if (!bestBook) result.books.forEach(function (b) { if (b.complete && (!bestBook || b.dec > bestBook.dec)) bestBook = b; });
+    result.bestBook = bestBook ? bestBook.id : '';
+    result.books.forEach(function (b) { b.best = !!(bestBook && b.id === bestBook.id); });
+    if (!matched.length && parsed.ok) result.warnings.push('No parsed leg could be matched to the loaded feeds yet.');
+    return result;
+  }
+  function convertSlipImport() {
+    var ta = document.getElementById('slipImportText');
+    if (ta) state.slipDrawer.importText = ta.value;
+    var raw = String(state.slipDrawer.importText || '').trim();
+    if (!raw) {
+      state.slipDrawer.importError = 'Paste a share link or at least one bet leg.';
+      renderSlipDrawer();
+      return;
+    }
+    state.slipDrawer.importError = '';
+    var parsed = window.PROPS && PROPS.parseImportedSlip ? PROPS.parseImportedSlip(raw) : null;
+    if (!parsed) { state.slipDrawer.importError = 'The local slip parser is unavailable.'; renderSlipDrawer(); return; }
+    var token = ++state.slipDrawer.importToken;
+    state.slipDrawer.importBusy = true;
+    state.slipDrawer.importResult = { parsed: parsed, loading: true, legs: [], warnings: parsed.warnings.slice(), matchedCount: 0, mergeLegs: [], books: [], bestBook: '', stake: state.slip.stake };
+    renderSlipDrawer();
+    if (!parsed.legs.length) {
+      state.slipDrawer.importBusy = false;
+      state.slipDrawer.importResult.loading = false;
+      renderSlipDrawer();
+      return;
+    }
+    importResolveEvents(parsed).then(function (matches) {
+      if (token !== state.slipDrawer.importToken) return;
+      var result = importBuildResult(parsed, matches);
+      state.slipDrawer.importBusy = false;
+      state.slipDrawer.importResult = result;
+      renderSlipDrawer();
+    }).catch(function (err) {
+      if (token !== state.slipDrawer.importToken) return;
+      state.slipDrawer.importBusy = false;
+      state.slipDrawer.importError = (err && err.message) || 'Could not convert this slip.';
+      if (state.slipDrawer.importResult) state.slipDrawer.importResult.loading = false;
+      renderSlipDrawer();
+    });
+  }
+  function importLegRowHTML(row) {
+    var tags = row.matched
+      ? '<span class="si-tag ok">MATCHED</span>'
+      : '<span class="si-tag no">UNMATCHED</span>';
+    if (row.weak) tags += '<span class="si-weak">WEAK LINK</span>';
+    var html = '<div class="si-leg' + (row.weak ? ' si-leg-weak' : '') + (row.matched ? '' : ' si-leg-off') + '">' +
+      '<div class="si-leg-head"><div class="si-leg-name">' + esc(row.market || row.parsed.raw) + '</div><div class="si-leg-tags">' + tags + '</div></div>' +
+      '<div class="si-leg-sub">' + esc(row.game || 'No game matched') +
+        (row.lineDiff != null && !row.matched ? ' · feed line ' + esc(oddsLine(row.lineDiff)) : '') + '</div>';
+    if (row.matched) {
+      html += '<div class="si-qgrid">' + row.quotes.map(function (q) {
+        if (!q) {
+          return '<div class="si-q off"><span class="si-q-book">—</span><span class="si-q-odds">—</span><span class="si-q-ev">no feed</span></div>';
+        }
+        var bk = bookOf(q.book);
+        var evTxt = q.evPct != null && isFinite(q.evPct)
+          ? (q.evPct > 0.05 ? '+EV ' + (Math.round(q.evPct * 10) / 10) + '%' : (Math.round(q.evPct * 10) / 10) + '% EV')
+          : '';
+        var sub = q.estimated ? ('EST' + (evTxt ? ' · ' + evTxt : '')) : (evTxt || '—');
+        return '<div class="si-q' + (q.best ? ' best' : '') + (q.estimated ? ' est' : '') + '">' +
+          '<span class="si-q-book">' + esc(bk.short) + (q.best ? ' ★' : '') + '</span>' +
+          '<span class="si-q-odds">' + esc(oddsLine(q.price)) + '</span>' +
+          '<span class="si-q-ev' + (q.evPct != null && q.evPct > 0.05 && !q.estimated ? ' pos' : '') + '">' + esc(sub) + '</span>' +
+        '</div>';
+      }).join('') + '</div>';
+    }
+    if (row.warning) html += '<div class="si-row-note">' + esc(row.warning) + '</div>';
+    if (row.parsed.warnings && row.parsed.warnings.length) html += '<div class="si-row-note">' + esc(row.parsed.warnings.join(' ')) + '</div>';
+    return html + '</div>';
+  }
+  function importSummaryHTML(res) {
+    var best = res.bestBook ? bookOf(res.bestBook) : null;
+    return '<div class="sd-compare si-summary">' +
+      '<div class="sd-book-odds-head"><span class="sd-book-odds-k">4-BOOK CONVERTED PAYOUT</span>' +
+        (best ? '<span class="sd-compare-best-k">★ BEST PAYOUT · ' + esc(best.name) + '</span>' : '') + '</div>' +
+      '<div class="sd-compare-grid">' + (res.books || []).map(function (b) {
+        var pay = b.complete && b.payout > 0 ? '$' + b.payout.toFixed(2) : '—';
+        var evTxt = b.evPct != null && isFinite(b.evPct)
+          ? (b.evPct > 0.05 ? '+EV ' + (Math.round(b.evPct * 10) / 10) + '%' : (Math.round(b.evPct * 10) / 10) + '% EV') : '';
+        return '<div class="sd-compare-tile' + (b.best ? ' is-best' : '') + (b.complete ? '' : ' off') + '">' +
+          '<span class="sd-compare-book"><b>' + esc(b.name) + '</b>' +
+            (b.best ? '<em>★ BEST PAYOUT</em>' : (b.estimated ? '<em class="est">EST</em>' : '')) + '</span>' +
+          '<span class="sd-compare-pay">' + esc(pay) + '</span>' +
+          '<span class="sd-compare-odds">' + esc(b.complete ? oddsLine(b.odds) : '—') + '</span>' +
+          '<span class="sd-compare-sub">' + esc(b.complete
+            ? (b.estimated ? 'includes est. close' : 'live quotes') + (evTxt ? ' · ' + evTxt : '')
+            : 'no full quote') + '</span>' +
+        '</div>';
+      }).join('') + '</div>' +
+      '<p class="sd-book-note">Stake ' + esc(stakeAmountText(res.stake)) + ' from your active slip. Prices are real where a feed quoted the exact line; EST marks a close estimate from real prices and typical hold, never a book quote. Caesars has no public live feed.</p>' +
+    '</div>';
+  }
+  function importViewHTML() {
+    var d = state.slipDrawer;
+    var res = d.importResult;
+    var html = '<div class="si-wrap">' +
+      '<p class="si-intro">Paste a FanDuel, DraftKings, Caesars or Novig share link, or raw slip legs. The converter reads the text on this device, matches loaded feeds and compares Novig, DraftKings, FanDuel and Caesars.</p>' +
+      '<textarea id="slipImportText" class="si-input" rows="4" placeholder="Jalen Brunson Over 24.5 PTS, Nikola Jokic 10+ REB, Chiefs -3.5" autocomplete="off" spellcheck="false" aria-label="Paste slip link or legs">' + esc(d.importText || '') + '</textarea>' +
+      '<div class="si-actions">' +
+        '<button class="btn sm primary" type="button" data-action="slip-import-convert"' + (d.importBusy ? ' disabled' : '') + '>' + (d.importBusy ? 'CONVERTING…' : '🔗 CONVERT SLIP') + '</button>' +
+        ((d.importText || res) ? '<button class="btn sm" type="button" data-action="slip-import-clear">CLEAR</button>' : '') +
+      '</div>';
+    if (d.importError) html += '<div class="si-err">' + esc(d.importError) + '</div>';
+    if (res) {
+      if (res.loading) {
+        html += '<div class="si-loading"><span></span><span></span><span></span><p>Matching legs against live feeds…</p></div>';
+      } else {
+        var legs = res.legs || [];
+        if (legs.length) {
+          html += '<div class="si-sum"><span>' + res.matchedCount + ' of ' + legs.length + ' matched</span>' +
+            '<span>' + (res.parsed && res.parsed.sourceBook ? 'from ' + bookOf(res.parsed.sourceBook).name.toUpperCase() : 'pasted text') + '</span></div>' +
+            '<div class="si-legs">' + legs.map(importLegRowHTML).join('') + '</div>';
+          if (res.matchedCount) {
+            html += importSummaryHTML(res) +
+              '<div class="si-actions si-merge-row">' +
+                '<button class="btn sm primary" type="button" data-action="slip-import-merge">MERGE ' + res.matchedCount + ' LEG' + (res.matchedCount === 1 ? '' : 'S') + ' INTO SLIP</button>' +
+                '<button class="btn sm" type="button" data-action="slip-import-tail">TAIL LEGS</button>' +
+              '</div>';
+          }
+        } else {
+          html += '<div class="si-empty">No legs matched yet. Paste at least one leg like “Jalen Brunson Over 24.5 PTS”.</div>';
+        }
+        if (res.warnings && res.warnings.length) {
+          html += '<div class="si-warns"><div class="si-warns-k">NOTES</div>' + res.warnings.map(function (w) {
+            return '<div class="si-warn">' + esc(w) + '</div>';
+          }).join('') + '</div>';
+        }
+      }
+    }
+    return html + '</div>';
+  }
+
+  /* ==================================================================
+     v137 · LIVE SWEAT MODE WITH FRANCHISE TEAM-COLORED PROGRESS BARS
+     Tracks every active slip leg plus saved and tracked tickets against
+     the live box score in DK.store.games. Bars use the club primary and
+     secondary colors from TEAM_COLORS; game totals blend away to home.
+     ================================================================== */
+  var SWEAT_STAT_DEFS = {
+    points: { abbr: 'PTS', labels: ['PTS', 'POINTS', 'PTS/G'] },
+    rebounds: { abbr: 'REB', labels: ['REB', 'REBOUNDS', 'TREB', 'TOT REB'] },
+    assists: { abbr: 'AST', labels: ['AST', 'ASSISTS'] },
+    threes: { abbr: '3PM', labels: ['3PM', '3PTM', '3PT', '3P', 'THREES', '3PM-A', '3PT-A'] },
+    steals: { abbr: 'STL', labels: ['STL', 'STLS', 'STEALS'] },
+    blocks: { abbr: 'BLK', labels: ['BLK', 'BLKS', 'BLOCKS'] },
+    turnovers: { abbr: 'TO', labels: ['TO', 'TOV', 'TURNOVERS'] },
+    pra: { abbr: 'PRA', components: ['points', 'rebounds', 'assists'] },
+    pr: { abbr: 'PR', components: ['points', 'rebounds'] },
+    pa: { abbr: 'PA', components: ['points', 'assists'] },
+    ra: { abbr: 'RA', components: ['rebounds', 'assists'] },
+    steals_blocks: { abbr: 'STL+BLK', components: ['steals', 'blocks'] },
+    passing_yards: { abbr: 'PYDS', labels: ['YDS', 'PASS YDS', 'PASSING YDS', 'PYDS', 'PASSING'], groups: ['passing'] },
+    passing_tds: { abbr: 'PTD', labels: ['TD', 'PASS TD', 'PASSING TD', 'PTD', 'PASSING TD'], groups: ['passing'] },
+    passing_attempts: { abbr: 'ATT', labels: ['ATT', 'PASS ATT', 'PASSING ATT', 'C/ATT'], groups: ['passing'], slash: 'second' },
+    rushing_yards: { abbr: 'RYDS', labels: ['YDS', 'RUSH YDS', 'RUSHING YDS', 'RYDS', 'RUSHING'], groups: ['rushing'] },
+    rushing_tds: { abbr: 'RTD', labels: ['TD', 'RUSH TD', 'RUSHING TD'], groups: ['rushing'] },
+    receiving_yards: { abbr: 'RECYDS', labels: ['YDS', 'REC YDS', 'RECEIVING YDS', 'RECYDS', 'RECEIVING'], groups: ['receiving'] },
+    receiving_tds: { abbr: 'RETD', labels: ['TD', 'REC TD', 'RECEIVING TD'], groups: ['receiving'] },
+    receptions: { abbr: 'REC', labels: ['REC', 'RECEPTIONS'], groups: ['receiving'] },
+    rushing_attempts: { abbr: 'CAR', labels: ['CAR', 'ATT', 'CARRIES'], groups: ['rushing'] },
+    completions: { abbr: 'CMP', labels: ['C/ATT', 'CMP', 'COMP', 'COMPLETIONS'], groups: ['passing'] },
+    interceptions: { abbr: 'INT', labels: ['INT', 'INTS'] },
+    sacks: { abbr: 'SACK', labels: ['SACK', 'SACKS', 'SCK'] },
+    tackles: { abbr: 'TKL', labels: ['TKL', 'TCKL', 'TACKLES', 'TOT'] },
+    touchdowns: { abbr: 'TD', components: ['rushing_tds', 'receiving_tds'] },
+    anytime_td: { abbr: 'TD', components: ['rushing_tds', 'receiving_tds'] },
+    goals: { abbr: 'G', labels: ['G', 'GOALS'] },
+    saves: { abbr: 'SV', labels: ['SV', 'SAVES'] },
+    shots_on_goal: { abbr: 'SOG', labels: ['SOG', 'SHOTS ON GOAL'] },
+    shots_on_target: { abbr: 'SOT', labels: ['SOT', 'SHOTS ON TARGET'] },
+    strikeouts: { abbr: 'K', labels: ['K', 'SO', 'STRIKEOUTS'] },
+    home_runs: { abbr: 'HR', labels: ['HR', 'HOME RUNS'] },
+    total_bases: { abbr: 'TB', labels: ['TB', 'TOTAL BASES'] },
+    hits: { abbr: 'H', labels: ['H', 'HITS'] },
+    rbis: { abbr: 'RBI', labels: ['RBI', 'RBIS'] },
+    stolen_bases: { abbr: 'SB', labels: ['SB', 'STOLEN BASES'] },
+    runs: { abbr: 'R', labels: ['R', 'RUNS'] }
+  };
+
+  function sweatLineText(line) {
+    if (line == null || line === '' || !isFinite(Number(line))) return '—';
+    var n = Number(line);
+    return Math.abs(n - Math.round(n)) < 0.001 ? String(Math.round(n)) : String(n);
+  }
+  function sweatTeamUnit(league) {
+    if (league === 'nhl' || league === 'soccer') return 'G';
+    if (league === 'mlb') return 'R';
+    return 'PTS';
+  }
+  function sweatEventId(leg) {
+    if (!leg) return '';
+    var gid = leg.dkGame || leg.propGame || leg.xGame;
+    if (!gid && (leg.kind === 'ml' || leg.kind === 'spread' || leg.kind === 'total')) {
+      var eid = String(leg.key || '').split(':')[0];
+      if (/^\d+$/.test(eid)) gid = eid;
+    }
+    return gid ? String(gid) : '';
+  }
+  function sweatEventFor(leg) {
+    var id = sweatEventId(leg);
+    if (!id) return null;
+    return emFindEvent(id) || DK.findEvent(id) || null;
+  }
+  function sweatEntryList() {
+    var out = [], seen = {};
+    function push(src, leg, ticketId, ticketAt, stake) {
+      if (!leg || !leg.key) return;
+      var sig = [leg.key, leg.market || '', leg.odds == null ? '' : leg.odds, leg.line == null ? '' : leg.line, leg.side || ''].join('|');
+      if (seen[sig]) return;
+      seen[sig] = 1;
+      out.push({ source: src, leg: leg, ticketId: ticketId || '', ticketAt: ticketAt || 0, stake: stake == null ? 0 : Number(stake) });
+    }
+    (state.slip.legs || []).forEach(function (l) { push('active', l, '', 0, state.slip.stake); });
+    (state.trackedTickets || []).forEach(function (t) {
+      (t.legs || []).forEach(function (l) { push('tracked', l, t.id, t.at, t.stake); });
+    });
+    (state.savedSlips || []).forEach(function (sp) {
+      (sp.legs || []).forEach(function (l) { push('saved', l, sp.id, sp.at, sp.stake); });
+    });
+    return out;
+  }
+  function sweatEnsureGame(ev) {
+    if (!ev || !ev.status || !DK.loadGame) return;
+    var st = ev.status.state;
+    if (st !== 'live' && st !== 'final') return;
+    var req = state.slipDrawer.sweatReq || (state.slipDrawer.sweatReq = {});
+    var g = DK.store.games[ev.id];
+    var at = (DK.store.gameAt && DK.store.gameAt[ev.id]) || 0;
+    if (st === 'live') {
+      if (!g || Date.now() - at >= 2000) DK.loadGame(ev.league, ev.id).catch(function () {});
+    } else if (!g && (!req[ev.id] || Date.now() - req[ev.id] > 15000)) {
+      req[ev.id] = Date.now();
+      DK.loadGame(ev.league, ev.id).catch(function () {});
+    }
+  }
+  function sweatEnsureAll() {
+    var seen = {};
+    sweatEntryList().forEach(function (e) {
+      if (!e.leg.dkGame && !e.leg.propGame && !e.leg.xGame &&
+        e.leg.kind !== 'ml' && e.leg.kind !== 'spread' && e.leg.kind !== 'total') return;
+      var ev = sweatEventFor(e.leg);
+      if (!ev || seen[ev.id]) return;
+      seen[ev.id] = 1;
+      sweatEnsureGame(ev);
+    });
+  }
+  function sweatClockText(g) {
+    var st = (g && g.status) || {};
+    if (st.state === 'final') return 'FINAL';
+    if (st.state === 'up') return DK.clockLabel(st);
+    var p = Number(st.period) || 1, lg = (g && g.league) || '';
+    if (lg === 'nba' || lg === 'cbb') return p + 'Q' + (st.clock ? ' ' + st.clock : '');
+    if (lg === 'nfl' || lg === 'cfb') return (p <= 4 ? p + 'Q' : 'OT') + (st.clock ? ' ' + st.clock : '');
+    if (lg === 'nhl') return (p <= 3 ? p + 'P' : 'OT') + (st.clock ? ' ' + st.clock : '');
+    if (lg === 'mlb') return 'INN ' + p + (st.clock ? ' ' + st.clock : '');
+    if (lg === 'soccer') return String(st.clock || st.detail || 'LIVE');
+    return String(st.detail || ('P' + p)) + (st.clock ? ' ' + st.clock : '');
+  }
+  function sweatElapsedFrac(g) {
+    var st = (g && g.status) || {};
+    if (st.state === 'final') return 1;
+    if (st.state === 'up') return 0;
+    var lg = (g && g.league) || '';
+    var period = Math.max(1, Number(st.period) || 1);
+    var m = String(st.clock || '').match(/^(\d+):(\d{1,2})/);
+    if (lg === 'soccer') {
+      if (m) return Math.max(0.04, Math.min(1, (Number(m[1]) + Number(m[2]) / 60) / 90));
+      return Math.max(0.04, Math.min(1, period / 2));
+    }
+    if (lg === 'mlb') return Math.max(0.06, Math.min(1, (period - 1 + 0.5) / 9));
+    var periods = (lg === 'nba' || lg === 'cbb' || lg === 'nfl' || lg === 'cfb') ? 4 : lg === 'nhl' ? 3 : 2;
+    var len = (lg === 'nfl' || lg === 'cfb') ? 900 : 720;
+    var within = 0;
+    if (m) {
+      var left = Number(m[1]) * 60 + Number(m[2]);
+      within = Math.max(0, Math.min(1, left / len));
+    }
+    return Math.max(0.06, Math.min(1, (period - 1 + (1 - within)) / periods));
+  }
+  function sweatFindPlayerInBox(g, leg, wantName) {
+    var pid = String(leg.importPlayerId || (leg.dkGame && leg.dkEntityType === 'athlete' ? leg.dkEntityId : '') || leg.playerId || '');
+    var want = propPersonKey(wantName || '');
+    var hit = null;
+    (g.boxPlayers || []).forEach(function (team) {
+      if (hit) return;
+      (team.groups || []).forEach(function (grp) {
+        if (hit) return;
+        (grp.athletes || []).forEach(function (a) {
+          if (hit) return;
+          if (pid && String(a.id) === pid) { hit = { athlete: a, team: team }; return; }
+          if (want && namesMatch(a.name, want)) hit = { athlete: a, team: team };
+        });
+      });
+    });
+    if (hit) return hit;
+    if (want) {
+      var last = want.split(' ').filter(Boolean).pop();
+      if (last && last.length >= 3) {
+        var cands = [], seen = {};
+        (g.boxPlayers || []).forEach(function (team) {
+          (team.groups || []).forEach(function (grp) {
+            (grp.athletes || []).forEach(function (a) {
+              if (a.dnp) return;
+              var parts = propPersonKey(a.name).split(' ');
+              if (parts.indexOf(last) < 0) return;
+              var k = String(a.id || a.name);
+              if (seen[k]) return;
+              seen[k] = 1;
+              cands.push({ athlete: a, team: team });
+            });
+          });
+        });
+        if (cands.length === 1) return cands[0];
+      }
+    }
+    return null;
+  }
+  function sweatLabelHit(lab, want) {
+    var a = String(lab || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    var b = String(want || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    return !!a && !!b && a === b;
+  }
+  function sweatStatValue(p, idx, label, def) {
+    var raw = p && p.stats ? p.stats[idx] : null;
+    if (raw == null) return null;
+    var s = String(raw).trim();
+    if (!s || s === '-' || s === '—') return null;
+    if (def && def.slash === 'second') {
+      var parts = s.split('/');
+      var sec = parts.length > 1 ? parts[1] : s;
+      var sm = String(sec).match(/-?\d+(?:\.\d+)?/);
+      return sm ? Number(sm[0]) : null;
+    }
+    var m = s.match(/-?\d+(?:\.\d+)?/);
+    return m ? Number(m[0]) : null;
+  }
+  function sweatReadStat(groups, athlete, def) {
+    var matches = [];
+    (groups || []).forEach(function (grp) {
+      var athletes = grp.athletes || [];
+      var who = null;
+      for (var i = 0; i < athletes.length; i++) {
+        var a = athletes[i];
+        if ((athlete.id && String(a.id) === String(athlete.id)) || (athlete.name && a.name === athlete.name)) { who = a; break; }
+      }
+      if (!who) return;
+      var gname = String(grp.name || grp.label || '').toLowerCase();
+      var gOk = !def.groups || def.groups.some(function (w) { return gname.indexOf(w) >= 0; });
+      var labels = grp.labels || [];
+      for (var li = 0; li < labels.length; li++) {
+        var lab = String(labels[li] || '');
+        var hit = def.labels.some(function (x) { return sweatLabelHit(lab, x); });
+        if (!hit) continue;
+        var val = sweatStatValue(who, li, lab, def);
+        if (val != null && isFinite(val)) matches.push({ ok: gOk, value: val });
+      }
+    });
+    var good = matches.filter(function (x) { return x.ok; });
+    if (good.length) return good[0].value;
+    return matches.length ? matches[0].value : null;
+  }
+  function sweatStatForAthlete(groups, athlete, def) {
+    if (!def || !athlete) return null;
+    if (def.components) {
+      var total = 0, got = false;
+      def.components.forEach(function (k) {
+        var sub = sweatStatForAthlete(groups, athlete, SWEAT_STAT_DEFS[k]);
+        if (sub != null) { total += sub; got = true; }
+      });
+      return got ? total : null;
+    }
+    if (!def.labels || !def.labels.length) return null;
+    return sweatReadStat(groups, athlete, def);
+  }
+  function sweatLegEntityName(leg) {
+    if (leg.xBook) return leg.xEntityName || leg.emSubject || propEntityFromMarket(leg.market) || '';
+    if (leg.dkGame) {
+      if (leg.dkEntityType === 'athlete' && leg.dkEntityId) {
+        var nm = hubAthleteName(leg.dkGame, leg.dkEntityId);
+        if (nm && !/^Athlete\s/.test(nm)) return nm;
+      }
+      if (leg.emSubject) return leg.emSubject;
+      return propEntityFromMarket(leg.market) || '';
+    }
+    if (leg.propGame && leg.propId) {
+      var p = (state.slipHub.names[leg.propGame] || {})[String(leg.propId)];
+      if (p && p.name) return p.name;
+    }
+    return leg.emSubject || propEntityFromMarket(leg.market) || '';
+  }
+  function sweatLegStatKey(leg) {
+    if (leg.statKey) return leg.statKey;
+    if (leg.xBook) return leg.xCat === 'team' ? 'team_total' : (leg.xStat || xStatKeyFromType(leg.xType || leg.market || ''));
+    if (leg.dkGame) return (leg.dkCat === 'team' || leg.dkEntityType === 'team') ? 'team_total' : xStatKeyFromType(leg.dkType || leg.dkGroupType || leg.market || '');
+    if (leg.kind === 'prop') return xStatKeyFromType(leg.propType || leg.market || '');
+    return '';
+  }
+  function sweatLegSide(leg) {
+    if (leg.side === 'under' || leg.side === 'over') return leg.side;
+    if (leg.xBook) {
+      var xs = xSideKey(leg.xSelLabel || leg.xSel || '');
+      if (xs === 'under' || xs === 'over') return xs;
+    }
+    if (leg.dkGame) {
+      var ds = xSideKey(leg.dkSel || leg.dkLineText || '');
+      if (ds === 'under' || ds === 'over') return ds;
+    }
+    if (leg.propSide === 'under') return 'under';
+    return /\bunder\b/i.test(String(leg.market || '')) ? 'under' : 'over';
+  }
+  function sweatLegLine(leg) {
+    if (leg.line != null && leg.line !== '' && isFinite(Number(leg.line))) return Number(leg.line);
+    if (leg.xLine != null && isFinite(Number(leg.xLine))) return Number(leg.xLine);
+    if (leg.dkLine != null && isFinite(Number(leg.dkLine))) return Number(leg.dkLine);
+    if (leg.propLine != null && isFinite(Number(leg.propLine))) return Number(leg.propLine);
+    var m = String(leg.market || '').match(/(?:Over|Under)\s+(-?\d+(?:\.\d+)?)/i);
+    if (m) return Number(m[1]);
+    m = String(leg.market || '').match(/([+-]\d+(?:\.\d+)?)/);
+    return m ? Number(m[1]) : null;
+  }
+  function sweatTeamAbbrForLeg(leg, ev) {
+    var cand = String(leg.importTeam || leg.team || '').toUpperCase();
+    if (cand && (cand === ev.away.abbr || cand === ev.home.abbr)) return cand;
+    if (leg.dkGame && leg.dkEntityType === 'team' && leg.dkEntityId) {
+      var ab = hubTeamAbbr(ev, leg.dkEntityId);
+      if (ab === ev.away.abbr || ab === ev.home.abbr) return ab;
+    }
+    var nm = leg.xEntityName || leg.emSubject || propEntityFromMarket(leg.market) || '';
+    if (nm) {
+      if (importTeamLike(ev.away, nm)) return ev.away.abbr;
+      if (importTeamLike(ev.home, nm)) return ev.home.abbr;
+    }
+    return '';
+  }
+  function sweatColorsForTeam(league, abbr) {
+    if (DK.teamColorsFor) return DK.teamColorsFor(league, abbr);
+    var fallback = teamColorForAbbr(abbr, league) || '#00f0ff';
+    return { primary: fallback, secondary: '#ffe600' };
+  }
+  function sweatModelFor(entry) {
+    var leg = entry.leg;
+    var ev = sweatEventFor(leg);
+    var model = {
+      entry: entry, leg: leg, ev: ev, eventId: ev ? String(ev.id) : sweatEventId(leg),
+      source: entry.source, ticketId: entry.ticketId,
+      title: leg.market || 'Selection', game: leg.game || (ev ? ev.away.abbr + ' @ ' + ev.home.abbr : ''),
+      league: ev ? ev.league : (leg.importLeague || leg.xLeague || leg.dkLeague || ''),
+      cash: false, frac: 0, barStyle: '', dual: false, primary: '#00f0ff', secondary: '#ffe600',
+      clock: '', progressText: '', paceText: '', status: 'live', statusText: '',
+      sourceLabel: entry.source === 'active' ? 'ACTIVE SLIP' : entry.source === 'tracked' ? 'TRACKED TICKET' : 'SAVED SLIP'
+    };
+    if (!ev) {
+      model.status = 'unavailable';
+      model.statusText = leg.dkFuture ? 'Futures settle after the season' : 'No live game attached to this leg yet';
+      return model;
+    }
+    var colorsAway = sweatColorsForTeam(ev.league, ev.away.abbr);
+    var colorsHome = sweatColorsForTeam(ev.league, ev.home.abbr);
+    model.dualStyle = 'linear-gradient(90deg,' + colorsAway.primary + ' 0%,' + colorsAway.secondary + ' 35%,' + colorsHome.secondary + ' 65%,' + colorsHome.primary + ' 100%)';
+    model.game = ev.away.abbr + ' @ ' + ev.home.abbr;
+    model.clock = sweatClockText(ev);
+    sweatEnsureGame(ev);
+    if (ev.status && ev.status.state === 'up') {
+      model.status = 'pregame';
+      model.progressText = 'Starts ' + DK.clockLabel(ev.status);
+      var tSp = sweatTeamAbbrForLeg(leg, ev);
+      if (leg.kind === 'total') {
+        model.dual = true;
+        model.barStyle = model.dualStyle;
+      } else {
+        var cSp = sweatColorsForTeam(ev.league, tSp || ev.away.abbr);
+        model.primary = cSp.primary; model.secondary = cSp.secondary;
+        model.barStyle = 'linear-gradient(90deg,' + cSp.primary + ',' + cSp.secondary + ')';
+      }
+      return model;
+    }
+    var g = DK.store.games[ev.id] || null;
+    if (!g) {
+      model.status = 'loading';
+      model.statusText = 'Loading live box score…';
+      return model;
+    }
+    var gst = g.status || ev.status || {};
+    var final = gst.state === 'final';
+    model.clock = sweatClockText(g);
+    var elapsed = sweatElapsedFrac(g);
+    var scoreAway = Number((g.away && g.away.score != null) ? g.away.score : (ev.away.score != null ? ev.away.score : 0)) || 0;
+    var scoreHome = Number((g.home && g.home.score != null) ? g.home.score : (ev.home.score != null ? ev.home.score : 0)) || 0;
+    var league = g.league || ev.league;
+    var isMain = leg.kind === 'ml' || leg.kind === 'spread' || leg.kind === 'total';
+
+    if (isMain) {
+      if (leg.kind === 'total') {
+        var tline = sweatLegLine(leg), tside = leg.side === 'under' ? 'under' : 'over';
+        var totalNow = scoreAway + scoreHome;
+        model.dual = true;
+        model.barStyle = model.dualStyle;
+        model.status = final ? 'final' : 'live';
+        model.progressText = totalNow + ' / ' + sweatLineText(tline) + ' ' + sweatTeamUnit(league) + ' total';
+        model.frac = tline && tline > 0 ? Math.max(0, Math.min(1, totalNow / tline)) : 0;
+        var tpace = !final && elapsed > 0 ? totalNow / elapsed : null;
+        model.paceText = tpace != null && isFinite(tpace) ? 'Pace: ' + (Math.round(tpace * 10) / 10).toFixed(1) : '';
+        model.cash = tline != null && (tside === 'under' ? (final && totalNow < tline) : (totalNow > tline));
+        if (final && tline != null && tline > 0 && tside === 'over' && totalNow > tline) model.frac = 1;
+        if (final && tline != null && tline > 0 && tside === 'under' && totalNow < tline) model.frac = 1;
+        return model;
+      }
+      var teamAbbr = sweatTeamAbbrForLeg(leg, ev);
+      if (!teamAbbr) {
+        var partsKey = String(leg.key || '').split(':');
+        var sidePart = partsKey[partsKey.length - 1];
+        if (sidePart === 'away' || sidePart === 'home') teamAbbr = sidePart === 'away' ? ev.away.abbr : ev.home.abbr;
+      }
+      if (!teamAbbr) {
+        model.status = 'unavailable';
+        model.statusText = 'Could not match this team to the box score.';
+        return model;
+      }
+      var isAway = teamAbbr === ev.away.abbr;
+      var scoreTeam = isAway ? scoreAway : scoreHome;
+      var scoreOpp = isAway ? scoreHome : scoreAway;
+      var margin = scoreTeam - scoreOpp;
+      var tcolors = sweatColorsForTeam(league, teamAbbr);
+      model.primary = tcolors.primary; model.secondary = tcolors.secondary;
+      model.barStyle = 'linear-gradient(90deg,' + tcolors.primary + ',' + tcolors.secondary + ')';
+      model.status = final ? 'final' : 'live';
+      if (leg.kind === 'spread') {
+        var sline = sweatLegLine(leg);
+        var coverScore = sline != null ? margin + sline : margin;
+        model.progressText = teamAbbr + ' ' + scoreTeam + ' - ' + scoreOpp +
+          (sline != null ? ' · line ' + oddsLine(sline) : '');
+        model.frac = sline == null ? Math.max(0.04, Math.min(1, 0.5 + margin / 20))
+          : Math.max(0.04, Math.min(1, 0.5 + coverScore / 14));
+        if (final) model.frac = coverScore > 0 ? 1 : (coverScore === 0 ? 0.5 : 0.04);
+        model.cash = final && sline != null && coverScore > 0;
+        return model;
+      }
+      model.progressText = teamAbbr + ' ' + scoreTeam + ' - ' + scoreOpp;
+      model.frac = final ? (margin > 0 ? 1 : 0.04) : Math.max(0.04, Math.min(1, 0.5 + margin / 20));
+      model.cash = final && margin > 0;
+      return model;
+    }
+
+    var statKey = sweatLegStatKey(leg);
+    if (statKey === 'team_total') {
+      var ttAbbr = sweatTeamAbbrForLeg(leg, ev);
+      if (!ttAbbr) {
+        model.status = 'unavailable';
+        model.statusText = 'Could not match this team to the box score.';
+        return model;
+      }
+      var ttIsAway = ttAbbr === ev.away.abbr;
+      var ttScore = ttIsAway ? scoreAway : scoreHome;
+      var ttLine = sweatLegLine(leg);
+      var ttSide = sweatLegSide(leg);
+      var ttColors = sweatColorsForTeam(league, ttAbbr);
+      model.primary = ttColors.primary; model.secondary = ttColors.secondary;
+      model.barStyle = 'linear-gradient(90deg,' + ttColors.primary + ',' + ttColors.secondary + ')';
+      model.status = final ? 'final' : 'live';
+      model.progressText = ttAbbr + ' ' + ttScore + ' / ' + sweatLineText(ttLine) + ' ' + sweatTeamUnit(league);
+      model.frac = ttLine && ttLine > 0 ? Math.max(0, Math.min(1, ttScore / ttLine)) : 0;
+      var ttPace = !final && elapsed > 0 ? ttScore / elapsed : null;
+      model.paceText = ttPace != null && isFinite(ttPace) ? 'Pace: ' + (Math.round(ttPace * 10) / 10).toFixed(1) : '';
+      model.cash = ttLine != null && (ttSide === 'under' ? (final && ttScore < ttLine) : (ttScore > ttLine));
+      return model;
+    }
+
+    var wantName = sweatLegEntityName(leg);
+    var found = sweatFindPlayerInBox(g, leg, wantName);
+    if (!found) {
+      model.status = 'waiting';
+      model.statusText = final ? 'Player did not appear in this box score.' : 'Waiting for this player in the live box score…';
+      return model;
+    }
+    var teamAbbrP = (found.team.team && found.team.team.abbr) || '';
+    var pColors = sweatColorsForTeam(league, teamAbbrP || ev.away.abbr);
+    model.primary = pColors.primary; model.secondary = pColors.secondary;
+    model.barStyle = 'linear-gradient(90deg,' + pColors.primary + ',' + pColors.secondary + ')';
+    var def = SWEAT_STAT_DEFS[statKey];
+    if (!def) {
+      var ab = String(leg.statAbbr || statKey || '').toUpperCase();
+      def = ab ? { abbr: ab, labels: [ab] } : null;
+    }
+    var current = sweatStatForAthlete(found.team.groups || [], found.athlete, def);
+    if (current == null) current = sweatStatForAthlete((g.boxPlayers || []).reduce(function (acc, t) { return acc.concat(t.groups || []); }, []), found.athlete, def);
+    if (current == null) {
+      if (final || found.athlete.dnp) current = 0;
+      else {
+        model.status = 'waiting';
+        model.statusText = 'Waiting for this stat in the live box score…';
+        return model;
+      }
+    }
+    var uLine = sweatLegLine(leg);
+    var uSide = sweatLegSide(leg);
+    var milestone = !!(leg.milestone || leg.importMilestone || leg.dkCat === 'milestones' || leg.dkFmt === 'milestone' || leg.xCat === 'milestones' || leg.xFmt === 'milestone');
+    var unit = (def && def.abbr) || leg.statAbbr || 'STAT';
+    model.status = final ? 'final' : 'live';
+    model.progressText = current + ' / ' + sweatLineText(uLine) + (milestone ? '+' : '') + ' ' + unit;
+    model.frac = uLine && uLine > 0 ? Math.max(0, Math.min(1, current / uLine)) : (milestone ? 1 : 0);
+    var uPace = !final && elapsed > 0 ? current / elapsed : null;
+    model.paceText = uPace != null && isFinite(uPace) ? 'Pace: ' + (Math.round(uPace * 10) / 10).toFixed(1) : '';
+    if (uLine != null) {
+      if (uSide === 'under') model.cash = final && current < uLine;
+      else model.cash = milestone ? current >= uLine : current > uLine;
+    }
+    if (model.cash && model.frac < 1) model.frac = 1;
+    return model;
+  }
+  function sweatModels(entries) {
+    return (entries || []).map(sweatModelFor);
+  }
+  function sweatCardHTML(m) {
+    var barBg = m.dual ? m.dualStyle : (m.barStyle || 'linear-gradient(90deg,' + m.primary + ',' + m.secondary + ')');
+    var html = '<div class="sw-card' + (m.cash ? ' sw-card-cashed' : '') + '">' +
+      '<div class="sw-head"><div class="sw-title">' + esc(m.title) + '</div><div class="sw-badges">' +
+        '<span class="sw-src">' + esc(m.sourceLabel) + '</span>' +
+        (m.cash ? '<span class="sw-cashed">CASHED</span>' : '') +
+      '</div></div>' +
+      '<div class="sw-sub">' + esc(m.game) + (m.clock ? ' · <span class="sw-clock">' + esc(m.clock) + '</span>' : '') + '</div>';
+    if (m.progressText) {
+      html += '<div class="sw-prog-row"><span class="sw-prog">' + esc(m.progressText) + '</span>' +
+        (m.paceText ? '<span class="sw-pace">' + esc(m.paceText) + '</span>' : '') + '</div>';
+    }
+    html += '<div class="sw-bar"><i style="width:' + Math.round(Math.max(0, Math.min(1, m.frac)) * 100) + '%;background:' + esc(barBg) + '"></i></div>';
+    if (m.statusText) html += '<div class="sw-note">' + esc(m.statusText) + '</div>';
+    if (m.source === 'tracked' && m.ticketId) {
+      html += '<button class="sw-remove" type="button" data-action="slip-track-remove" data-id="' + esc(m.ticketId) + '" aria-label="Stop tracking this ticket">✕</button>';
+    }
+    return html + '</div>';
+  }
+  function sweatViewHTML() {
+    var all = sweatEntryList();
+    var focus = String(state.slipDrawer.sweatFocus || '');
+    var entries = focus ? all.filter(function (e) { return sweatEventId(e.leg) === focus; }) : all;
+    var models = sweatModels(entries);
+    var focusEv = focus ? (emFindEvent(focus) || DK.findEvent(focus)) : null;
+    var html = '<div class="sw-wrap">' +
+      '<div class="sw-top">' +
+        '<div class="sw-top-k">🔥 LIVE SWEAT</div>' +
+        '<p class="sw-intro">Tracking ' + all.length + ' leg' + (all.length === 1 ? '' : 's') + ' across active, saved and tracked tickets. Bars use each club\'s primary and secondary colors; game totals blend away to home.</p>' +
+        (state.slip.legs.length ? '<button class="btn sm primary sw-track-btn" type="button" data-action="slip-track-active">TRACK ACTIVE TICKET</button>' : '') +
+      '</div>';
+    if (focus) {
+      html += '<div class="sw-focus"><span>GAME · ' + esc(focusEv ? (focusEv.away.abbr + ' @ ' + focusEv.home.abbr) : focus) + '</span>' +
+        '<button class="btn sm" type="button" data-action="slip-sweat-all">ALL GAMES</button></div>';
+    }
+    if (!models.length) {
+      html += '<div class="sw-empty">' + (focus
+        ? 'No tracked legs for this game yet.'
+        : 'No tracked legs yet. Add a leg to your slip, or track your active ticket, and its live progress will appear here.') + '</div>';
+    } else {
+      html += '<div class="sw-list">' + models.map(sweatCardHTML).join('') + '</div>';
+    }
+    html += '<p class="sw-foot-note">Live stats refresh from the box score feed while games are in progress. CASHED marks a cleared threshold; pushes and under legs settle at final. DegenKings takes no wagers.</p>' +
+      '</div>';
+    return html;
+  }
+  function sweatGameStripHTML(ev) {
+    if (!ev || !ev.status || ev.status.state !== 'live') return '';
+    var entries = sweatEntryList().filter(function (e) { return sweatEventId(e.leg) === String(ev.id); });
+    var models = sweatModels(entries);
+    var n = models.length;
+    var items = models.slice(0, 3).map(function (m) {
+      var barBg = m.dual ? m.dualStyle : (m.barStyle || 'linear-gradient(90deg,' + m.primary + ',' + m.secondary + ')');
+      return '<div class="gc-sw-item' + (m.cash ? ' cash' : '') + '">' +
+        '<div class="gc-sw-top"><span class="gc-sw-name">' + esc(m.title) + '</span>' + (m.cash ? '<em>CASHED</em>' : '') + '</div>' +
+        '<div class="gc-sw-prog"><span>' + esc(m.progressText || m.statusText || '') + '</span>' + (m.paceText ? '<em>' + esc(m.paceText) + '</em>' : '') + '</div>' +
+        '<div class="gc-sw-bar"><i style="width:' + Math.round(Math.max(0, Math.min(1, m.frac)) * 100) + '%;background:' + esc(barBg) + '"></i></div>' +
+      '</div>';
+    }).join('');
+    return '<div class="gc-sweat">' +
+      (items ? '<div class="gc-sweat-head"><span>🔥 LIVE SWEAT</span><span>' + (n > 3 ? '3 of ' + n + ' legs' : n + (n === 1 ? ' leg' : ' legs')) + '</span></div>' +
+        '<div class="gc-sweat-list">' + items + '</div>' : '') +
+      '<button class="btn sm gc-sweat-btn" type="button" data-action="open-live-sweat" data-game="' + esc(ev.id) + '">🔥 LIVE SWEAT' + (n ? ' · ' + n : '') + '</button>' +
     '</div>';
   }
 
@@ -4403,15 +5767,29 @@
     var legs = state.slip.legs;
     var stake = state.slip.stake == null ? 100 : Number(state.slip.stake);
     var bk = bookOf(state.book);
+    var view = state.slipDrawer.view === 'import' || state.slipDrawer.view === 'sweat' ? state.slipDrawer.view : 'slip';
     var head = '<div class="sd-head">' +
       '<button class="sd-btn" type="button" data-action="slip-drawer-min" aria-label="Slide bet slip away">›</button>' +
       '<div class="sd-title"><div class="sd-k">BET SLIP</div>' +
         '<div class="sd-t">' + legs.length + (legs.length === 1 ? ' leg' : ' legs') + '</div>' +
         '<div class="sd-sub">' + esc(bk.name) + (state.book === 'dk' ? ' · live prices' : (state.book === 'fd' ? ' · live + est' : ' · DK legs live')) + '</div></div>' +
+      '<button class="sd-btn sd-tool' + (view === 'import' ? ' on' : '') + '" type="button" data-action="slip-drawer-view" data-v="import" aria-label="Import or Convert Slip" title="Import / Convert Slip">🔗</button>' +
+      '<button class="sd-btn sd-tool' + (view === 'sweat' ? ' on' : '') + '" type="button" data-action="slip-drawer-view" data-v="sweat" aria-label="Live Sweat" title="Live Sweat">🔥</button>' +
       '<button class="sd-btn sd-x" type="button" data-action="slip-drawer-x" aria-label="Clear bet slip">✕</button>' +
     '</div>';
+    var tabbar = '<div class="sd-tabs" role="tablist" aria-label="Bet slip views">' +
+      '<button class="sd-tab' + (view === 'slip' ? ' active' : '') + '" type="button" role="tab" aria-selected="' + (view === 'slip' ? 'true' : 'false') + '" data-action="slip-drawer-view" data-v="slip">BET SLIP' + (legs.length ? ' <b>' + legs.length + '</b>' : '') + '</button>' +
+      '<button class="sd-tab' + (view === 'import' ? ' active' : '') + '" type="button" role="tab" aria-selected="' + (view === 'import' ? 'true' : 'false') + '" data-action="slip-drawer-view" data-v="import">🔗 IMPORT</button>' +
+      '<button class="sd-tab' + (view === 'sweat' ? ' active' : '') + '" type="button" role="tab" aria-selected="' + (view === 'sweat' ? 'true' : 'false') + '" data-action="slip-drawer-view" data-v="sweat">🔥 SWEAT</button>' +
+    '</div>';
+    if (view === 'import') {
+      return head + '<div class="sd-body" id="slipDrawerBody">' + tabbar + importViewHTML() + '</div>';
+    }
+    if (view === 'sweat') {
+      return head + '<div class="sd-body" id="slipDrawerBody">' + tabbar + sweatViewHTML() + '</div>';
+    }
     if (!legs.length) {
-      return head + '<div class="sd-body" id="slipDrawerBody"><div class="sd-empty">' +
+      return head + '<div class="sd-body" id="slipDrawerBody">' + tabbar + '<div class="sd-empty">' +
           '<div class="sd-empty-k">NO PICKS YET</div>' +
           '<p>Tap any odds to add a leg. Your picks stay here while you move around the app.</p>' +
           '<button class="btn sm" type="button" data-action="slip-goto-hub">OPEN SLIP HUB</button>' +
@@ -4503,7 +5881,7 @@
       '</div>' +
       '<button class="btn wide primary" type="button" data-action="slip-tail">TAIL ON ' + esc(bk.short) + '</button>' +
       '<p class="sd-foot-note">Legs are copied and your book opens. DegenKings takes no wagers.</p>';
-    return head + '<div class="sd-body" id="slipDrawerBody">' + body + '</div>' +
+    return head + '<div class="sd-body" id="slipDrawerBody">' + tabbar + body + '</div>' +
       '<div class="sd-foot">' + foot + '</div>';
   }
 
@@ -4702,6 +6080,7 @@
     var open = !!state.slipDrawer.open;
     var legs = state.slip.legs;
     ensureBookOdds();
+    sweatEnsureAll();
     var html = slipDrawerHTML();
     /* Keep the drawer scroll where the reader left it while prices tick. */
     var bodyEl = document.getElementById('slipDrawerBody');
@@ -15835,6 +17214,113 @@
         hubTick();
         renderSlipDrawer();
         break;
+      case 'slip-drawer-view': {
+        var nv = v === 'import' || v === 'sweat' ? v : 'slip';
+        state.slipDrawer.open = true;
+        state.slipDrawer.clearOpen = false;
+        state.slipDrawer.view = nv;
+        if (nv !== 'sweat') state.slipDrawer.sweatFocus = '';
+        if (nv === 'sweat') { hubTick(); sweatEnsureAll(); }
+        renderSlipDrawer();
+        var nvBody = document.getElementById('slipDrawerBody');
+        if (nvBody) nvBody.scrollTop = 0;
+        break;
+      }
+      case 'open-live-sweat': {
+        state.slipDrawer.open = true;
+        state.slipDrawer.clearOpen = false;
+        state.slipDrawer.view = 'sweat';
+        state.slipDrawer.sweatFocus = el.dataset.game || '';
+        hubTick();
+        sweatEnsureAll();
+        renderSlipDrawer();
+        var swBody = document.getElementById('slipDrawerBody');
+        if (swBody) swBody.scrollTop = 0;
+        break;
+      }
+      case 'slip-sweat-all':
+        state.slipDrawer.sweatFocus = '';
+        renderSlipDrawer();
+        var saBody = document.getElementById('slipDrawerBody');
+        if (saBody) saBody.scrollTop = 0;
+        break;
+      case 'slip-import-convert':
+        convertSlipImport();
+        break;
+      case 'slip-import-clear':
+        state.slipDrawer.importToken++;
+        state.slipDrawer.importText = '';
+        state.slipDrawer.importResult = null;
+        state.slipDrawer.importError = '';
+        state.slipDrawer.importBusy = false;
+        renderSlipDrawer();
+        var icBody = document.getElementById('slipDrawerBody');
+        if (icBody) icBody.scrollTop = 0;
+        break;
+      case 'slip-import-merge': {
+        var mergeRes = state.slipDrawer.importResult;
+        if (!mergeRes || !mergeRes.mergeLegs || !mergeRes.mergeLegs.length) { toast('No converted legs to merge'); break; }
+        var mergeSnap = slipSnapshot();
+        var mergeOut = mergeSmartPicks(mergeRes.mergeLegs);
+        state.slipDrawer.view = 'slip';
+        state.slipDrawer.sweatFocus = '';
+        render();
+        refreshAddSheets();
+        renderSlipDrawer();
+        var mgBody = document.getElementById('slipDrawerBody');
+        if (mgBody) mgBody.scrollTop = 0;
+        hubTick();
+        if (mergeOut.conflict) toast('Same market already on the slip — choose Swap or Keep Existing');
+        else if (mergeOut.added) showSlipUndoToast('Merged ' + mergeOut.added + ' converted leg' + (mergeOut.added === 1 ? '' : 's'), mergeSnap);
+        else toast('Those converted legs are already on your slip');
+        break;
+      }
+      case 'slip-import-tail': {
+        var tailRes = state.slipDrawer.importResult;
+        if (!tailRes || !tailRes.mergeLegs || !tailRes.mergeLegs.length) { toast('No converted legs to tail'); break; }
+        var tailSnap = slipSnapshot();
+        state.slip.legs = copyLegs(tailRes.mergeLegs);
+        state.slipDrawer.conflict = null;
+        state.slipDrawer.view = 'slip';
+        state.slipDrawer.sweatFocus = '';
+        persistSlip();
+        render();
+        refreshAddSheets();
+        hubTick();
+        showSlipUndoToast('Converted slip loaded · ' + tailRes.mergeLegs.length + (tailRes.mergeLegs.length === 1 ? ' leg' : ' legs'), tailSnap);
+        renderSlipDrawer();
+        break;
+      }
+      case 'slip-track-active': {
+        var trLegs = copyLegs(state.slip.legs);
+        if (!trLegs.length) { toast('Add a leg first'); break; }
+        var trStake = savedSlipStake(state.slip);
+        var trSig = savedSlipSignature(trLegs, trStake);
+        var trExists = state.trackedTickets.some(function (t) { return savedSlipSignature(t.legs, savedSlipStake(t)) === trSig; });
+        if (trExists) { toast('This ticket is already tracked for Live Sweat'); break; }
+        var trTicket = {
+          id: 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+          at: Date.now(), stake: trStake, legs: stampLegStarts(trLegs)
+        };
+        var trNext = [trTicket].concat(state.trackedTickets).slice(0, 12);
+        if (!persistTrackedTickets(trNext)) { toast('Could not track this ticket. Device storage is full.'); break; }
+        state.trackedTickets = trNext;
+        render();
+        renderSlipDrawer();
+        toast('Tracking active ticket · ' + trLegs.length + (trLegs.length === 1 ? ' leg' : ' legs'));
+        break;
+      }
+      case 'slip-track-remove': {
+        var trId = el.dataset.id;
+        var trList = state.trackedTickets.filter(function (t) { return String(t.id) !== String(trId); });
+        if (trList.length === state.trackedTickets.length) break;
+        persistTrackedTickets(trList);
+        state.trackedTickets = trList;
+        render();
+        renderSlipDrawer();
+        toast('Stopped tracking ticket');
+        break;
+      }
       case 'slip-drawer-min':
         state.slipDrawer.open = false;
         state.slipDrawer.clearOpen = false;
@@ -15997,6 +17483,7 @@
       }
       return;
     }
+    if (e.target && e.target.id === 'slipImportText') { state.slipDrawer.importText = e.target.value; return; }
     if (e.target && e.target.id === 'statsSearch') state.stats.q = e.target.value;
     if (e.target && e.target.id === 'dkMarketSearch' && state.sheet && state.sheet.type === 'dkmarkets') {
       state.sheet.q = e.target.value;
@@ -16238,6 +17725,7 @@
         renderGameSheet(true);
       }
       if (state.tab === 'today' || state.tab === 'sports') softRender();
+      renderSlipDrawer();
       return;
     }
     if (evt === 'game-error' && payload) {

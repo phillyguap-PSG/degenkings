@@ -2,6 +2,131 @@
    Talks to the local /api endpoints, which proxy the public ESPN feeds.
    Everything here is plain ES5-style JS so it runs in the preview webview. */
 
+/* v137: franchise primary and secondary colors for NBA and NFL clubs. Live
+   Sweat uses both colors in each progress bar. Dark navy and black shades are
+   lifted at render time so every bar stays readable on #0a0c10 obsidian. */
+var TEAM_COLORS = {
+  nba: {
+    ATL: ['#e03a3e', '#c1d32f'], BKN: ['#000000', '#ffffff'], BOS: ['#007a33', '#ba9653'],
+    CHA: ['#1d1160', '#00788c'], CHI: ['#ce1141', '#000000'], CLE: ['#860038', '#041e42'],
+    DAL: ['#00538c', '#b8c4ca'], DEN: ['#0e2240', '#fec524'], DET: ['#c8102e', '#1d42ba'],
+    GS: ['#1d428a', '#ffc72c'], HOU: ['#ce1141', '#000000'], IND: ['#002d62', '#fdbb30'],
+    LAC: ['#c8102e', '#1d428a'], LAL: ['#552583', '#fdb927'], MEM: ['#5d76a9', '#12173f'],
+    MIA: ['#98002e', '#f9a01b'], MIL: ['#00471b', '#eee1c6'], MIN: ['#0c2340', '#78be20'],
+    NO: ['#0c2340', '#c8102e'], NY: ['#006bb6', '#f58426'], OKC: ['#007ac1', '#ef3b24'],
+    ORL: ['#0077c0', '#c4ced4'], PHI: ['#006bb6', '#ed174c'], PHX: ['#1d1160', '#e56020'],
+    POR: ['#e03a3e', '#000000'], SAC: ['#5a2d81', '#63727a'], SA: ['#c4ced4', '#000000'],
+    TOR: ['#ce1141', '#000000'], UTA: ['#002b5c', '#f9a01b'], WSH: ['#002b5c', '#e31837']
+  },
+  nfl: {
+    ARI: ['#97233f', '#000000'], ATL: ['#a71930', '#000000'], BAL: ['#241773', '#9e7c0c'],
+    BUF: ['#00338d', '#c60c30'], CAR: ['#0085ca', '#101820'], CHI: ['#0b162a', '#c83803'],
+    CIN: ['#fb4f14', '#000000'], CLE: ['#311d00', '#ff3c00'], DAL: ['#003594', '#869397'],
+    DEN: ['#fb4f14', '#002244'], DET: ['#0076b6', '#b0b7bc'], GB: ['#203731', '#ffb612'],
+    HOU: ['#03202f', '#a71930'], IND: ['#002c5f', '#a2aaad'], JAX: ['#006778', '#d7a22a'],
+    KC: ['#e31837', '#ffb81c'], LAC: ['#0080c6', '#ffc20e'], LAR: ['#003594', '#ffa300'],
+    LV: ['#000000', '#a5acaf'], MIA: ['#008e97', '#fc4c02'], MIN: ['#4f2683', '#ffc62f'],
+    NE: ['#002244', '#c60c30'], NO: ['#101820', '#d3bc8d'], NYG: ['#0b2265', '#a71930'],
+    NYJ: ['#125740', '#000000'], PHI: ['#004c54', '#a5acaf'], PIT: ['#101820', '#ffb612'],
+    SEA: ['#002244', '#69be28'], SF: ['#aa0000', '#b3995d'], TB: ['#d50a0a', '#34302b'],
+    TEN: ['#0c2340', '#4b92db'], WSH: ['#5a1414', '#ffb612']
+  }
+};
+
+var DK_TEAM_ALIASES = { GSW: 'GS', GS: 'GS', NYK: 'NY', BKN: 'BKN', NOP: 'NO', SAS: 'SA', UTAH: 'UTA', WAS: 'WSH', LAR: 'LAR', LA: 'LAC' };
+
+function dkTeamHexRgb(hex) {
+  var h = String(hex || '').replace('#', '');
+  if (h.length === 3) h = h.charAt(0) + h.charAt(0) + h.charAt(1) + h.charAt(1) + h.charAt(2) + h.charAt(2);
+  if (!/^[0-9a-f]{6}$/i.test(h)) return null;
+  return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+}
+function dkTeamRgbHex(rgb) {
+  return '#' + rgb.map(function (v) {
+    var n = Math.max(0, Math.min(255, Math.round(v)));
+    return (n < 16 ? '0' : '') + n.toString(16);
+  }).join('');
+}
+function dkTeamRelLum(rgb) {
+  if (!rgb) return 0;
+  function lin(v) { v = v / 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }
+  return 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2]);
+}
+function dkTeamRgbToHsl(rgb) {
+  var r = rgb[0] / 255, g = rgb[1] / 255, b = rgb[2] / 255;
+  var max = Math.max(r, g, b), min = Math.min(r, g, b);
+  var h = 0, s = 0, l = (max + min) / 2;
+  var d = max - min;
+  if (d) {
+    s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+    else if (max === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h /= 6;
+  }
+  return [h, s, l];
+}
+function dkTeamHslToRgb(h, s, l) {
+  function hue(p, q, t) {
+    if (t < 0) t += 1; if (t > 1) t -= 1;
+    if (t < 1 / 6) return p + (q - p) * 6 * t;
+    if (t < 1 / 2) return q;
+    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+    return p;
+  }
+  if (!s) return [l * 255, l * 255, l * 255];
+  var q = l < 0.5 ? l * (1 + s) : l + s - l * s, p = 2 * l - q;
+  return [hue(p, q, h + 1 / 3) * 255, hue(p, q, h) * 255, hue(p, q, h - 1 / 3) * 255];
+}
+/* Lift a dark team color toward a readable luminance while keeping its hue.
+   Near-black primary colors fall back to the club secondary so the bar does
+   not read as a flat grey line on the obsidian surface. */
+function dkClampTeamColor(hex, fallbackHex, minLum) {
+  var floor = minLum == null ? 0.16 : minLum;
+  var rgb = dkTeamHexRgb(hex);
+  if (!rgb) rgb = [0, 240, 255];
+  var fb = dkTeamHexRgb(fallbackHex);
+  if (dkTeamRelLum(rgb) < 0.012 && fb && dkTeamRelLum(fb) > 0.08) rgb = fb;
+  if (dkTeamRelLum(rgb) >= floor) return dkTeamRgbHex(rgb);
+  var hsl = dkTeamRgbToHsl(rgb);
+  var sat = hsl[1];
+  if (sat < 0.18 && fb && dkTeamRelLum(fb) > 0.08) {
+    var fh = dkTeamRgbToHsl(fb);
+    hsl = [fh[0], fh[1], Math.max(fh[2], floor)];
+  } else if (sat < 0.12) {
+    sat = 0.35;
+  }
+  var l = hsl[2];
+  var out = rgb;
+  while (l < 0.78) {
+    l += 0.02;
+    out = dkTeamHslToRgb(hsl[0], sat, l);
+    if (dkTeamRelLum(out) >= floor) break;
+  }
+  if (dkTeamRelLum(out) < floor) {
+    var mix = 1;
+    for (var i = 0; i < 16; i++) {
+      mix = i / 15;
+      out = rgb.map(function (v) { return v + (255 - v) * mix; });
+      if (dkTeamRelLum(out) >= floor) break;
+    }
+  }
+  return dkTeamRgbHex(out);
+}
+function teamColorsFor(league, abbr) {
+  var lg = String(league || '').toLowerCase();
+  var key = String(abbr || '').toUpperCase();
+  key = DK_TEAM_ALIASES[key] || key;
+  var pair = (lg === 'nba' || lg === 'nfl') && TEAM_COLORS[lg] && TEAM_COLORS[lg][key];
+  if (!pair) {
+    pair = (TEAM_COLORS.nba && TEAM_COLORS.nba[key]) || (TEAM_COLORS.nfl && TEAM_COLORS.nfl[key]) || null;
+  }
+  if (!pair) return { primary: '#00f0ff', secondary: '#ffe600' };
+  var primary = dkClampTeamColor(pair[0], pair[1], 0.16);
+  var secondary = dkClampTeamColor(pair[1], pair[0], 0.09);
+  return { primary: primary, secondary: secondary };
+}
+
 var DK = (function () {
   'use strict';
 
@@ -543,6 +668,9 @@ var DK = (function () {
     spreadText: spreadText,
     clockLabel: clockLabel,
     relative: relative,
-    LEAGUE_IDS: LEAGUE_IDS
+    LEAGUE_IDS: LEAGUE_IDS,
+    TEAM_COLORS: TEAM_COLORS,
+    teamColorsFor: teamColorsFor,
+    clampTeamColor: dkClampTeamColor
   };
 })();

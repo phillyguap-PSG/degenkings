@@ -658,6 +658,339 @@ var PROPS = (function () {
     };
   }
 
+  /* v137: deterministic local slip parser for the cross-book converter.
+     It reads raw slip text or the leg text carried inside a FanDuel,
+     DraftKings, Caesars or Novig share URL. No network call and no random
+     value is used, so the same input always returns the same parsed legs. */
+  var IMPORT_STATS = [
+    { key: 'pra', abbr: 'PRA', label: 'PTS + REB + AST', src: '\\b(?:pra|pts\\s*\\+\\s*reb\\s*\\+\\s*ast|points\\s*(?:\\+|and|\\/)\\s*rebounds\\s*(?:\\+|and|\\/)\\s*assists)\\b' },
+    { key: 'steals_blocks', abbr: 'STL+BLK', label: 'Steals + Blocks', src: '\\b(?:stl\\s*\\+\\s*blk|steals?\\s*(?:\\+|and)\\s*blocks?)\\b' },
+    { key: 'pr', abbr: 'PR', label: 'PTS + REB', src: '\\b(?:p\\s*\\+\\s*r|pr|pts\\s*\\+\\s*reb|points\\s*(?:\\+|and|\\/)\\s*rebounds)\\b' },
+    { key: 'pa', abbr: 'PA', label: 'PTS + AST', src: '\\b(?:p\\s*\\+\\s*a|pa|pts\\s*\\+\\s*ast|points\\s*(?:\\+|and|\\/)\\s*assists)\\b' },
+    { key: 'ra', abbr: 'RA', label: 'REB + AST', src: '\\b(?:a\\s*\\+\\s*r|r\\s*\\+\\s*a|ra|reb\\s*\\+\\s*ast|rebounds\\s*(?:\\+|and|\\/)\\s*assists)\\b' },
+    { key: 'pass_rush_yards', abbr: 'PASS+RUSH', label: 'Pass + Rush Yards', src: '\\b(?:passing\\s*(?:\\+|and)\\s*rushing\\s*yards?|pass\\s*\\+\\s*rush\\s*yards?)\\b' },
+    { key: 'rush_rec_yards', abbr: 'RUSH+REC', label: 'Rush + Rec Yards', src: '\\b(?:rushing\\s*(?:\\+|and)\\s*receiving\\s*yards?|rush\\s*\\+\\s*rec\\s*yards?)\\b' },
+    { key: 'passing_yards', abbr: 'PYDS', label: 'Pass Yards', src: '\\b(?:passing\\s*yards?|pass\\s*yards?|passing\\s*yds|pass\\s*yds|pyds)\\b' },
+    { key: 'passing_tds', abbr: 'PTD', label: 'Pass TDs', src: '\\b(?:passing\\s*(?:touchdowns?|tds?)|pass\\s*(?:touchdowns?|tds?)|ptd)\\b' },
+    { key: 'rushing_yards', abbr: 'RYDS', label: 'Rush Yards', src: '\\b(?:rushing\\s*yards?|rush\\s*yards?|rushing\\s*yds|rush\\s*yds|ryds)\\b' },
+    { key: 'rushing_tds', abbr: 'RTD', label: 'Rush TDs', src: '\\b(?:rushing\\s*(?:touchdowns?|tds?)|rush\\s*(?:touchdowns?|tds?)|rtd)\\b' },
+    { key: 'receiving_yards', abbr: 'RECYDS', label: 'Rec Yards', src: '\\b(?:receiving\\s*yards?|rec\\s*yards?|receiving\\s*yds|rec\\s*yds|recyds)\\b' },
+    { key: 'receiving_tds', abbr: 'RETD', label: 'Rec TDs', src: '\\b(?:receiving\\s*(?:touchdowns?|tds?)|rec\\s*(?:touchdowns?|tds?))\\b' },
+    { key: 'receptions', abbr: 'REC', label: 'Receptions', src: '\\b(?:receptions?|recs?|rec)\\b' },
+    { key: 'rushing_attempts', abbr: 'CAR', label: 'Carries', src: '\\b(?:rushing\\s*attempts?|carries|carry|car)\\b' },
+    { key: 'interceptions', abbr: 'INT', label: 'Interceptions', src: '\\b(?:interceptions?\\s*thrown|interceptions?|ints?)\\b' },
+    { key: 'completions', abbr: 'CMP', label: 'Completions', src: '\\b(?:passing\\s*completions?|completions?|cmp)\\b' },
+    { key: 'anytime_td', abbr: 'TD', label: 'Anytime TD', src: '\\b(?:anytime\\s*(?:touchdown|td)(?:\\s*scorer)?|atd)\\b' },
+    { key: 'touchdowns', abbr: 'TD', label: 'Touchdowns', src: '\\b(?:touchdowns?|tds?)\\b' },
+    { key: 'threes', abbr: '3PM', label: 'Threes', src: '\\b(?:3pm|3ptm|3pt|3\\s*-?\\s*point(?:er)?s?|three\\s*-?\\s*point(?:er)?s?|threes?)\\b' },
+    { key: 'points', abbr: 'PTS', label: 'Points', src: '\\b(?:points?|pts)\\b' },
+    { key: 'rebounds', abbr: 'REB', label: 'Rebounds', src: '\\b(?:rebounds?|rebs?|reb)\\b' },
+    { key: 'assists', abbr: 'AST', label: 'Assists', src: '\\b(?:assists?|asts?|ast)\\b' },
+    { key: 'steals', abbr: 'STL', label: 'Steals', src: '\\b(?:steals?|stls?|stl)\\b' },
+    { key: 'blocks', abbr: 'BLK', label: 'Blocks', src: '\\b(?:blocks?|blks?|blk)\\b' },
+    { key: 'turnovers', abbr: 'TO', label: 'Turnovers', src: '\\b(?:turnovers?|tov)\\b' },
+    { key: 'sacks', abbr: 'SACK', label: 'Sacks', src: '\\b(?:sacks?|sck)\\b' },
+    { key: 'tackles', abbr: 'TKL', label: 'Tackles', src: '\\b(?:tackles?|tkls?|tkl)\\b' },
+    { key: 'shots_on_goal', abbr: 'SOG', label: 'Shots on Goal', src: '\\b(?:shots?\\s*on\\s*goal|sog)\\b' },
+    { key: 'shots_on_target', abbr: 'SOT', label: 'Shots on Target', src: '\\b(?:shots?\\s*on\\s*target|sot)\\b' },
+    { key: 'goals', abbr: 'G', label: 'Goals', src: '\\b(?:goals?)\\b' },
+    { key: 'saves', abbr: 'SV', label: 'Saves', src: '\\b(?:saves?|sv)\\b' },
+    { key: 'strikeouts', abbr: 'K', label: 'Strikeouts', src: '\\b(?:strikeouts?|ks?)\\b' },
+    { key: 'home_runs', abbr: 'HR', label: 'Home Runs', src: '\\b(?:home\\s*runs?|hrs?)\\b' },
+    { key: 'total_bases', abbr: 'TB', label: 'Total Bases', src: '\\b(?:total\\s*bases?|tb)\\b' },
+    { key: 'stolen_bases', abbr: 'SB', label: 'Stolen Bases', src: '\\b(?:stolen\\s*bases?|sbs?)\\b' },
+    { key: 'rbis', abbr: 'RBI', label: 'RBIs', src: '\\b(?:rbis?|runs?\\s*batted\\s*in)\\b' },
+    { key: 'hits', abbr: 'H', label: 'Hits', src: '\\b(?:hits?)\\b' },
+    { key: 'runs', abbr: 'R', label: 'Runs', src: '\\b(?:runs?)\\b' }
+  ];
+
+  function importSideWord(v) {
+    return /^(?:u|under)$/i.test(String(v || '').trim()) ? 'under' : 'over';
+  }
+  function importLooksLegLike(v) {
+    var s = String(v || '').trim();
+    if (s.length < 4) return false;
+    if (/\b(?:over|under|moneyline|money\s*line|ml|spread|total|points?|pts|rebounds?|rebs?|assists?|asts?|threes?|3pm|3pt|steals?|blocks?|touchdowns?|yards?|receptions?)\b/i.test(s)) return true;
+    if (/[+-]\d+(?:\.\d+)?/.test(s)) return true;
+    if (/\d+\s*\+/.test(s)) return true;
+    return false;
+  }
+  function importSlugText(v) {
+    var s = String(v == null ? '' : v);
+    try { s = decodeURIComponent(s.replace(/\+/g, ' ')); } catch (e) {}
+    s = s.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+    /* URL slugs join words and numbers with hyphens or underscores; keep a
+       signed spread like " -3.5" because that hyphen follows a space. */
+    s = s.replace(/([A-Za-z0-9])[-_](?=[A-Za-z0-9])/g, '$1 ').replace(/_/g, ' ');
+    s = s.replace(/\s+/g, ' ').trim();
+    return s;
+  }
+  function importWalkUrlValue(v, out, depth) {
+    if (v == null || depth > 6) return;
+    if (Array.isArray(v)) { v.forEach(function (x) { importWalkUrlValue(x, out, depth + 1); }); return; }
+    if (typeof v === 'object') {
+      var order = ['legs', 'selections', 'bets', 'picks', 'outcomes', 'markets', 'selection', 'market', 'outcome', 'name', 'title', 'description', 'text'];
+      var seen = {};
+      order.forEach(function (k) {
+        if (Object.prototype.hasOwnProperty.call(v, k)) { seen[k] = 1; importWalkUrlValue(v[k], out, depth + 1); }
+      });
+      Object.keys(v).forEach(function (k) { if (!seen[k]) importWalkUrlValue(v[k], out, depth + 1); });
+      return;
+    }
+    var s = String(v).trim();
+    if (!s) return;
+    try { s = decodeURIComponent(s); } catch (e) {}
+    if (/^[\[{]/.test(s)) {
+      try { importWalkUrlValue(JSON.parse(s), out, depth + 1); return; } catch (e) {}
+    }
+    s = importSlugText(s);
+    if (importLooksLegLike(s)) out.push(s);
+  }
+  function importExtractUrl(rawUrl) {
+    var out = [], book = '', url = null;
+    try { url = new URL(rawUrl); } catch (e) { return { book: '', text: '', ok: false }; }
+    var host = String(url.hostname || '').toLowerCase();
+    if (host.indexOf('fanduel') >= 0) book = 'fd';
+    else if (host.indexOf('draftkings') >= 0) book = 'dk';
+    else if (host.indexOf('caesars') >= 0 || host.indexOf('williamhill') >= 0) book = 'czr';
+    else if (host.indexOf('novig') >= 0) book = 'novig';
+    var params = {};
+    var q = String(url.search || '').replace(/^\?/, '');
+    q.split('&').forEach(function (pair) {
+      if (!pair) return;
+      var at = pair.indexOf('=');
+      var k = at < 0 ? pair : pair.slice(0, at);
+      var val = at < 0 ? '' : pair.slice(at + 1);
+      try { k = decodeURIComponent(k.replace(/\+/g, ' ')); } catch (e) {}
+      if (!Object.prototype.hasOwnProperty.call(params, k)) params[k] = [];
+      params[k].push(val);
+    });
+    var preferred = ['legs', 'selections', 'bets', 'picks', 'outcomes', 'slip', 'bet', 'wager', 'wagers', 'markets', 'selection', 'market', 'outcome', 'text', 'q'];
+    var used = {};
+    preferred.forEach(function (k) {
+      var hit = null;
+      Object.keys(params).forEach(function (pk) { if (pk.toLowerCase() === k) hit = pk; });
+      if (!hit || used[hit]) return;
+      used[hit] = 1;
+      params[hit].forEach(function (v) { importWalkUrlValue(v, out, 0); });
+    });
+    Object.keys(params).forEach(function (k) { if (!used[k]) params[k].forEach(function (v) { importWalkUrlValue(v, out, 0); }); });
+    var generic = { sportsbook: 1, bet: 1, bets: 1, betslip: 1, slip: 1, share: 1, shared: 1, s: 1, en: 1, us: 1, home: 1, app: 1, www: 1, com: 1 };
+    function addPath(path) {
+      String(path || '').split('/').forEach(function (seg) {
+        if (!seg) return;
+        var s = importSlugText(seg);
+        if (!s || generic[s.toLowerCase()] || !importLooksLegLike(s)) return;
+        out.push(s);
+      });
+    }
+    addPath(url.pathname);
+    if (url.hash) addPath(String(url.hash).replace(/^#/, ''));
+    return { book: book, text: out.join('\n'), ok: true };
+  }
+  function importCleanEntity(v) {
+    return String(v || '').replace(/[|,;]+/g, ' ').replace(/\b(?:player\s*prop|player|prop|selection|pick|bet|odds?|line)\b/gi, ' ')
+      .replace(/^[\s\-–—:.]+|[\s\-–—:.]+$/g, '').replace(/\s+/g, ' ').trim();
+  }
+  function importFindStat(s) {
+    var best = null;
+    IMPORT_STATS.forEach(function (def) {
+      var re = new RegExp(def.src, 'ig');
+      var m;
+      while ((m = re.exec(s))) {
+        var idx = m.index, len = m[0].length;
+        if (!best || idx < best.index || (idx === best.index && len > best.len)) {
+          best = { def: def, index: idx, len: len, text: m[0] };
+        }
+        if (m.index === re.lastIndex) re.lastIndex++;
+      }
+    });
+    return best;
+  }
+  function importBaseLeg(raw, hints) {
+    return {
+      raw: raw, text: raw, entity: '', entityName: '', team: hints.team || '', game: hints.game || '', league: hints.league || '',
+      kind: 'prop', stat: 'PTS', statKey: 'points', statLabel: 'Points', statAbbr: 'PTS',
+      line: null, side: '', milestone: false, sourceOdds: null, warnings: []
+    };
+  }
+  function importParseLeg(raw) {
+    var original = String(raw == null ? '' : raw).replace(/\s+/g, ' ').trim();
+    if (!original) return null;
+    var s = original.replace(/^[\s•·*–—]+/, '').replace(/^\d+\s*[.)]\s+/, '').trim();
+    s = s.replace(/^(?:odds?|price)\s*[:=]?\s*[+-]?\d{2,5}\b/i, '').trim();
+    var hints = { team: '', game: '', league: '' };
+    var leagueM = s.match(/^\s*(NBA|NFL|NHL|MLB|CFB|CBB|UFC|SOCCER)\s*[:\-]\s+/i);
+    if (leagueM) { hints.league = leagueM[1].toLowerCase(); s = s.slice(leagueM[0].length).trim(); }
+    s = s.replace(/\[([^\]]+)\]/g, function (_, b) {
+      var t = String(b || '').trim();
+      if (/^(?:nba|nfl|nhl|mlb|cfb|cbb|ufc|soccer)$/i.test(t)) hints.league = t.toLowerCase();
+      else if (/\b(?:@|vs)\b/i.test(t) || /@/.test(t)) hints.game = t;
+      else if (!hints.team) hints.team = t;
+      return ' ';
+    });
+    var sourceOdds = null;
+    s = s.replace(/\s*\(\s*([+-]\d{2,5})\s*\)\s*$/, function (_, o) { sourceOdds = Number(o); return ''; });
+    s = s.replace(/\s+(?:@|at)\s+([+-]\d{3,4})\s*$/i, function (_, o) { sourceOdds = Number(o); return ''; });
+    s = s.replace(/\s+([+-]\d{3,4})\s*$/, function (_, o) { sourceOdds = Number(o); return ''; });
+    s = s.replace(/\(([^()]+)\)/g, function (_, b) {
+      var t = String(b || '').trim();
+      if (/[A-Za-z]{2,4}\s*@\s*[A-Za-z]{2,4}/.test(t)) hints.game = t.replace(/\s+/g, ' ');
+      else if (!hints.team && t.length <= 28) hints.team = t;
+      return ' ';
+    });
+    s = s.replace(/\b([A-Z]{2,4})\s*@\s*([A-Z]{2,4})\b/g, function (_, a, b) { hints.game = a + ' @ ' + b; return ' '; });
+    s = s.replace(/&/g, ' and ').replace(/[\u2019]/g, "'").replace(/[\u2013\u2014]/g, '-').replace(/\s+/g, ' ').trim();
+    if (!s) return null;
+
+    /* Whole-game total: "Over 218.5 total points" or "Under 6.5 goals". */
+    var tm = s.match(/^(?:total(?:\s+(?:points|pts))?\s+)?(over|under|o|u)\s+(\d+(?:\.\d+)?)\b(.*)$/i);
+    if (tm) {
+      var rest = String(tm[3] || '').replace(/^[\s,:;-]+/, '').trim();
+      if (!rest || /^(?:total(?:\s+(?:points|pts|goals|runs))?|game\s+total|combined\s+(?:points|pts|goals|runs)?|points|pts|goals|runs|o\/u)\s*$/i.test(rest)) {
+        var tot = importBaseLeg(original, hints);
+        tot.kind = 'total'; tot.stat = 'Total'; tot.statKey = 'total'; tot.statLabel = 'Total'; tot.statAbbr = 'TOT';
+        tot.line = Number(tm[2]); tot.side = importSideWord(tm[1]); tot.sourceOdds = sourceOdds;
+        return tot;
+      }
+    }
+
+    var found = importFindStat(s);
+    if (!found) {
+      var mlM = s.match(/^(.*?)\s+\b(?:ml|moneyline|money\s*line|to\s+win)\b\.?\s*$/i);
+      if (mlM) {
+        var me = importCleanEntity(mlM[1]);
+        if (me) {
+          var ml = importBaseLeg(original, hints);
+          ml.entity = me; ml.entityName = me; ml.kind = 'ml'; ml.stat = 'ML'; ml.statKey = 'moneyline'; ml.statLabel = 'Moneyline'; ml.statAbbr = 'ML';
+          ml.sourceOdds = sourceOdds;
+          return ml;
+        }
+      }
+      var spM = s.match(/^(.*?)\s+([+-]\d+(?:\.\d+)?)\s*$/);
+      if (spM) {
+        var spN = Number(spM[2]);
+        var se = importCleanEntity(spM[1]);
+        if (se && isFinite(spN) && spN !== 0 && Math.abs(spN) < 100) {
+          var sp = importBaseLeg(original, hints);
+          sp.entity = se; sp.entityName = se; sp.kind = 'spread'; sp.stat = 'Spread'; sp.statKey = 'spread'; sp.statLabel = 'Spread'; sp.statAbbr = 'SPREAD';
+          sp.line = spN; sp.sourceOdds = sourceOdds;
+          return sp;
+        }
+      }
+      return null;
+    }
+
+    var def = found.def;
+    var teamTotalHint = /\bteam\s+total\b/i.test(s);
+    var work = (s.slice(0, found.index) + ' ' + s.slice(found.index + found.len)).replace(/\bteam\s+total\b/ig, ' ').replace(/\s+/g, ' ').trim();
+    var side = '', line = null, milestone = false;
+    var sm = work.match(/\b(over|under)\s+(\d+(?:\.\d+)?)\b/i);
+    if (sm) {
+      side = importSideWord(sm[1]); line = Number(sm[2]); work = work.replace(sm[0], ' ');
+    } else {
+      var am = work.match(/\b(\d+(?:\.\d+)?)\s*(over|under)\b/i);
+      if (am) {
+        line = Number(am[1]); side = importSideWord(am[2]); work = work.replace(am[0], ' ');
+      }
+    }
+    if (!side) {
+      var cm = work.match(/\b([ou])\s*(\d+(?:\.\d+)?)\b/i);
+      if (cm) { side = importSideWord(cm[1]); line = Number(cm[2]); work = work.replace(cm[0], ' '); }
+    }
+    if (line == null) {
+      var mm = work.match(/(\d+(?:\.\d+)?)\s*\+/);
+      if (mm) { line = Number(mm[1]); side = 'over'; milestone = true; work = work.replace(mm[0], ' '); }
+    }
+    var assumedSide = false;
+    if (line == null) {
+      var nm = work.match(/\b(\d+(?:\.\d+)?)\b/);
+      if (nm) {
+        line = Number(nm[1]); work = work.replace(nm[0], ' ');
+        if (!side) { side = 'over'; assumedSide = true; }
+      }
+    }
+    if (line == null || !isFinite(line)) {
+      var bad = importBaseLeg(original, hints);
+      bad.warnings.push('No line was found for "' + original + '".');
+      return null;
+    }
+    if (!side) { side = 'over'; assumedSide = true; }
+    var entity = importCleanEntity(work);
+    if (!entity && hints.team) entity = importCleanEntity(hints.team);
+    if (!entity) {
+      // No player or team name: treat a bare line + stat as a game total only
+      // when the parser found no entity words at all (e.g. "Over 24.5 PTS" was
+      // already handled above), otherwise this line is not usable.
+      return null;
+    }
+    var leg = importBaseLeg(original, hints);
+    leg.entity = entity; leg.entityName = entity; leg.line = line; leg.side = side; leg.milestone = !!milestone;
+    leg.sourceOdds = sourceOdds;
+    if (assumedSide) leg.warnings.push('No Over/Under word was found; assumed Over.');
+    if (teamTotalHint) {
+      leg.kind = 'team_total'; leg.stat = 'TEAM'; leg.statKey = 'team_total'; leg.statLabel = 'Team Total'; leg.statAbbr = 'TEAM';
+    } else {
+      leg.kind = 'prop'; leg.stat = def.abbr; leg.statKey = def.key; leg.statLabel = def.label; leg.statAbbr = def.abbr;
+    }
+    return leg;
+  }
+
+  function parseImportedSlip(rawInput) {
+    var raw = String(rawInput == null ? '' : rawInput).trim();
+    var result = { ok: false, raw: raw, sourceBook: '', sourceUrl: '', legs: [], count: 0, warnings: [] };
+    if (!raw) { result.warnings.push('Paste a share link or at least one bet leg.'); return result; }
+    var textPieces = [];
+    var urls = raw.match(/https?:\/\/[^\s]+/gi) || [];
+    var firstUrl = '';
+    urls.forEach(function (u) {
+      var got = importExtractUrl(u);
+      if (got.ok) {
+        if (!firstUrl) firstUrl = u;
+        if (got.book && !result.sourceBook) result.sourceBook = got.book;
+        if (got.text) textPieces.push(got.text);
+      }
+    });
+    result.sourceUrl = firstUrl;
+    var rawWithoutUrls = raw.replace(/https?:\/\/[^\s]+/gi, ' ').trim();
+    var bookM = rawWithoutUrls.match(/^(fanduel|draftkings|caesars|novig)\s*[:\-]\s*/i);
+    if (bookM) {
+      var bn = bookM[1].toLowerCase();
+      if (!result.sourceBook) result.sourceBook = bn === 'fanduel' ? 'fd' : bn === 'draftkings' ? 'dk' : bn === 'caesars' ? 'czr' : 'novig';
+      rawWithoutUrls = rawWithoutUrls.slice(bookM[0].length).trim();
+    }
+    if (rawWithoutUrls) textPieces.push(rawWithoutUrls);
+    var text = textPieces.join('\n').trim();
+    if (!text) {
+      if (firstUrl) result.warnings.push('This share link does not include readable leg text. Copy the legs from the slip and paste them here.');
+      else result.warnings.push('No bet legs were found in that text.');
+      return result;
+    }
+    var parts;
+    if (/[\r\n;|]/.test(text)) parts = text.split(/\r?\n|;|\|/);
+    else if (/,/.test(text)) parts = text.split(',');
+    else parts = [text];
+    var seen = {};
+    parts.forEach(function (part) {
+      var p = String(part || '').trim();
+      if (!p) return;
+      var leg = importParseLeg(p);
+      if (!leg) {
+        if (importLooksLegLike(p)) result.warnings.push('Could not read "' + p + '".');
+        return;
+      }
+      var dedupe = [leg.kind, leg.entity.toLowerCase(), leg.statKey, leg.line, leg.side].join('|');
+      if (seen[dedupe]) return;
+      seen[dedupe] = 1;
+      leg.index = result.legs.length;
+      result.legs.push(leg);
+    });
+    result.count = result.legs.length;
+    result.ok = result.legs.length > 0;
+    if (!result.ok && !result.warnings.length) result.warnings.push('No bet legs were found in that text.');
+    return result;
+  }
+
   /* Sort best-first, keeping one entry per player per stat. */
   function rank(list) {
     var seen = {};
@@ -675,6 +1008,7 @@ var PROPS = (function () {
     build: build,
     retarget: retarget,
     getMarketRungs: getMarketRungs,
+    parseImportedSlip: parseImportedSlip,
     generateSmartSlip: generateSmartSlip,
     calcNoVigEdge: calcNoVigEdge,
     evFromFair: evFromFair,
