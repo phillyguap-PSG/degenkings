@@ -3,11 +3,11 @@
 /* Increment for every app-shell release, including changes to any file in SHELL.
    A new worker installs a complete version before replacing the old one. */
 var CACHE_PREFIX = 'degenkings-shell-';
-var CACHE_VERSION = CACHE_PREFIX + 'v132';
+var CACHE_VERSION = CACHE_PREFIX + 'v133';
 /* Script and style URLs carry the release tag. A cached copy under an older tag
    can sit in a proxy, so a fresh tag is the only way to be sure the browser
    installs the bytes that were just written. Bump it with CACHE_VERSION. */
-var V = '?v=132';
+var V = '?v=133';
 var SHELL = [
   '/index.html', '/styles.css' + V, '/data.js' + V, '/props.js' + V, '/live.js' + V, '/app.js' + V, '/pwa.js' + V,
   '/manifest.webmanifest', '/assets/icons/apple-touch-icon.png', '/assets/icons/icon-192.png',

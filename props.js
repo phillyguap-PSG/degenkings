@@ -281,6 +281,83 @@ var PROPS = (function () {
     return bits.join(' · ') + '.';
   }
 
+  /* Build one sorted rung array for a market. Posted lines from every book
+     stay exact; when only a main line exists, standard half-point steps are
+     added around it so the hub slider always has valid sportsbook rungs. */
+  function getMarketRungs(entityType, marketKey, data) {
+    data = data || {};
+    var main = Number(data.mainLine);
+    if (!isFinite(main)) main = null;
+    var step = Number(data.step);
+    if (!isFinite(step) || step <= 0) {
+      /* Keep new rungs on the same half-point grid as the main line:
+         a 25.5 main steps to 24.5 / 26.5, a 25 main steps to 24.5 / 25.5. */
+      step = (main != null && Math.abs(main - Math.round(main)) > 0.01) ? 1 : 0.5;
+    }
+    var isSpread = marketKey === 'Spread';
+    var minLine = (isSpread) ? null : 0.5;
+    var maxSpread = 60;
+    function norm(v) {
+      var n = Number(v);
+      return isFinite(n) ? round1(n) : null;
+    }
+    function valid(v) {
+      if (v == null) return false;
+      if (isSpread) return v >= -maxSpread && v <= maxSpread;
+      if (minLine != null) return v >= minLine;
+      return true;
+    }
+    var map = {};
+    function add(line) {
+      var v = norm(line);
+      if (!valid(v)) return null;
+      if (!map[v]) map[v] = { line: v, main: false, posted: false, quotes: [] };
+      return map[v];
+    }
+    if (main != null) {
+      var mr = add(main);
+      if (mr) mr.main = true;
+    }
+    (data.quotes || []).forEach(function (q) {
+      var ln = Number(q && q.line);
+      if (!isFinite(ln)) return;
+      var r = add(ln);
+      if (!r) return;
+      r.posted = true;
+      r.quotes.push(q);
+      if (main != null && Math.abs(r.line - main) < 0.01) r.main = true;
+    });
+    if (main != null) {
+      var n = 1;
+      while (Object.keys(map).length < 5 && n <= 20) {
+        add(main + step * n);
+        add(main - step * n);
+        n++;
+      }
+    }
+    return Object.keys(map).map(Number).sort(function (a, b) { return a - b; }).map(function (ln) {
+      var r = map[ln];
+      var books = {
+        dk: { over: null, under: null }, novig: { over: null, under: null },
+        fd: { over: null, under: null }, czr: { over: null, under: null }
+      };
+      var hasAlternate = false;
+      var hasMilestone = false;
+      r.quotes.forEach(function (q) {
+        if (q.milestone) hasMilestone = true;
+        else hasAlternate = true;
+        var bk = q.book || '';
+        if (!books[bk]) books[bk] = { over: null, under: null };
+        if (q.over && (!books[bk].over || (books[bk].over.milestone && !q.milestone))) books[bk].over = q;
+        if (q.under && (!books[bk].under || (books[bk].under.milestone && !q.milestone))) books[bk].under = q;
+      });
+      return {
+        line: ln, main: !!r.main, posted: r.posted, milestone: hasMilestone && !hasAlternate,
+        books: books, quotes: r.quotes
+      };
+    });
+  }
+
   /* Sort best-first, keeping one entry per player per stat. */
   function rank(list) {
     var seen = {};
@@ -297,6 +374,7 @@ var PROPS = (function () {
   return {
     build: build,
     retarget: retarget,
+    getMarketRungs: getMarketRungs,
     lineText: lineText,
     read: read,
     rank: rank,

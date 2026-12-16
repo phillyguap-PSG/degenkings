@@ -9001,7 +9001,9 @@
     return (n > 0 ? '+' : '') + (Math.abs(n - Math.round(n)) < 0.001 ? String(Math.round(n)) : n.toFixed(1));
   }
   function emStatLabel(kind, key) {
-    return key === 'Team Total' ? 'Team Total' : key;
+    if (kind === 'team') return key === 'Team Total' ? 'Team Total' : key;
+    var map = { PASS: 'PASS YDS', RUSH: 'RUSH YDS', RECYDS: 'REC YDS' };
+    return map[key] || key;
   }
   function emPositionLabel(pos, league) {
     var p = String(pos || '').trim();
@@ -9020,6 +9022,10 @@
     };
     return map[up] || p;
   }
+  function emDefaultStat(kind, league) {
+    if (kind === 'team') return 'Spread';
+    return isFootballLeague(league) ? 'PASS' : 'PTS';
+  }
   function emStatDefs(kind, league) {
     if (kind === 'team') {
       return [
@@ -9030,8 +9036,8 @@
     }
     if (isFootballLeague(league)) {
       return [
-        { key: 'PASS', label: 'PASS', primary: true },
-        { key: 'RUSH', label: 'RUSH', primary: true },
+        { key: 'PASS', label: 'PASS YDS', primary: true },
+        { key: 'RUSH', label: 'RUSH YDS', primary: true },
         { key: 'REC', label: 'REC', primary: true },
         { key: 'TD', label: 'TD', primary: true },
         { key: 'RECYDS', label: 'REC YDS', primary: false }
@@ -9071,7 +9077,7 @@
   function emIsFullGame(t) {
     t = String(t || '').toLowerCase();
     if (!t) return false;
-    return !/1st|2nd|3rd|4th|quarter|half|period|qtr|first team|exact|alternate/.test(t);
+    return !/1st|2nd|3rd|4th|quarter|half|period|qtr|first team|exact/.test(t);
   }
   function emParseThreshold(v) {
     var m = String(v == null ? '' : v).match(/-?\d+(?:\.\d+)?/);
@@ -9229,14 +9235,14 @@
     if (tf === 'Venue') return rows.filter(function (r) { return r.homeAway === (s.venue || 'away'); });
     return rows;
   }
-  function emHit(rows, line, key) {
+  function emHit(rows, line, key, milestone) {
     var total = rows ? rows.length : 0;
     var over = 0, under = 0, push = 0, sum = 0;
     var signed = key === 'Spread';
     var marker = signed ? -Number(line) : Number(line);
     (rows || []).forEach(function (r) {
       sum += r.v;
-      if (r.v > marker) over++;
+      if (r.v > marker || (milestone && !signed && r.v === marker)) over++;
       else if (r.v < marker) under++;
       else push++;
     });
@@ -9255,6 +9261,115 @@
       if (xSideKey(list[i].key || list[i].label || '') === side) return list[i];
     }
     return null;
+  }
+  function emTeamSideInfo(s) {
+    var ev = s.ev || {};
+    var team = null;
+    if (s.kind === 'team') {
+      var tid = String(s.id);
+      if (ev.home && String(ev.home.id) === tid) team = ev.home;
+      else if (ev.away && String(ev.away.id) === tid) team = ev.away;
+      else team = s.teamIsHome ? ev.home : ev.away;
+    }
+    team = team || { abbr: s.teamAbbr || s.name || 'TEAM', name: s.name || '', id: s.id };
+    var opp = null;
+    if (ev.home && ev.away) opp = (ev.home === team || String(ev.home.id) === String(team.id)) ? ev.away : ev.home;
+    opp = opp || { abbr: 'OPP', name: 'Opponent' };
+    return { team: team, opp: opp, side: s.teamIsHome ? 'home' : 'away', oppSide: s.teamIsHome ? 'away' : 'home' };
+  }
+  function emSelForTeam(g, s) {
+    if (!g || !s) return null;
+    var info = emTeamSideInfo(s);
+    var team = info.team, tid = team && team.id != null ? String(team.id) : String(s.id || '');
+    var list = g.selections || [];
+    var i, sel, lab;
+    for (i = 0; i < list.length; i++) {
+      sel = list[i];
+      if (sel.entityId != null && String(sel.entityId) === tid) return sel;
+    }
+    for (i = 0; i < list.length; i++) {
+      sel = list[i];
+      lab = String(sel.label || '').toLowerCase();
+      if (!lab) continue;
+      if (teamNames(team).some(function (n) { return n.length > 2 && lab.indexOf(n) >= 0; })) return sel;
+      if (team.abbr && new RegExp('\\b' + String(team.abbr).replace(/[^a-z0-9]/gi, '') + '\\b', 'i').test(sel.label || '')) return sel;
+    }
+    return emFindSel(g, info.side) || emFindSel(g, info.side === 'home' ? 'b' : 'a');
+  }
+  function emSpreadLineFromSel(sel, g) {
+    var txt = String((sel && (sel.label || sel.lineText)) || '');
+    var m = txt.match(/[+-]\d+(?:\.\d+)?/);
+    if (m) return Number(m[0]);
+    if (sel && sel.line != null && isFinite(Number(sel.line))) return Number(sel.line);
+    if (g && g.line != null && isFinite(Number(g.line))) return Number(g.line);
+    return null;
+  }
+  function emBookOddsQuotes(s, statKey, existing) {
+    var ev = s.ev;
+    if (!ev || s.kind !== 'team') return [];
+    var out = [];
+    var info = emTeamSideInfo(s);
+    var teamAbbr = info.team.abbr || s.teamAbbr || 'TEAM';
+    var oppAbbr = info.opp.abbr || 'OPP';
+    function spreadQuotes(book, list) {
+      var rows = list || [];
+      rows.forEach(function (tr) {
+        if (!tr || tr.side !== info.side) return;
+        var ln = Number(tr.line);
+        if (!isFinite(ln)) return;
+        var opp = rows.filter(function (x) { return x && x.side === info.oppSide && Math.abs(Number(x.line) + ln) < 0.01; })[0] ||
+          rows.filter(function (x) { return x && x.side === info.oppSide && Math.abs(Math.abs(Number(x.line)) - Math.abs(ln)) < 0.01; })[0];
+        var oo = Number(tr.price);
+        if (!isFinite(oo) || oo === 0) return;
+        var uu = opp ? Number(opp.price) : NaN;
+        out.push({
+          book: book, bookOdds: true, kind: 'Spread', line: ln, milestone: false,
+          over: { odds: oo, sideKey: info.side, line: ln, team: teamAbbr, label: teamAbbr + ' ' + oddsLine(ln) },
+          under: (opp && isFinite(uu) && uu !== 0) ? { odds: uu, sideKey: info.oppSide, line: -ln, team: oppAbbr, label: oppAbbr + ' ' + oddsLine(-ln) } : null
+        });
+      });
+    }
+    function totalQuotes(book, list) {
+      var by = {};
+      (list || []).forEach(function (x) {
+        if (!x) return;
+        var ln = Math.round(Number(x.line) * 10) / 10;
+        if (!isFinite(ln)) return;
+        if (!by[ln]) by[ln] = {};
+        if (x.side === 'over' || x.side === 'under') by[ln][x.side] = x;
+      });
+      Object.keys(by).forEach(function (k) {
+        var ln = Number(k), o = by[k].over, u = by[k].under;
+        var oo = o ? Number(o.price) : NaN, uu = u ? Number(u.price) : NaN;
+        if ((!isFinite(oo) || oo === 0) && (!isFinite(uu) || uu === 0)) return;
+        out.push({
+          book: book, bookOdds: true, kind: 'Total', line: ln, milestone: false,
+          over: (isFinite(oo) && oo !== 0) ? { odds: oo, sideKey: 'over', line: ln, label: 'Over ' + emFmtLine(ln) } : null,
+          under: (isFinite(uu) && uu !== 0) ? { odds: uu, sideKey: 'under', line: ln, label: 'Under ' + emFmtLine(ln) } : null
+        });
+      });
+    }
+    var data = state.bookOdds.leagues[s.league];
+    if (statKey === 'Spread') {
+      if (!existing.some(function (q) { return q.book === 'fd'; })) {
+        var rd = findRundownEvent(ev);
+        if (rd && rd.books && rd.books.fd) spreadQuotes('fd', rd.books.fd.spreads);
+      }
+      if (!existing.some(function (q) { return q.book === 'novig'; })) {
+        var nv = findExtraEvent(ev, 'novig');
+        if (nv) spreadQuotes('novig', nv.spreads);
+      }
+    } else if (statKey === 'Total') {
+      if (!existing.some(function (q) { return q.book === 'fd'; })) {
+        var rdT = findRundownEvent(ev);
+        if (rdT && rdT.books && rdT.books.fd) totalQuotes('fd', rdT.books.fd.totals);
+      }
+      if (!existing.some(function (q) { return q.book === 'novig'; })) {
+        var nvT = findExtraEvent(ev, 'novig');
+        if (nvT) totalQuotes('novig', nvT.totals);
+      }
+    }
+    return out;
   }
   function emQuotesFor(s, statKey) {
     var ev = s.ev;
@@ -9280,10 +9395,22 @@
           });
         }
       } else {
-        if (sk !== statKey && !(statKey === 'Total' && g.category === 'game' && /total/i.test(typeText))) return;
-        if (sk === 'Team Total') {
-          if (g.category === 'team' && String(g.entityId || '') === String(s.id) && g.format === 'ou' && g.line != null) {
-            quotes.push({ book: 'dk', g: g, over: emFindSel(g, 'over'), under: emFindSel(g, 'under'), line: Number(g.line), milestone: false });
+        if (statKey === 'Team Total') {
+          if (sk === 'Team Total' && g.category === 'team' && String(g.entityId || '') === String(s.id) && g.format === 'ou' && g.line != null) {
+            quotes.push({ book: 'dk', g: g, over: emFindSel(g, 'over'), under: emFindSel(g, 'under'), line: Number(g.line), milestone: false, kind: 'Team Total' });
+          }
+        } else if (statKey === 'Total') {
+          if (g.category === 'game' && g.format === 'ou' && g.line != null && /total/i.test(typeText) && emIsFullGame(typeText)) {
+            quotes.push({ book: 'dk', g: g, over: emFindSel(g, 'over'), under: emFindSel(g, 'under'), line: Number(g.line), milestone: false, kind: 'Total' });
+          }
+        } else if (statKey === 'Spread') {
+          if (g.category === 'game' && g.format === 'spread' && emIsFullGame(typeText)) {
+            var ts = emSelForTeam(g, s);
+            var tl = emSpreadLineFromSel(ts, g);
+            if (ts && tl != null) {
+              var os = (g.selections || []).filter(function (x) { return x !== ts; })[0] || null;
+              quotes.push({ book: 'dk', g: g, over: ts, under: os, line: tl, milestone: false, kind: 'Spread' });
+            }
           }
         }
       }
@@ -9314,15 +9441,61 @@
           if (statKey === 'Team Total') {
             if (g.category === 'team' && sameTeam && g.format === 'ou' && line != null && /team total/i.test(typeText)) {
               var tov = emFindSel(g, 'over'), tun = emFindSel(g, 'under');
-              if (tov || tun) quotes.push({ book: book, g: g, over: tov, under: tun, line: line, milestone: false });
+              if (tov || tun) quotes.push({ book: book, g: g, over: tov, under: tun, line: line, milestone: false, kind: 'Team Total' });
             }
           } else if (statKey === 'Total' && g.category === 'game' && g.format === 'ou' && line != null && /total/i.test(typeText) && emIsFullGame(typeText)) {
             var gov = emFindSel(g, 'over'), gun = emFindSel(g, 'under');
-            if (gov || gun) quotes.push({ book: book, g: g, over: gov, under: gun, line: line, milestone: false });
+            if (gov || gun) quotes.push({ book: book, g: g, over: gov, under: gun, line: line, milestone: false, kind: 'Total' });
+          } else if (statKey === 'Spread' && g.category === 'game' && g.format === 'spread' && emIsFullGame(typeText)) {
+            var xs = emSelForTeam(g, s);
+            var xl = emSpreadLineFromSel(xs, g);
+            if (xs && xl != null) {
+              var xo = (g.selections || []).filter(function (x) { return x !== xs; })[0] || null;
+              quotes.push({ book: book, g: g, over: xs, under: xo, line: xl, milestone: false, kind: 'Spread' });
+            }
           }
         }
       });
     });
+    if (s.kind === 'team') {
+      var mainO = hubOddsFor(ev);
+      var info = emTeamSideInfo(s);
+      if (statKey === 'Spread' && mainO) {
+        var teamLineRaw = info.side === 'home' ? mainO.homeSpread : mainO.awaySpread;
+        var oppLineRaw = info.side === 'home' ? mainO.awaySpread : mainO.homeSpread;
+        if (teamLineRaw != null && isFinite(Number(teamLineRaw))) {
+          var teamLine = Number(teamLineRaw);
+          var teamOdds = Number(info.side === 'home' ? mainO.homeSpreadOdds : mainO.awaySpreadOdds);
+          var oppOdds = Number(info.side === 'home' ? mainO.awaySpreadOdds : mainO.homeSpreadOdds);
+          var hasMain = quotes.some(function (q) { return q.book === 'dk' && q.kind === 'Spread' && Math.abs(Number(q.line) - teamLine) < 0.01; });
+          if (!hasMain && isFinite(teamOdds) && teamOdds !== 0) {
+            var teamAbbr = info.team.abbr || s.teamAbbr || 'TEAM';
+            var oppAbbr = info.opp.abbr || 'OPP';
+            var oppLine = (oppLineRaw != null && isFinite(Number(oppLineRaw))) ? Number(oppLineRaw) : -teamLine;
+            quotes.push({
+              book: 'dk', bookOdds: true, kind: 'Spread', line: teamLine, milestone: false,
+              over: { odds: teamOdds, sideKey: info.side, line: teamLine, team: teamAbbr, label: teamAbbr + ' ' + oddsLine(teamLine) },
+              under: (isFinite(oppOdds) && oppOdds !== 0) ? { odds: oppOdds, sideKey: info.oppSide, line: oppLine, team: oppAbbr, label: oppAbbr + ' ' + oddsLine(oppLine) } : null
+            });
+          }
+        }
+      }
+      if (statKey === 'Total' && mainO && mainO.total != null && isFinite(Number(mainO.total))) {
+        var totalLine = Number(mainO.total);
+        var hasTotalMain = quotes.some(function (q) { return q.book === 'dk' && q.kind === 'Total' && Math.abs(Number(q.line) - totalLine) < 0.01; });
+        if (!hasTotalMain) {
+          var tOver = Number(mainO.overOdds), tUnder = Number(mainO.underOdds);
+          if ((isFinite(tOver) && tOver !== 0) || (isFinite(tUnder) && tUnder !== 0)) {
+            quotes.push({
+              book: 'dk', bookOdds: true, kind: 'Total', line: totalLine, milestone: false,
+              over: (isFinite(tOver) && tOver !== 0) ? { odds: tOver, sideKey: 'over', line: totalLine, label: 'Over ' + emFmtLine(totalLine) } : null,
+              under: (isFinite(tUnder) && tUnder !== 0) ? { odds: tUnder, sideKey: 'under', line: totalLine, label: 'Under ' + emFmtLine(totalLine) } : null
+            });
+          }
+        }
+      }
+      emBookOddsQuotes(s, statKey, quotes).forEach(function (q) { quotes.push(q); });
+    }
     return quotes;
   }
 
@@ -9356,12 +9529,37 @@
     }
     return { quotes: quotes, mainLine: mainLine, mainSource: mainSource };
   }
+  function emRungIndexAt(rungs, line) {
+    var best = 0, bestD = Infinity;
+    (rungs || []).forEach(function (r, i) {
+      var d = Math.abs(Number(r.line) - Number(line));
+      if (d < bestD) { bestD = d; best = i; }
+    });
+    return best;
+  }
   function emView(s) {
-    var ctx = emMarketContext(s, s.stat);
-    var line = (s.lineManual && s.line != null) ? Number(s.line) : ctx.mainLine;
-    var rows = emSeriesFor(s, s.stat);
-    var allRows = emRawRows(s, s.stat);
-    return { key: s.stat, ctx: ctx, line: line, rows: rows, allRows: allRows, hit: emHit(rows, line, s.stat) };
+    var key = s.stat;
+    var ctx = emMarketContext(s, key);
+    var rungs = [];
+    if (window.PROPS && PROPS.getMarketRungs) {
+      rungs = PROPS.getMarketRungs(s.kind === 'team' ? 'team' : 'player', key, {
+        mainLine: ctx.mainLine, quotes: ctx.quotes || []
+      });
+    }
+    var line = (s.lineManual && s.line != null) ? Number(s.line) : Number(ctx.mainLine);
+    var rungIndex = 0, rung = null;
+    if (rungs.length) {
+      rungIndex = emRungIndexAt(rungs, line);
+      rung = rungs[rungIndex];
+      line = rung.line;
+    }
+    var rows = emSeriesFor(s, key);
+    var allRows = emRawRows(s, key);
+    return {
+      key: key, ctx: ctx, line: line, rungs: rungs, rungIndex: rungIndex, rung: rung,
+      side: s.side === 'under' ? 'under' : 'over',
+      rows: rows, allRows: allRows, hit: emHit(rows, line, key, !!(rung && rung.milestone))
+    };
   }
 
   function emDkOddsBtn(ev, g, sel, sideLabel, tag) {
@@ -9404,34 +9602,94 @@
       '" data-kind="' + esc(kind) + '" data-side="' + esc(side) + '" aria-pressed="' + (on ? 'true' : 'false') +
       '"><span class="em-odds-k">' + esc(sideLabel) + '</span><b>' + esc(oddsLine(p)) + '</b><small>' + esc(tag || 'MAIN') + '</small></button>';
   }
-  function emSideBtn(s, q, side) {
-    if (!s || !q || !s.ev) return '';
+  function emTeamAbbrFor(s) {
+    var info = emTeamSideInfo(s);
+    return (info.team && (info.team.abbr || info.team.name)) || s.teamAbbr || 'TEAM';
+  }
+  function emOppAbbrFor(s) {
+    var info = emTeamSideInfo(s);
+    return (info.opp && info.opp.abbr) || 'OPP';
+  }
+  function emSideToggleLabel(s, key, side) {
+    if (s.kind === 'team' && key === 'Spread') return side === 'over' ? emTeamAbbrFor(s) : emOppAbbrFor(s);
+    return side === 'over' ? 'OVER' : 'UNDER';
+  }
+  function emSideLineLabel(s, key, side, line) {
+    var ln = Number(line);
+    if (!isFinite(ln)) return emSideToggleLabel(s, key, side);
+    if (s.kind === 'team' && key === 'Spread') {
+      if (side === 'over') return emTeamAbbrFor(s) + ' ' + oddsLine(ln);
+      return emOppAbbrFor(s) + ' ' + oddsLine(-ln);
+    }
+    if (key === 'Total' || key === 'Team Total') return (side === 'over' ? 'OVER ' : 'UNDER ') + emFmtLine(ln);
+    return (side === 'over' ? 'OVER ' : 'UNDER ') + emFmtLine(ln) + ' ' + emStatLabel(s.kind, key);
+  }
+  function emMarketLegLabel(s, key, side, line) {
+    if (s.kind === 'team' && key === 'Spread') return emSideLineLabel(s, key, side, line) + ' Spread';
+    if (key === 'Total') return emSideLineLabel(s, key, side, line) + ' Total';
+    if (key === 'Team Total') return emTeamAbbrFor(s) + ' ' + emSideLineLabel(s, key, side, line) + ' Team Total';
+    return (s.name || 'Player') + ' ' + emSideLineLabel(s, key, side, line);
+  }
+  function emRungLegKey(ev, book, key, side, line) {
+    return ev.id + ':em:' + book + ':' + key + ':' + side + ':' + emFmtLine(line);
+  }
+  function emOfferForQuote(s, q, side, mkey) {
+    if (!s || !q || !s.ev) return null;
     var sel = side === 'over' ? q.over : q.under;
-    if (!sel) return '';
-    var tag = EM_BOOK_TAG[q.book] || String(q.book).toUpperCase();
-    if (q.book === 'dk') return emDkOddsBtn(s.ev, q.g, sel, side === 'over' ? 'OVER' : 'UNDER', tag);
-    return emXOddsBtn(s.ev, q.book, q.g, sel, side === 'over' ? 'OVER' : 'UNDER', tag);
+    if (!sel) return null;
+    var price = Number(sel.odds);
+    if (!isFinite(price) || price === 0) return null;
+    var line = Number(q.line);
+    if (!isFinite(line)) return null;
+    mkey = mkey || (q.kind && q.kind !== 'Over' ? q.kind : s.stat);
+    var label = emMarketLegLabel(s, mkey, side, line);
+    if (q.bookOdds || (s.kind === 'team' && (mkey === 'Spread' || mkey === 'Total'))) {
+      var kind = mkey === 'Spread' ? 'spread' : 'total';
+      var key = emRungLegKey(s.ev, q.book, mkey, side, line);
+      var on = state.slip.legs.some(function (l) { return l.key === key; });
+      var team = '';
+      if (s.kind === 'team' && mkey === 'Spread') team = side === 'over' ? emTeamAbbrFor(s) : emOppAbbrFor(s);
+      var attrs = ' data-book="' + esc(q.book) + '" data-game="' + esc(s.ev.id) + '" data-league="' + esc(s.ev.league) +
+        '" data-mkey="' + esc(mkey) + '" data-kind="' + esc(kind) + '" data-side="' + esc(side) + '" data-line="' + esc(emFmtLine(line)) +
+        '" data-odds="' + esc(Math.round(price)) + '" data-label="' + esc(label) + '" data-team="' + esc(team) + '"';
+      return { book: q.book, price: price, line: line, sel: sel, key: key, on: on, action: 'em-rung-add', attrs: attrs, label: label, kind: kind };
+    }
+    var bk = q.book, g = q.g;
+    if (!g) return null;
+    var key2 = (bk === 'dk' ? 'dk:' : bk + ':') + s.ev.id + ':' + g.key + ':' + sel.key;
+    var on2 = state.slip.legs.some(function (l) { return l.key === key2; });
+    var action = bk === 'dk' ? 'slip-dk-add' : 'slip-x-add';
+    var attrs2 = bk === 'dk'
+      ? ' data-game="' + esc(s.ev.id) + '" data-league="' + esc(s.ev.league) + '" data-market="' + esc(g.key) + '" data-sel="' + esc(sel.key) + '"'
+      : ' data-book="' + esc(bk) + '" data-game="' + esc(s.ev.id) + '" data-league="' + esc(s.ev.league) + '" data-market="' + esc(g.key) + '" data-sel="' + esc(sel.key) + '"';
+    return { book: bk, price: price, line: line, sel: sel, key: key2, on: on2, action: action, attrs: attrs2, label: label, kind: mkey === 'Spread' ? 'spread' : 'total' };
+  }
+  function emSideBtn(s, q, side, mkey) {
+    if (!s || !q || !s.ev) return '';
+    var key = mkey || (q.kind && q.kind !== 'Over' ? q.kind : s.stat);
+    var offer = emOfferForQuote(s, q, side, key);
+    if (!offer) return '';
+    var label = emSideLineLabel(s, key, side, offer.line);
+    var tag = EM_BOOK_TAG[offer.book] || String(offer.book).toUpperCase();
+    if (offer.action === 'em-rung-add') {
+      return '<button type="button" class="mk em-odds-btn' + (offer.on ? ' on' : '') + '" data-action="em-rung-add"' + offer.attrs +
+        ' aria-pressed="' + (offer.on ? 'true' : 'false') + '"><span class="em-odds-k">' + esc(label) + '</span><b>' +
+        esc(oddsLine(offer.price)) + '</b><small>' + esc(tag) + '</small></button>';
+    }
+    if (offer.book === 'dk') return emDkOddsBtn(s.ev, q.g, offer.sel, label, tag);
+    return emXOddsBtn(s.ev, offer.book, q.g, offer.sel, label, tag);
   }
   function emQuickSideBtn(s, q, side, view) {
-    if (!s || !q || !s.ev) return '';
-    var sel = side === 'over' ? q.over : q.under;
-    if (!sel) return '';
-    var price = Number(sel.odds);
-    if (!isFinite(price) || price === 0) return '';
-    var key = (q.book === 'dk' ? 'dk:' : q.book + ':') + s.ev.id + ':' + q.g.key + ':' + sel.key;
-    var on = state.slip.legs.some(function (l) { return l.key === key; });
-    var action = q.book === 'dk' ? 'slip-dk-add' : 'slip-x-add';
-    var attrs = q.book === 'dk'
-      ? ' data-game="' + esc(s.ev.id) + '" data-league="' + esc(s.ev.league) + '" data-market="' + esc(q.g.key) + '" data-sel="' + esc(sel.key) + '"'
-      : ' data-book="' + esc(q.book) + '" data-game="' + esc(s.ev.id) + '" data-league="' + esc(s.ev.league) + '" data-market="' + esc(q.g.key) + '" data-sel="' + esc(sel.key) + '"';
+    var offer = emOfferForQuote(s, q, side, view.key);
+    if (!offer) return '';
+    var price = offer.price;
     var implied = impliedProb(price);
     var hitPct = side === 'over' ? view.hit.pct : (view.hit.total ? Math.round((view.hit.under / view.hit.total) * 100) : 0);
     var edge = implied == null ? null : Math.round((hitPct - implied) * 10) / 10;
-    var lineTxt = view.key === 'Spread' ? oddsLine(view.line) : emFmtLine(view.line);
-    var sideTxt = side === 'over' ? 'OVER' : 'UNDER';
-    return '<button type="button" class="mk em-quick-btn' + (on ? ' on' : '') + '" data-action="' + action + '"' + attrs +
-      ' aria-pressed="' + (on ? 'true' : 'false') + '">' +
-      '<span class="em-quick-top"><b>' + sideTxt + ' ' + esc(lineTxt) + '</b><strong>' + esc(oddsLine(price)) + '</strong></span>' +
+    var sideLabel = emSideLineLabel(s, view.key, side, offer.line);
+    return '<button type="button" class="mk em-quick-btn' + (offer.on ? ' on' : '') + '" data-action="' + offer.action + '"' + offer.attrs +
+      ' aria-pressed="' + (offer.on ? 'true' : 'false') + '">' +
+      '<span class="em-quick-top"><b>' + esc(sideLabel) + '</b><strong>' + esc(oddsLine(price)) + '</strong></span>' +
       '<span class="em-quick-meta"><span>Implied ' + (implied == null ? '—' : implied.toFixed(1) + '%') + '</span><span>Hit ' + hitPct.toFixed(1) + '%</span></span>' +
       (edge != null && edge > 0 ? '<span class="em-edge">+' + edge.toFixed(1) + '% EDGE</span>' :
         '<span class="em-edge neg">' + (edge == null ? '—' : edge.toFixed(1) + '%') + '</span>') +
@@ -9537,8 +9795,8 @@
     stopDkPoll();
     var s = {
       type: 'entity-market', kind: kind, league: league, id: String(id), name: name || '', teamAbbr: abbr || '',
-      loading: true, error: null, tf: 'L10', stat: kind === 'team' ? 'Spread' : 'PTS', view: 'chart',
-      line: null, lineManual: false, venue: '', entity: null, playerData: null, teamData: null,
+      loading: true, error: null, tf: 'L10', stat: emDefaultStat(kind, league), view: 'chart',
+      side: 'over', line: null, lineManual: false, venue: '', entity: null, playerData: null, teamData: null,
       ev: null, teamIsHome: false
     };
     state.sheet = s;
@@ -9702,13 +9960,14 @@
     var zeroPos = pos(0), linePos = pos(marker);
     var plotWidth = chron.length <= 10 ? '100%' : Math.max(640, chron.length * 32) + 'px';
     var lineY = 18 + linePos * 1.5;
+    var milestone = !signed && !!(view.rung && view.rung.milestone);
     var html = '<div class="em-plot-scroll"><div class="em-plot" style="min-width:' + plotWidth + '">' +
       '<span class="em-thresh" style="transform:translate3d(0,' + lineY.toFixed(1) + 'px,0)"><em>' +
-        esc((signed ? 'SPREAD ' : 'O/U ') + (signed ? oddsLine(line) : emFmtLine(line))) + '</em></span>' +
+        esc((signed ? 'SPREAD ' : (key === 'Team Total' ? 'TEAM O/U ' : 'O/U ')) + (signed ? oddsLine(line) : emFmtLine(line))) + '</em></span>' +
       '<div class="em-bcols">';
     chron.forEach(function (r) {
       var top = pos(r.v);
-      var over = signed ? (r.v > marker) : (r.v > line);
+      var over = signed ? (r.v > marker) : (r.v > line || (milestone && r.v === line));
       var bTop = Math.min(top, zeroPos), bBot = Math.max(top, zeroPos);
       var bH = Math.max(0, bBot - bTop);
       var dt = r.date ? new Date(r.date) : null;
@@ -9723,6 +9982,13 @@
     return html;
   }
 
+  function emStepValueLabel(s, view, line) {
+    var key = view.key;
+    if (s.kind === 'team' && key === 'Spread') return emTeamAbbrFor(s) + ' ' + oddsLine(line);
+    if (key === 'Total') return 'O/U ' + emFmtLine(line);
+    if (key === 'Team Total') return 'TEAM O/U ' + emFmtLine(line);
+    return emFmtLine(line) + ' ' + emStatLabel(s.kind, key);
+  }
   function emChartCardHTML(s, view) {
     var key = view.key, hit = view.hit, signed = key === 'Spread';
     var hitLabel = hit.over + '/' + hit.total + ' ' + (signed ? 'COVER' : 'OVER') + ' (' + hit.pct + '%)';
@@ -9749,9 +10015,10 @@
       emPlotHTML(s, view) +
       '<div class="em-steprow">' +
         '<button class="em-stepbtn" data-action="em-step" data-d="-1" aria-label="Lower line">−</button>' +
-        '<div class="em-stepmid"><span class="em-steplab">' + (signed ? 'SPREAD MARKER' : 'O/U MARKER') + '</span>' +
-          '<b>' + esc((signed ? oddsLine(view.line) : emFmtLine(view.line)) + ' ' + emStatLabel(s.kind, key)) + '</b>' +
-          '<div class="em-simtrack"><i style="left:' + pct.toFixed(1) + '%"></i></div>' +
+        '<div class="em-stepmid">' +
+          '<div class="em-steptop"><span class="em-steplab">' + (signed ? 'TEST SPREAD MARKER' : (key === 'Team Total' ? 'TEST TEAM TOTAL' : 'TEST O/U MARKER')) + '</span>' +
+          '<b class="em-stepval">' + esc(emStepValueLabel(s, view, view.line)) + '</b></div>' +
+          '<input class="em-range" type="range" min="0" max="' + Math.max(0, (view.rungs ? view.rungs.length : 1) - 1) + '" step="1" value="' + (view.rungIndex || 0) + '" aria-label="Test line" aria-valuetext="' + esc(emStepValueLabel(s, view, view.line)) + '" />' +
         '</div>' +
         '<button class="em-stepbtn" data-action="em-step" data-d="1" aria-label="Raise line">+</button>' +
       '</div>' +
@@ -9764,43 +10031,61 @@
     return s.kind === 'team' ? (s.teamAbbr || (s.entity && s.entity.abbr) || 'Team') : '';
   }
 
-  function emBestLinesHTML(s, view) {
+  function emLiveBooksHTML(s, view) {
     var ev = s.ev;
-    if (!ev) return '<div class="card em-best"><div class="em-card-head"><span>BEST LINES</span><span class="em-sub">NO UPCOMING EVENT</span></div><div class="em-empty">No upcoming game is published for this entity, so there are no book prices to quote.</div></div>';
-    var at = emQuotesAtLine(view.ctx.quotes, view.line);
-    var order = { dk: 0, fd: 1, novig: 2, poly: 3, kalshi: 4 };
-    at.sort(function (a, b) { return (order[a.book] != null ? order[a.book] : 9) - (order[b.book] != null ? order[b.book] : 9); });
-    var seenBook = {}, cards = [];
-    at.forEach(function (q) {
-      var bk = q.book;
-      var id = bk + ':' + (q.milestone ? 'ms' : 'ou');
-      if (seenBook[id]) return;
-      seenBook[id] = 1;
-      var ov = emSideBtn(s, q, 'over'), un = emSideBtn(s, q, 'under');
-      if (!ov && !un) return;
-      cards.push('<div class="em-bookcard"><div class="em-bookname"><b>' + esc(EM_BOOK_NAME[bk] || bk) + '</b>' +
-        '<span>' + esc((q.milestone ? 'ALT ' : '') + emFmtLine(q.line) + ' ' + (view.key === 'Spread' ? 'spread' : emStatLabel(s.kind, view.key))) + '</span></div>' +
-        '<div class="em-oddsrow">' + ov + un + '</div></div>');
+    if (!ev) return '<div class="card em-best em-livebooks"><div class="em-card-head"><span>LIVE BOOKS</span><span class="em-sub">NO UPCOMING EVENT</span></div><div class="em-empty">No upcoming game is published for this entity, so there are no book prices to quote.</div></div>';
+    var books = [
+      { id: 'novig', name: 'Novig' }, { id: 'dk', name: 'DraftKings' },
+      { id: 'fd', name: 'FanDuel' }, { id: 'czr', name: 'Caesars' }
+    ];
+    var side = view.side || 'over';
+    var rung = view.rung || (view.rungs && view.rungs[view.rungIndex]) || null;
+    var offers = {}, bestBook = null, bestPrice = null;
+    books.forEach(function (b) {
+      var q = rung && rung.books && rung.books[b.id] ? rung.books[b.id][side] : null;
+      var offer = q ? emOfferForQuote(s, q, side, view.key) : null;
+      if (!offer) return;
+      offers[b.id] = offer;
+      if (bestPrice == null || offer.price > bestPrice) { bestPrice = offer.price; bestBook = b.id; }
     });
-    if (s.kind === 'team' && (view.key === 'Spread' || view.key === 'Total')) {
-      var pairs = emTeamMainPairs(s, view);
-      var mainOv = '', mainUn = '';
-      pairs.forEach(function (p) { if (p.side === 'over') mainOv += p.html; else mainUn += p.html; });
-      if (mainOv || mainUn) {
-        cards.unshift('<div class="em-bookcard em-bookmain"><div class="em-bookname"><b>Main line</b><span>' + esc((view.key === 'Spread' ? 'SPREAD ' : 'TOTAL ') + oddsLine(view.line)) + '</span></div>' +
-          '<div class="em-oddsrow">' + mainOv + mainUn + '</div></div>');
+    var lineTxt = emSideLineLabel(s, view.key, side, view.line);
+    var headSide = s.kind === 'team' && view.key === 'Spread' ? (lineTxt + ' SPREAD') :
+      (view.key === 'Team Total' ? (emTeamAbbrFor(s) + ' ' + lineTxt + ' TEAM TOTAL') : (lineTxt + (view.key === 'Total' ? ' TOTAL' : '')));
+    var toggle = '<div class="em-side-toggle">' +
+      '<button type="button" class="em-side-btn' + (side === 'over' ? ' on' : '') + '" data-action="em-side" data-v="over" aria-pressed="' + (side === 'over' ? 'true' : 'false') + '">' + esc(emSideToggleLabel(s, view.key, 'over')) + '</button>' +
+      '<button type="button" class="em-side-btn' + (side === 'under' ? ' on' : '') + '" data-action="em-side" data-v="under" aria-pressed="' + (side === 'under' ? 'true' : 'false') + '">' + esc(emSideToggleLabel(s, view.key, 'under')) + '</button>' +
+    '</div>';
+    var cards = books.map(function (b) {
+      var offer = offers[b.id];
+      var isBest = !!(offer && b.id === bestBook);
+      if (!offer) {
+        return '<div class="em-livecard is-off"><span class="em-livebook-top"><b>' + esc(b.name) + '</b></span>' +
+          '<span class="em-livebook-line">' + esc(lineTxt) + '</span>' +
+          '<span class="em-livebook-noprice">' + (b.id === 'czr' ? 'NO FEED' : 'NO LINE') + '</span></div>';
       }
-    }
-    var title = 'BEST LINES · ' + (view.key === 'Spread' ? ('SPREAD ' + oddsLine(view.line)) : ('OVER ' + emFmtLine(view.line) + ' ' + emStatLabel(s.kind, view.key)));
-    return '<div class="card em-best">' +
-      '<div class="em-card-head"><span>' + esc(title) + '</span><span class="em-sub">REAL BOOK PRICES</span></div>' +
-      (cards.length ? '<div class="em-best-grid">' + cards.join('') + '</div>' :
-        '<div class="em-empty">No book has a quoted price at this line' + (s.lineManual ? ' — reset to the main line.' : '.') + '</div>') +
-      (state.slipHub.errors[ev.id] && !cards.length ? '<div class="em-note">DraftKings feed: ' + esc(state.slipHub.errors[ev.id]) + '</div>' : '') +
+      var title = b.name + (isBest ? ' ★ BEST' : '');
+      return '<button type="button" class="em-livecard' + (offer.on ? ' on' : '') + (isBest ? ' is-best' : '') + '" data-action="' + offer.action + '"' + offer.attrs +
+        ' aria-pressed="' + (offer.on ? 'true' : 'false') + '">' +
+        '<span class="em-livebook-top"><b>' + esc(title) + '</b></span>' +
+        '<span class="em-livebook-line">' + esc(emSideLineLabel(s, view.key, side, offer.line)) + '</span>' +
+        '<strong class="em-livebook-odds">' + esc(oddsLine(offer.price)) + '</strong>' +
+      '</button>';
+    }).join('');
+    return '<div class="card em-best em-livebooks">' +
+      '<div class="em-card-head"><div><b>LIVE BOOKS · ' + esc(headSide) + '</b><span class="em-sub">Synced to slider · 1-tap adds the exact selection</span></div>' + toggle + '</div>' +
+      '<div class="em-livegrid">' + cards + '</div>' +
+      '<div class="em-note">Prices are live quotes at this rung. NO LINE means that book does not post that alternate; nothing is invented.</div>' +
     '</div>';
   }
 
   function emLadderLines(s, view) {
+    if (view.rungs && view.rungs.length) {
+      var lines = view.rungs.map(function (r) { return r.line; });
+      if (lines.length <= 11) return lines;
+      var center = view.rungIndex || 0;
+      var start = Math.max(0, Math.min(lines.length - 11, center - 5));
+      return lines.slice(start, start + 11);
+    }
     var set = {};
     function add(n) { if (n != null && isFinite(Number(n))) set[Math.round(Number(n) * 10) / 10] = 1; }
     add(view.ctx.mainLine);
@@ -9824,13 +10109,15 @@
   }
   function emLadderRowLabel(key, ln, isMain) {
     if (key === 'Spread') return oddsLine(ln) + (isMain ? ' MAIN' : ' Alt');
+    if (key === 'Total' || key === 'Team Total') return emFmtLine(ln) + (isMain ? ' MAIN' : ' Alt');
     var txt = Math.abs(ln - Math.round(ln)) < 0.001 ? (Math.round(ln) + '+') : emFmtLine(ln);
     return txt + (isMain ? ' MAIN' : ' Alt');
   }
   function emLadderHTML(s, view) {
     var lines = emLadderLines(s, view);
     var rowsHtml = lines.map(function (ln) {
-      var hit = emHit(view.rows, ln, view.key);
+      var lr = (view.rungs || []).filter(function (r) { return Math.abs(r.line - ln) < 0.01; })[0];
+      var hit = emHit(view.rows, ln, view.key, !!(lr && lr.milestone));
       var isMain = Math.abs(ln - view.ctx.mainLine) < 0.01;
       var isActive = Math.abs(ln - view.line) < 0.01;
       var q = emPrimaryQuote(view.ctx.quotes, ln);
@@ -9839,8 +10126,8 @@
         var pairs = emTeamMainPairs(s, view);
         pairs.forEach(function (p) { if (p.side === 'over') ov += p.html; else un += p.html; });
       } else if (q) {
-        ov = emSideBtn(s, q, 'over');
-        un = emSideBtn(s, q, 'under');
+        ov = emSideBtn(s, q, 'over', view.key);
+        un = emSideBtn(s, q, 'under', view.key);
       }
       var barCol = hit.pct >= 60 ? 'var(--grad)' : hit.pct >= 40 ? 'var(--gold)' : '#ff5a5f';
       var hitTxt = hit.over + '/' + hit.total + ' (' + hit.pct + '%)';
@@ -9896,8 +10183,8 @@
         var pairs = emTeamMainPairs(s, view);
         pairs.forEach(function (p) { if (p.side === 'over') ov += p.html; else un += p.html; });
       } else if (q) {
-        ov = emSideBtn(s, q, 'over');
-        un = emSideBtn(s, q, 'under');
+        ov = emSideBtn(s, q, 'over', d.key);
+        un = emSideBtn(s, q, 'under', d.key);
       }
       var lineTxt = (ctx.mainSource === 'avg' ? '~' : '') + (d.key === 'Spread' ? ((Number(line) > 0 ? '+' : '') + emFmtLine(line)) : emFmtLine(line));
       var sparkVals = l10.slice().reverse().map(function (r) { return r.v; });
@@ -9931,7 +10218,7 @@
     if (s.view === 'all') {
       body += emAllMarketsHTML(s);
     } else {
-      body += emChartCardHTML(s, view) + emLadderHTML(s, view) + emBestLinesHTML(s, view);
+      body += emChartCardHTML(s, view) + emLiveBooksHTML(s, view) + emLadderHTML(s, view);
     }
     body += '<div class="em-footnote">Logs and hit rates are computed from the real game log on this device; odds are the live quoted prices from the app feeds. If a book or line is not in the feed, it is left out.</div></div>';
     return body;
@@ -9966,6 +10253,13 @@
       if (bodyEl.__emSig !== bodyHtml) {
         morphHtml(bodyEl, bodyHtml);
         bodyEl.__emSig = bodyHtml;
+      }
+      /* morphHtml keeps a focused input's live value, so sync a focused line
+         slider when the chosen rung changes by a button or reset. */
+      var emRange = bodyEl.querySelector('.em-range');
+      if (emRange) {
+        var emWant = emRange.getAttribute('value');
+        if (emWant != null && emRange.value !== emWant) emRange.value = emWant;
       }
       if (keepScroll && y) bodyEl.scrollTop = y;
       return;
@@ -13404,9 +13698,16 @@
         break;
       case 'em-stat':
         if (state.sheet && state.sheet.type === 'entity-market') {
-          state.sheet.stat = v || (state.sheet.kind === 'team' ? 'Spread' : 'PTS');
+          state.sheet.stat = v || emDefaultStat(state.sheet.kind, state.sheet.league);
+          state.sheet.side = 'over';
           state.sheet.line = null;
           state.sheet.lineManual = false;
+          renderEntityMarketSheet(true);
+        }
+        break;
+      case 'em-side':
+        if (state.sheet && state.sheet.type === 'entity-market') {
+          state.sheet.side = v === 'under' ? 'under' : 'over';
           renderEntityMarketSheet(true);
         }
         break;
@@ -13420,9 +13721,14 @@
         if (state.sheet && state.sheet.type === 'entity-market') {
           var es = state.sheet;
           var evw = emView(es);
-          es.line = emBumpLine(es, evw.line, Number(el.dataset.d) || 0, 0.5);
-          es.lineManual = true;
-          renderEntityMarketSheet(true);
+          var erungs = evw.rungs || [];
+          var eidx = (evw.rungIndex || 0) + (Number(el.dataset.d) || 0);
+          var enext = erungs[Math.max(0, Math.min(erungs.length - 1, eidx))];
+          if (enext) {
+            es.line = enext.line;
+            es.lineManual = Math.abs(enext.line - evw.ctx.mainLine) >= 0.01;
+            renderEntityMarketSheet(true);
+          }
         }
         break;
       case 'em-step-reset':
@@ -13447,13 +13753,61 @@
         break;
       case 'em-open-stat':
         if (state.sheet && state.sheet.type === 'entity-market') {
-          state.sheet.stat = el.dataset.stat || (state.sheet.kind === 'team' ? 'Spread' : 'PTS');
+          state.sheet.stat = el.dataset.stat || emDefaultStat(state.sheet.kind, state.sheet.league);
+          state.sheet.side = 'over';
           state.sheet.line = null;
           state.sheet.lineManual = false;
           state.sheet.view = 'chart';
           renderEntityMarketSheet(true);
         }
         break;
+      case 'em-rung-add': {
+        var rGame = el.dataset.game;
+        var rEv = emFindEvent(rGame);
+        var rOdds = Number(el.dataset.odds);
+        if (!rEv || !isFinite(rOdds) || rOdds === 0) { toast('That price is no longer available'); break; }
+        var rBook = el.dataset.book || 'dk';
+        var rMkey = el.dataset.mkey || '';
+        var rKind = el.dataset.kind || (rMkey === 'Spread' ? 'spread' : 'total');
+        var rSide = el.dataset.side === 'under' ? 'under' : 'over';
+        var rLine = Number(el.dataset.line);
+        if (!isFinite(rLine)) rLine = null;
+        var rKey = rGame + ':em:' + rBook + ':' + rMkey + ':' + rSide + ':' + emFmtLine(rLine);
+        var rHad = state.slip.legs.some(function (l) { return l.key === rKey; });
+        if (rHad) {
+          state.slip.legs = state.slip.legs.filter(function (l) { return l.key !== rKey; });
+          toast('Removed from slip');
+        } else {
+          var rLabel = el.dataset.label || (rMkey + ' ' + emFmtLine(rLine));
+          state.slip.legs.push({
+            key: rKey,
+            game: rEv.away.abbr + ' @ ' + rEv.home.abbr,
+            market: rLabel,
+            odds: Math.round(rOdds),
+            dec: toDecimal(rOdds),
+            showOdds: true,
+            kind: rKind,
+            side: rSide,
+            team: el.dataset.team || '',
+            line: rLine,
+            xBook: rBook,
+            xGame: rGame,
+            xLeague: rEv.league,
+            xCat: rMkey === 'Team Total' ? 'team' : 'game',
+            xFmt: rKind,
+            xType: rMkey,
+            xLine: rLine,
+            xLineText: rLine == null ? '' : emFmtLine(rLine),
+            xEntityName: rMkey === 'Team Total' ? (el.dataset.team || '') : '',
+            emRung: true
+          });
+          openSlipDrawer();
+          toast('Added · ' + bookOf(rBook).name + ' ' + oddsLine(rOdds));
+        }
+        render();
+        refreshAddSheets();
+        break;
+      }
       case 'em-retry':
         if (state.sheet && state.sheet.type === 'entity-market') {
           openEntityMarket(state.sheet.kind, state.sheet.league, state.sheet.id, state.sheet.name, state.sheet.teamAbbr);
@@ -14258,6 +14612,21 @@
       state.sheet.limit = 10;
       renderProps(true);
     }
+  });
+
+  document.addEventListener('input', function (e) {
+    if (!e.target || !e.target.classList || !e.target.classList.contains('em-range')) return;
+    var s = state.sheet;
+    if (!s || s.type !== 'entity-market') return;
+    var view = emView(s);
+    var rungs = view.rungs || [];
+    if (!rungs.length) return;
+    var idx = Math.max(0, Math.min(rungs.length - 1, Math.round(Number(e.target.value) || 0)));
+    var rung = rungs[idx];
+    if (!rung) return;
+    s.line = rung.line;
+    s.lineManual = Math.abs(rung.line - view.ctx.mainLine) >= 0.01;
+    renderEntityMarketSheet(true);
   });
 
   window.addEventListener('popstate', function () {
