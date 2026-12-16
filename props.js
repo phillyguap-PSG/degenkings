@@ -22,12 +22,13 @@ var PROPS = (function () {
     REC: 'Receptions', RECYDS: 'Rec yards', TD: 'Touchdowns', G: 'Goals', A: 'Assists',
     SOG: 'Shots on goal', SOT: 'Shots on target', SV: 'Saves', K: 'Strikeouts',
     H: 'Hits', RBI: 'RBIs', HR: 'Home runs', R: 'Runs', TB: 'Total bases',
-    SB: 'Stolen bases', TKL: 'Tackles', SACK: 'Sacks', MIN: 'Minutes', FG: 'Field goals'
+    SB: 'Stolen bases', TKL: 'Tackles', SACK: 'Sacks', MIN: 'Minutes', FG: 'Field goals',
+    TO: 'Turnovers'
   };
 
   /* Only counting stats make sense as over/under props. Percentages, +/- and
      made-attempted pairs are skipped. */
-  var GRADEABLE = ['PTS', 'REB', 'AST', '3PM', '3PT', 'STL', 'BLK', 'YDS', 'PYDS', 'RYDS',
+  var GRADEABLE = ['PTS', 'REB', 'AST', '3PM', '3PT', 'STL', 'BLK', 'TO', 'YDS', 'PYDS', 'RYDS',
     'REC', 'RECYDS', 'TD', 'G', 'A', 'SOG', 'SOT', 'SV', 'K', 'H', 'RBI', 'HR', 'R',
     'TB', 'SB', 'TKL', 'SACK'];
 
@@ -434,6 +435,229 @@ var PROPS = (function () {
     });
   }
 
+  /* v135: deterministic local smart slip scoring. It reads only the numbers
+     passed in (L10 hit rate, Close and Full-Min splits, and the no-vig
+     consensus edge) and never calls an external model or service. */
+  function smartPct(v) {
+    if (v == null || v === '') return null;
+    var n = Number(v);
+    if (!isFinite(n)) return null;
+    if (n > 0 && n <= 1) n *= 100;
+    return clamp(n, 0, 100);
+  }
+  function smartLinePct(vals, line, side, milestone) {
+    var arr = (vals || []).map(Number).filter(function (x) { return isFinite(x); });
+    if (!arr.length || line == null || !isFinite(Number(line))) return null;
+    var ln = Number(line), hits = 0;
+    arr.forEach(function (v) {
+      if (side === 'under') { if (v < ln) hits++; }
+      else if (v > ln || (milestone && v === ln)) hits++;
+    });
+    return Math.round((hits / arr.length) * 1000) / 10;
+  }
+  function smartMetrics(c) {
+    c = c || {};
+    var side = c.side === 'under' ? 'under' : 'over';
+    var line = c.line != null ? Number(c.line) : null;
+    var hit = smartPct(c.hitPct != null ? c.hitPct : (c.rate10 != null ? c.rate10 : c.hitRate));
+    if (hit == null && c.l10 && c.l10.length) hit = smartLinePct(c.l10, line, side, !!c.milestone);
+    if (hit == null && c.values && c.values.length) hit = smartLinePct(c.values.slice(0, 10), line, side, !!c.milestone);
+    if (hit == null && c.hit && c.of10) hit = smartPct((Number(c.hit) / Math.max(1, Number(c.of10))) * 100);
+    if (hit == null) hit = 50;
+    var close = smartPct(c.closePct != null ? c.closePct : c.closeHitPct);
+    var full = smartPct(c.fullMinPct != null ? c.fullMinPct : c.fullPct);
+    if (close == null && c.closeValues && c.closeValues.length) close = smartLinePct(c.closeValues, line, side, !!c.milestone);
+    if (full == null && c.fullMinValues && c.fullMinValues.length) full = smartLinePct(c.fullMinValues, line, side, !!c.milestone);
+    if (close == null) close = hit;
+    if (full == null) full = hit;
+    var fair = c.fairProb != null ? Number(c.fairProb) : (c.fair != null ? Number(c.fair) : null);
+    if (fair != null && fair > 1) fair = fair / 100;
+    var ev = c.evPct != null ? Number(c.evPct) : (c.ev != null ? Number(c.ev) : null);
+    if ((ev == null || !isFinite(ev)) && c.sideOdds != null && c.oppOdds != null) {
+      var bookOdds = c.bookOdds != null ? c.bookOdds : (c.odds != null ? c.odds : c.sideOdds);
+      var edge = calcNoVigEdge(c.sideOdds, c.oppOdds, bookOdds);
+      if (edge) {
+        if (fair == null || !isFinite(fair)) fair = edge.fairProb;
+        ev = edge.evPct;
+      }
+    }
+    if ((ev == null || !isFinite(ev)) && fair != null && isFinite(fair) && c.odds != null) {
+      ev = evFromFair(fair, c.odds);
+    }
+    if (ev == null || !isFinite(ev)) ev = 0;
+    if (fair == null || !isFinite(fair)) fair = null;
+    ev = clamp(ev, -30, 30);
+    var evScore = clamp((ev + 8) / 24, 0, 1) * 100;
+    var boost = clamp(Number(c.boost || 0), -10, 10) * 4;
+    var score = hit * 0.40 + close * 0.18 + full * 0.12 + evScore * 0.22 + boost;
+    /* Reward a positive no-vig edge alongside a real hit-rate sample, and
+       penalise a clearly negative edge so a high hit rate alone cannot hide it. */
+    if (ev > 0) score += clamp(ev, 0, 10) * 0.8;
+    else if (ev < -5) score += clamp(ev, -30, 0) * 0.8;
+    if (c.lowSample || hit === null) score -= 12;
+    return {
+      hit: Math.round(clamp(hit, 0, 100) * 10) / 10,
+      close: Math.round(clamp(close, 0, 100) * 10) / 10,
+      full: Math.round(clamp(full, 0, 100) * 10) / 10,
+      ev: Math.round(ev * 10) / 10,
+      fair: fair,
+      score: Math.round(clamp(score, 0, 100) * 10) / 10
+    };
+  }
+  function smartClone(c, m) {
+    var o = {};
+    for (var k in c) if (Object.prototype.hasOwnProperty.call(c, k)) o[k] = c[k];
+    o.hitPct = m.hit;
+    o.closePct = m.close;
+    o.fullMinPct = m.full;
+    o.evPct = m.ev;
+    o.fairProb = m.fair;
+    o.smartScore = m.score;
+    o.score = m.score;
+    return o;
+  }
+  function smartSort(list) {
+    return list.sort(function (a, b) {
+      if (b.score !== a.score) return b.score - a.score;
+      var ka = String(a.key || a.id || a.market || a.label || '');
+      var kb = String(b.key || b.id || b.market || b.label || '');
+      return ka < kb ? -1 : ka > kb ? 1 : 0;
+    });
+  }
+  function smartAvg(list, key) {
+    if (!list.length) return 0;
+    var s = 0;
+    list.forEach(function (x) { s += Number(x[key]) || 0; });
+    return Math.round((s / list.length) * 10) / 10;
+  }
+  function smartAngle(c) {
+    var t = String(c.angle || c.marketType || c.statKey || c.kind || '').toLowerCase();
+    if (/moneyline|money line|\bml\b/.test(t)) return 'Moneyline';
+    if (/team total/.test(t)) return 'Team Total';
+    if (/spread/.test(t)) return 'Alternate Spread';
+    return c.angle || c.label || 'Team Angle';
+  }
+
+  /* generateSmartSlip(entityType, contextData)
+     entityType: 'player' | 'team' | 'matchup'
+     contextData: { name, candidates: [{ key, label, market, side, line, odds,
+       book, team, statKey/marketType/angle, hitPct, closePct, fullMinPct,
+       evPct/fairProb or sideOdds+oppOdds, ... }], coHitPct? }
+     Returns { entityType, title, ctaLabel, picks, avgHitPct, avgEvPct, coHitPct }.
+     It is pure and deterministic: the same inputs always return the same slip. */
+  function generateSmartSlip(entityType, contextData) {
+    contextData = contextData || {};
+    var et = String(entityType || contextData.entityType || 'player').toLowerCase();
+    if (et !== 'team' && et !== 'matchup') et = 'player';
+    var raw = Array.isArray(contextData) ? contextData :
+      (contextData.candidates || contextData.markets || contextData.props || contextData.angles || []);
+    var scored = [];
+    (Array.isArray(raw) ? raw : []).forEach(function (c) {
+      if (!c || typeof c !== 'object') return;
+      if (c.available === false) return;
+      var m = smartMetrics(c);
+      var fresh = smartClone(c, m);
+      fresh.angle = smartAngle(c);
+      fresh.family = c.family || c.statKey || c.marketType || c.market || c.label || '';
+      scored.push(fresh);
+    });
+    smartSort(scored);
+    var picked = [], used = {};
+    function keyOf(c) { return String(c.key || c.id || (c.family + '|' + c.side + '|' + c.line) || c.label || ''); }
+    if (et === 'team') {
+      /* One best angle each for Alternate Spread, Team Total and Moneyline. */
+      ['Alternate Spread', 'Team Total', 'Moneyline'].forEach(function (ang) {
+        for (var i = 0; i < scored.length; i++) {
+          if (scored[i].angle === ang && !used[keyOf(scored[i])]) {
+            used[keyOf(scored[i])] = 1;
+            picked.push(scored[i]);
+            break;
+          }
+        }
+      });
+      for (var j = 0; j < scored.length && picked.length < 3; j++) {
+        if (!used[keyOf(scored[j])]) { used[keyOf(scored[j])] = 1; picked.push(scored[j]); }
+      }
+      smartSort(picked);
+    } else if (et === 'matchup') {
+      /* Correlated same-game parlay: include both teams when the board has them. */
+      var teamSeen = {};
+      scored.forEach(function (c) { if (c.team) teamSeen[String(c.team)] = 1; });
+      var teams = Object.keys(teamSeen);
+      var sharedSeen = {};
+      function sharedKey(c) {
+        if (c.sharedMarket) return String(c.sharedMarket);
+        var mt = String(c.marketType || c.statKey || '');
+        if (mt === 'Spread' || mt === 'Total' || mt === 'Moneyline') return 'game:' + mt;
+        if (mt === 'Team Total' && c.team) return 'teamtotal:' + c.team;
+        return '';
+      }
+      function canTake(c) {
+        if (used[keyOf(c)]) return false;
+        var sk = sharedKey(c);
+        if (sk && sharedSeen[sk]) return false;
+        return true;
+      }
+      function take(c) {
+        used[keyOf(c)] = 1;
+        var sk = sharedKey(c);
+        if (sk) sharedSeen[sk] = 1;
+        picked.push(c);
+      }
+      if (teams.length >= 2 && scored.length) {
+        var first = scored[0];
+        take(first);
+        var firstTeam = String(first.team || '');
+        for (var a = 0; a < scored.length; a++) {
+          var cand = scored[a];
+          if (String(cand.team || '') === firstTeam || !canTake(cand)) continue;
+          take(cand);
+          break;
+        }
+      }
+      for (var b = 0; b < scored.length && picked.length < 3; b++) {
+        if (canTake(scored[b])) take(scored[b]);
+      }
+      smartSort(picked);
+      var overall = picked.length ? picked.reduce(function (acc, p) { return acc * (Math.max(0, Number(p.hitPct) || 0) / 100); }, 1) : 0;
+      var coAll = Math.round(overall * 1000) / 10;
+      picked.forEach(function (p, idx) {
+        var others = picked.filter(function (_, k) { return k !== idx; });
+        var otherAvg = others.length ? others.reduce(function (acc, x) { return acc + (Number(x.hitPct) || 0); }, 0) / others.length : (Number(p.hitPct) || 0);
+        p.coHitPct = Math.round(((Math.max(0, Number(p.hitPct) || 0) / 100) * (otherAvg / 100)) * 1000) / 10;
+        if (contextData.coHitPct != null && isFinite(Number(contextData.coHitPct))) {
+          p.coHitPct = Math.round(Number(contextData.coHitPct) * 10) / 10;
+        }
+        p.sgpCoHitPct = coAll;
+      });
+    } else {
+      for (var i2 = 0; i2 < scored.length && picked.length < 3; i2++) {
+        var fam = String(scored[i2].family || '');
+        var famHit = false;
+        for (var p2 = 0; p2 < picked.length; p2++) {
+          if (fam && String(picked[p2].family || '') === fam) { famHit = true; break; }
+        }
+        if (famHit) continue;
+        picked.push(scored[i2]);
+      }
+      smartSort(picked);
+    }
+    var title = et === 'matchup' ? 'Smart SGP' : et === 'team' ? 'Team Angles' : 'Smart Props';
+    var cta = et === 'matchup' ? 'Load Smart SGP' : et === 'team' ? 'Load Team Slip' : 'Load Smart Slip';
+    var co = null;
+    if (et === 'matchup' && picked.length) {
+      co = Math.round(picked.reduce(function (acc, p) { return acc * (Math.max(0, Number(p.hitPct) || 0) / 100); }, 1) * 1000) / 10;
+    }
+    return {
+      entityType: et, title: title, ctaLabel: cta, picks: picked.slice(0, 3),
+      count: picked.slice(0, 3).length,
+      avgHitPct: smartAvg(picked.slice(0, 3), 'hitPct'),
+      avgEvPct: smartAvg(picked.slice(0, 3), 'evPct'),
+      coHitPct: co,
+      generatedBy: 'local-deterministic-v135'
+    };
+  }
+
   /* Sort best-first, keeping one entry per player per stat. */
   function rank(list) {
     var seen = {};
@@ -451,6 +675,7 @@ var PROPS = (function () {
     build: build,
     retarget: retarget,
     getMarketRungs: getMarketRungs,
+    generateSmartSlip: generateSmartSlip,
     calcNoVigEdge: calcNoVigEdge,
     evFromFair: evFromFair,
     noVigImpliedProb: noVigImpliedProb,

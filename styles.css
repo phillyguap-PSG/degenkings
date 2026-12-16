@@ -3306,6 +3306,7 @@ button.fx-hist:active{background:rgba(255,255,255,.05)}
 .sd-list{display:flex;flex-direction:column;gap:7px}
 .sd-leg{display:flex;align-items:flex-start;gap:7px;padding:9px;border-radius:12px;border:1px solid rgba(111,227,245,.16);border-left:3px solid var(--line-2);background:linear-gradient(145deg,rgba(255,210,74,.06),rgba(126,242,192,.035) 55%,rgba(255,79,163,.045));box-shadow:inset 0 0 0 1px rgba(255,255,255,.015)}
 .sd-leg-live{border-left-color:var(--gold)}
+.sd-leg-xprop{border-left-color:#00f0ff}
 .sd-leg-dk{border-left-color:var(--cyan)}
 .sd-leg-future{border-left-color:var(--magenta)}
 .sd-leg-est{border-left-color:var(--violet)}
@@ -3837,3 +3838,123 @@ html{touch-action:manipulation}
 .em-livebook-foot{display:flex;align-items:flex-end;justify-content:space-between;gap:4px;flex-wrap:wrap;margin-top:auto;min-width:0}
 .em-livebook-foot .em-livebook-odds{margin-top:0}
 .em-live-ev{display:inline-flex;align-items:center;padding:1px 4px;border-radius:5px;font-size:8px;font-weight:900;letter-spacing:.01em;line-height:1.35;white-space:nowrap;color:var(--mint);background:rgba(126,242,192,.12);border:1px solid rgba(126,242,192,.34);font-variant-numeric:tabular-nums}
+
+/* ============================================================
+   v135 · SMART SLIP, MATCHUP HUB & DRAWER GUARDRAIL
+   Palette: #ffe600 focus/thresholds/scoring · #00f0ff live data,
+   playmaking, defense and slip handle · #39ff88 +EV/Overs/boards ·
+   #ff9e2c Unders/risk/weak-link. Static surfaces only; no looping
+   animation and no backdrop-filter.
+   ============================================================ */
+.em-viewtoggle{padding:3px;gap:3px;min-height:30px;border-radius:11px;background:#080d16;border:1px solid rgba(255,230,0,.16)}
+.em-vbtn{min-height:30px;height:30px;padding:0 6px;border-radius:8px;font-size:11px;font-weight:900;letter-spacing:.01em;line-height:1.1;white-space:nowrap;color:#9fb0c8;background:transparent;border:1px solid transparent;box-shadow:none;gap:0}
+.em-vbtn em{display:none}
+.em-vbtn.on{color:#ffe600;background:linear-gradient(160deg,rgba(255,230,0,.16),rgba(8,13,22,.92));border-color:rgba(255,230,0,.55);box-shadow:inset 0 0 0 1px rgba(255,230,0,.12),0 0 10px rgba(255,230,0,.1)}
+.em-statrow{display:flex;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-ms-overflow-style:none;-webkit-overflow-scrolling:touch;scroll-behavior:smooth;scroll-snap-type:x proximity;position:relative;padding:2px 2px 5px;margin-left:-2px;margin-right:-2px;gap:6px;min-width:0;max-width:calc(100% + 4px)}
+.em-statrow::-webkit-scrollbar{display:none;width:0;height:0}
+.em-statrow .em-stat-pill{flex:0 0 auto;scroll-snap-align:center;min-height:36px;padding:5px 10px;border-radius:11px;background:#0a101a;border:1px solid rgba(0,240,255,.16);color:#b8c7db}
+.em-statrow .em-stat-pill b{font-size:10px;font-weight:900;letter-spacing:.04em}
+.em-statrow .em-stat-pill small{color:#00f0ff}
+.em-statrow .em-stat-pill.active{border-color:#ffe600;color:#fff;background:linear-gradient(160deg,rgba(255,230,0,.18),rgba(8,13,22,.94));box-shadow:0 0 0 1px rgba(255,230,0,.25),0 0 12px rgba(255,230,0,.12)}
+.em-statrow .em-stat-pill.active b{color:#ffe600}
+button.em-hstat{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;appearance:none;-webkit-appearance:none;font:inherit;color:inherit;cursor:pointer;touch-action:manipulation;text-align:center;min-width:0;width:100%;padding:8px 4px;border-radius:12px;background:linear-gradient(160deg,rgba(10,16,26,.92),rgba(7,10,18,.96));border:1px solid rgba(0,240,255,.16)}
+button.em-hstat span{color:#00f0ff}
+button.em-hstat b{color:#fff}
+button.em-hstat small{color:#7f8fa6}
+button.em-hstat.is-active{border-color:#ffe600;box-shadow:inset 0 0 0 1px rgba(255,230,0,.25),0 0 12px rgba(255,230,0,.12)}
+button.em-hstat.is-active b,button.em-hstat.is-active span{color:#ffe600}
+.em-quick-label{color:#ffe600}
+.em-quick-btn{background:linear-gradient(160deg,#0b1220,#070a12);border:1px solid rgba(0,240,255,.16)}
+.em-quick-btn.is-over{border-color:rgba(57,255,136,.4);box-shadow:inset 0 0 0 1px rgba(57,255,136,.08)}
+.em-quick-btn.is-under{border-color:rgba(255,158,44,.42);box-shadow:inset 0 0 0 1px rgba(255,158,44,.08)}
+.em-quick-btn.is-over strong{color:#39ff88;text-shadow:0 0 10px rgba(57,255,136,.35)}
+.em-quick-btn.is-under strong{color:#ff9e2c;text-shadow:0 0 10px rgba(255,158,44,.3)}
+.em-quick-btn.is-over .em-edge.pos{color:#39ff88;border-color:rgba(57,255,136,.35);background:rgba(57,255,136,.1)}
+.em-quick-btn.is-under .em-edge.neg{color:#ff9e2c}
+.em-quick-btn.on{border-color:#ffe600;box-shadow:0 0 0 1px rgba(255,230,0,.35),0 0 12px rgba(255,230,0,.16)}
+.em-quick-btn.is-off{opacity:.55;cursor:default}
+.em-thresh em{color:#ffe600}
+.em-live-ev{color:#39ff88;background:rgba(57,255,136,.1);border-color:rgba(57,255,136,.34)}
+.em-chart-card .em-hitbadge.good{color:#39ff88;background:rgba(57,255,136,.1);border-color:rgba(57,255,136,.32)}
+.em-trends-btn{display:inline-flex;align-items:center;justify-content:center;gap:3px;min-height:28px;padding:0 8px;border-radius:8px;font:inherit;font-size:9px;font-weight:900;letter-spacing:.02em;color:#39ff88;background:rgba(57,255,136,.08);border:1px solid rgba(57,255,136,.36);white-space:nowrap;touch-action:manipulation}
+.em-table .em-td-t{white-space:nowrap;text-align:right}
+.em-allcard{border-color:rgba(57,255,136,.24)}
+.em-allcard .em-sync{color:#39ff88}
+
+/* Smart slip card */
+.em-smart{margin:8px 12px 0;padding:11px 10px 10px;border-radius:16px;background:radial-gradient(280px 150px at 100% 0%,rgba(255,230,0,.1),transparent 65%),radial-gradient(220px 130px at 0% 100%,rgba(0,240,255,.08),transparent 65%),linear-gradient(160deg,#0a101a,#070a12);border:1px solid rgba(255,230,0,.28);box-shadow:0 8px 20px rgba(0,0,0,.22)}
+.em-smart-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin-bottom:8px}
+.em-smart-head b{display:block;font-size:11px;font-weight:900;letter-spacing:.08em;color:#ffe600}
+.em-smart-sub{display:block;font-size:9.5px;font-weight:700;color:#8f9fb6;margin-top:2px;line-height:1.35}
+.em-smart-badge{flex:none;font-style:normal;font-size:8px;font-weight:900;letter-spacing:.08em;color:#00f0ff;border:1px solid rgba(0,240,255,.36);background:rgba(0,240,255,.08);border-radius:999px;padding:3px 6px}
+.em-smart-picks{display:flex;flex-direction:column;gap:6px}
+.em-sm-pick{display:flex;align-items:flex-start;gap:8px;padding:8px 8px 8px 9px;border-radius:12px;background:linear-gradient(150deg,rgba(255,255,255,.035),rgba(7,10,18,.72));border:1px solid rgba(0,240,255,.14);border-left:3px solid rgba(57,255,136,.6)}
+.em-sm-pick.is-under{border-left-color:#ff9e2c}
+.em-sm-pick.on{border-color:rgba(255,230,0,.5);box-shadow:inset 0 0 0 1px rgba(255,230,0,.12)}
+.em-sm-pick-main{flex:1;min-width:0}
+.em-sm-pick-label{font-size:11.5px;font-weight:900;color:#f2f7ff;line-height:1.3;overflow-wrap:anywhere}
+.em-sm-pick-meta{display:flex;align-items:center;gap:5px;margin-top:3px;font-size:9px;font-weight:900;color:#9fb0c8}
+.em-sm-pick-meta b{color:#ffe600;font-size:11.5px;font-variant-numeric:tabular-nums}
+.em-sm-pick-meta span{color:#00f0ff;font-size:8px;letter-spacing:.04em}
+.em-sm-tags{display:flex;flex-wrap:wrap;gap:3px;margin-top:5px}
+.em-sm-tag{display:inline-flex;align-items:center;padding:2px 5px;border-radius:5px;font-size:8px;font-weight:900;line-height:1.2;letter-spacing:.01em;white-space:nowrap;color:#91a3bb;background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.08)}
+.em-sm-tag.score{color:#ffe600;background:rgba(255,230,0,.1);border-color:rgba(255,230,0,.3)}
+.em-sm-tag.is-over{color:#39ff88;background:rgba(57,255,136,.09);border-color:rgba(57,255,136,.3)}
+.em-sm-tag.is-under{color:#ff9e2c;background:rgba(255,158,44,.09);border-color:rgba(255,158,44,.32)}
+.em-sm-tag.hit,.em-sm-tag.ev.pos{color:#39ff88;background:rgba(57,255,136,.09);border-color:rgba(57,255,136,.3)}
+.em-sm-tag.cyan{color:#00f0ff;background:rgba(0,240,255,.08);border-color:rgba(0,240,255,.26)}
+.em-sm-tag.co{color:#ffe600;background:rgba(255,230,0,.09);border-color:rgba(255,230,0,.28)}
+.em-sm-tag.altsp{color:#00f0ff;background:rgba(0,240,255,.08);border-color:rgba(0,240,255,.28)}
+.em-sm-tag.ev.neg{color:#ff9e2c;background:rgba(255,158,44,.08);border-color:rgba(255,158,44,.28)}
+.em-sm-add{flex:none;align-self:center;min-width:58px;min-height:34px;padding:0 9px;border-radius:10px;font:inherit;font-size:10px;font-weight:900;letter-spacing:.02em;color:#071016;background:linear-gradient(160deg,#39ff88,#00f0ff);border:1px solid rgba(57,255,136,.6);touch-action:manipulation}
+.em-sm-add.on{color:#ffe600;background:rgba(255,230,0,.1);border-color:rgba(255,230,0,.52)}
+.em-smart-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:9px}
+.em-smart-sum{flex:1;min-width:120px;font-size:9px;font-weight:800;color:#9fb0c8;line-height:1.35;font-variant-numeric:tabular-nums}
+.em-smart .em-smart-load{flex:none;min-height:36px;background:linear-gradient(150deg,#ffe600,#ff9e2c);border-color:rgba(255,230,0,.65);color:#151004;font-weight:900}
+.em-smart-note{margin:7px 0 0;font-size:8.5px;font-weight:700;line-height:1.4;color:#7c8da4}
+
+/* Matchup hub */
+.em-match-teams{margin:8px 12px 0;padding:10px;border-radius:16px;background:linear-gradient(160deg,#0a101a,#070a12);border:1px solid rgba(0,240,255,.22)}
+.em-match-teams-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin-top:8px}
+.em-match-team-btn{display:flex;align-items:center;gap:6px;min-width:0;padding:8px;border-radius:12px;border:1px solid rgba(0,240,255,.2);background:linear-gradient(150deg,rgba(0,240,255,.08),rgba(7,10,18,.9));color:#fff;font:inherit;text-align:left;touch-action:manipulation;flex-wrap:wrap}
+.em-match-logo{width:24px;height:24px;object-fit:contain;flex:none}
+.em-match-team-t{flex:1;min-width:0}
+.em-match-team-t b{display:block;font-size:12px;font-weight:900;color:#00f0ff;line-height:1.15}
+.em-match-team-t small{display:block;font-size:8.5px;font-weight:700;color:#8fa1b8;line-height:1.3;margin-top:2px;overflow-wrap:anywhere}
+.em-match-team-go{flex:0 0 100%;font-size:8px;font-weight:900;letter-spacing:.05em;color:#ffe600;margin-top:1px}
+.em-match-hero .em-initials{color:#00f0ff}
+.em-match-cta .lk-entry-ic{color:#ffe600}
+
+/* Side drawer: conflict banner, weak link, safer line and 4-book comparator */
+.sd-conflict{margin:0 0 9px;padding:10px;border-radius:12px;border:1px solid rgba(255,230,0,.45);background:linear-gradient(150deg,rgba(255,230,0,.12),rgba(255,158,44,.07) 60%,rgba(7,10,18,.9));box-shadow:0 0 0 1px rgba(255,230,0,.08)}
+.sd-conflict-k{font-size:8px;font-weight:900;letter-spacing:.09em;color:#ffe600}
+.sd-conflict-t{font-size:10.5px;font-weight:700;line-height:1.45;color:#e7eefb;margin-top:5px;overflow-wrap:anywhere}
+.sd-conflict-t b{color:#fff;font-weight:900}
+.sd-conflict-btns{display:flex;gap:6px;margin-top:8px}
+.sd-conflict-swap,.sd-conflict-keep{flex:1;min-height:36px;padding:0 8px;border-radius:9px;font:inherit;font-size:10px;font-weight:900;letter-spacing:.02em;touch-action:manipulation}
+.sd-conflict-swap{color:#071016;background:linear-gradient(150deg,#39ff88,#00f0ff);border:1px solid rgba(57,255,136,.6)}
+.sd-conflict-keep{color:#ffe600;background:rgba(255,230,0,.08);border:1px solid rgba(255,230,0,.4)}
+.sd-leg-weak{border-left-color:#ff9e2c!important;background:linear-gradient(145deg,rgba(255,158,44,.1),rgba(7,10,18,.9))}
+.sd-weak-tag{display:inline-flex;align-items:center;margin-left:4px;padding:1px 4px;border-radius:4px;font-size:7.5px;font-weight:900;letter-spacing:.05em;color:#1a0f02;background:#ff9e2c}
+.sd-safer-btn{display:inline-flex;align-items:center;gap:3px;margin-top:5px;min-height:28px;padding:0 8px;border-radius:8px;font:inherit;font-size:8.5px;font-weight:900;letter-spacing:.02em;color:#ff9e2c;background:rgba(255,158,44,.09);border:1px solid rgba(255,158,44,.4);touch-action:manipulation;white-space:nowrap}
+.sd-compare{margin-top:10px}
+.sd-compare-best-k{font-size:9px;font-weight:900;letter-spacing:.02em;color:#ffe600;white-space:nowrap}
+.sd-compare-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+.sd-compare-tile{display:flex;flex-direction:column;align-items:flex-start;gap:1px;min-width:0;padding:7px 7px 6px;border-radius:10px;background:linear-gradient(155deg,rgba(255,255,255,.04),rgba(7,10,18,.7));border:1px solid rgba(0,240,255,.16);color:#fff;font:inherit;text-align:left;touch-action:manipulation}
+.sd-compare-tile.is-best{border-color:#39ff88;background:linear-gradient(155deg,rgba(57,255,136,.14),rgba(7,10,18,.86));box-shadow:0 0 0 1px rgba(57,255,136,.25),0 0 12px rgba(57,255,136,.12)}
+.sd-compare-tile.off{opacity:.62}
+.sd-compare-book{display:flex;align-items:center;justify-content:space-between;gap:4px;width:100%;min-width:0}
+.sd-compare-book b{font-size:8.5px;font-weight:900;letter-spacing:.02em;color:#cfe0f5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sd-compare-book em{flex:none;font-style:normal;font-size:6.5px;font-weight:900;letter-spacing:.03em;color:#071016;background:#39ff88;border-radius:3px;padding:1px 3px;white-space:nowrap}
+.sd-compare-book em.est{color:#00f0ff;background:rgba(0,240,255,.12);border:1px solid rgba(0,240,255,.3)}
+.sd-compare-pay{font-size:13px;font-weight:900;color:#39ff88;line-height:1.15;font-variant-numeric:tabular-nums;white-space:nowrap}
+.sd-compare-tile.is-best .sd-compare-pay{color:#ffe600;text-shadow:0 0 9px rgba(255,230,0,.28)}
+.sd-compare-odds{font-size:9px;font-weight:900;color:#e6eefc;font-variant-numeric:tabular-nums}
+.sd-compare-sub{font-size:7.5px;font-weight:800;color:#8fa1b8;line-height:1.25;overflow-wrap:anywhere}
+
+/* Cyan slip handle trim */
+.slip-rail{border-color:rgba(0,240,255,.5);background:radial-gradient(80px 70px at 100% 0%,rgba(0,240,255,.16),transparent 65%),linear-gradient(160deg,#122033,#080d16);box-shadow:-8px 6px 20px rgba(0,0,0,.4),0 0 0 1px rgba(0,240,255,.1)}
+.slip-rail .sr-chev{color:#00f0ff;text-shadow:0 0 8px rgba(0,240,255,.45)}
+.slip-rail .sr-icon{color:#00f0ff}
+.slip-rail.has-legs{border-color:rgba(0,240,255,.72);box-shadow:-8px 6px 22px rgba(0,0,0,.44),0 0 0 1px rgba(0,240,255,.16),0 0 12px rgba(0,240,255,.14)}
+.slip-rail i{color:#ffe600}

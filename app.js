@@ -135,7 +135,7 @@
     slip: loadActiveSlip(),
     savedSlips: loadSavedSlips(),
     slipHub: { tab: 'book', view: 'games', league: 'all', futuresLeague: 'nba', open: {}, loading: {}, errors: {}, props: {}, markets: {}, marketMeta: {}, names: {}, updated: {}, details: {}, futures: {}, xmarkets: {}, xmeta: {}, xloading: {}, xerrors: {}, xreq: {}, xdk: {} },
-    slipDrawer: { open: false, confirm: false },
+    slipDrawer: { open: false, confirm: false, conflict: null },
     bookOdds: { leagues: {}, loading: {}, errors: {}, at: {}, sig: '' },
     /* The last Slip Hub page: scroll, expanded cards and an open player-props
        or market-book sheet. Entering Slip Hub again puts the reader back
@@ -3591,6 +3591,91 @@
     state.slipDrawer.confirm = false;
     clearSlipConfirmTimer();
   }
+
+  /* v135 duplicate and contradiction guardrail. Two picks on the same game,
+     same player or team and same stat are one market family even when the
+     line, side or source book differs (20+ PTS vs 30+ PTS, Over vs Under). */
+  function legSubject(leg) {
+    if (!leg) return '';
+    if (leg.emSubject) return String(leg.emSubject);
+    if (leg.xEntityName) return String(leg.xEntityName);
+    if (leg.team) return String(leg.team);
+    var m = String(leg.market || '').replace(/\([^)]*\)/g, '').trim();
+    var cut = m.search(/\b(over|under)\b/i);
+    if (cut > 0) return m.slice(0, cut).trim();
+    var th = m.search(/\b\d+\+?\s*(points|rebounds|assists|threes|steals|blocks|turnovers|yards|receptions|touchdowns|goals|shots|saves|strikeouts|hits|runs|rbis|bases)\b/i);
+    if (th > 0) return m.slice(0, th).trim();
+    return '';
+  }
+  function legConflictIdentity(leg) {
+    if (!leg) return '';
+    if (leg.dkFuture) return 'future|' + (leg.futureLeague || '') + '|' + (leg.futureGroup || '');
+    var gid = String(leg.xGame || leg.dkGame || leg.propGame || '');
+    if (!gid) {
+      var first = String(leg.key || '').split(':')[0];
+      if (/^\d+$/.test(first)) gid = first;
+    }
+    var kind = String(leg.kind || '');
+    if (kind === 'ml') return 'main|' + gid + '|ml';
+    if (!leg.emRung && (kind === 'spread' || kind === 'total')) {
+      return 'main|' + gid + '|' + kind + '|' + (kind === 'total' ? '' : String(leg.team || leg.side || '').toLowerCase());
+    }
+    var stat = leg.emStat || leg.statKey || '';
+    if (!stat) {
+      if (leg.emRung) stat = leg.xType || kind;
+      else if (leg.dkGame) stat = emStatKeyFromType(leg.dkGroupType || leg.dkType || leg.dkMarket || leg.market || '');
+      else if (leg.propGame) stat = emStatKeyFromType(leg.propType || leg.market || '');
+      else if (leg.xBook) stat = emStatKeyFromType(leg.xType || leg.xMarket || leg.market || '');
+    }
+    if (!stat && (kind === 'spread' || kind === 'total')) stat = kind === 'spread' ? 'Spread' : 'Total';
+    var subj = legSubject(leg).toLowerCase().replace(/\s+/g, ' ').trim();
+    if (!gid && !subj) return 'key|' + String(leg.key || '');
+    return 'fam|' + gid + '|' + subj + '|' + String(stat || kind);
+  }
+  /* Returns 'added' | 'removed' | 'existing' | 'conflict' | 'none'. */
+  function addSlipLegGuard(newLeg, opts) {
+    opts = opts || {};
+    if (!newLeg || !newLeg.key) return 'none';
+    var sameIdx = -1;
+    state.slip.legs.forEach(function (l, i) { if (l.key === newLeg.key) sameIdx = i; });
+    if (sameIdx >= 0) {
+      if (opts.skipExisting) return 'existing';
+      state.slip.legs.splice(sameIdx, 1);
+      if (state.slipDrawer.conflict && state.slipDrawer.conflict.existingKey === newLeg.key) state.slipDrawer.conflict = null;
+      return 'removed';
+    }
+    var fam = legConflictIdentity(newLeg);
+    var conflict = null;
+    if (fam) {
+      for (var i = 0; i < state.slip.legs.length; i++) {
+        if (legConflictIdentity(state.slip.legs[i]) === fam) { conflict = state.slip.legs[i]; break; }
+      }
+    }
+    if (conflict) {
+      state.slipDrawer.conflict = {
+        pending: newLeg,
+        existingKey: conflict.key,
+        existingMarket: conflict.market || '',
+        newMarket: newLeg.market || ''
+      };
+      return 'conflict';
+    }
+    state.slip.legs.push(newLeg);
+    return 'added';
+  }
+  function slipConflictHTML() {
+    var c = state.slipDrawer && state.slipDrawer.conflict;
+    if (!c || !c.pending) return '';
+    return '<div class="sd-conflict" role="alert">' +
+      '<div class="sd-conflict-k">DUPLICATE OR CONTRADICTING LEG</div>' +
+      '<div class="sd-conflict-t">Your slip already has <b>' + esc(c.existingMarket || c.existingKey) + '</b>. ' +
+        'The new pick <b>' + esc(c.newMarket || c.pending.market || '') + '</b> uses the same player or team market with a different line or side.</div>' +
+      '<div class="sd-conflict-btns">' +
+        '<button class="sd-conflict-swap" type="button" data-action="slip-conflict-swap">Swap</button>' +
+        '<button class="sd-conflict-keep" type="button" data-action="slip-conflict-keep">Keep Existing</button>' +
+      '</div>' +
+    '</div>';
+  }
   function pulseSlipRail(rail) {
     if (!rail) return;
     rail.classList.remove('pulse');
@@ -4038,6 +4123,42 @@
       };
     });
   }
+  /* v135: 4-book combined parlay payout comparator for the drawer. */
+  function slipPayoutComparatorHTML() {
+    var legs = state.slip.legs || [];
+    if (!legs.length) return '';
+    var totals = slipBookTotals();
+    var ids = ['novig', 'dk', 'fd', 'czr'];
+    var comp = [];
+    ids.forEach(function (id) {
+      totals.forEach(function (t) { if (t.id === id) comp.push(t); });
+    });
+    if (!comp.length) return '';
+    var stake = state.slip.stake == null ? 100 : Number(state.slip.stake);
+    var real = comp.filter(function (t) { return t.complete && !t.estimated; });
+    var pool = real.length ? real : comp.filter(function (t) { return t.complete; });
+    var best = null;
+    pool.forEach(function (t) { if (!best || t.dec > best.dec) best = t; });
+    return '<div class="sd-compare">' +
+      '<div class="sd-book-odds-head"><span class="sd-book-odds-k">4-BOOK PARLAY PAYOUT</span>' +
+        (best ? '<span class="sd-compare-best-k">★ BEST PAYOUT · ' + esc(best.name) + '</span>' : '') + '</div>' +
+      '<div class="sd-compare-grid">' + comp.map(function (t) {
+        var isBest = !!(best && best.id === t.id);
+        var pay = (t.complete && stake > 0) ? '$' + (stake * t.dec).toFixed(2) : '—';
+        var sub = t.complete ? (t.estimated ? 'EST close' : (t.delayed ? '10m delay' : (t.ask ? 'ask live' : 'live quotes'))) : (t.loading ? 'loading' : (t.why || 'no price'));
+        var tip = t.name + (t.complete ? ' combined payout ' + pay + (t.estimated ? ' (estimated close, not a book quote)' : '') : ' — ' + sub);
+        return '<button class="sd-compare-tile' + (isBest ? ' is-best' : '') + (t.complete ? '' : ' off') +
+          '" type="button" data-action="set-book" data-v="' + esc(t.id) + '" title="' + esc(tip) + '">' +
+          '<span class="sd-compare-book"><b>' + esc(t.name) + '</b>' + (isBest ? '<em>★ BEST PAYOUT</em>' : (t.complete && t.estimated ? '<em class="est">EST</em>' : '')) + '</span>' +
+          '<span class="sd-compare-pay">' + (t.complete && stake > 0 ? esc(pay) : '—') + '</span>' +
+          '<span class="sd-compare-odds">' + (t.complete ? esc(oddsLine(t.odds)) : '—') + '</span>' +
+          '<span class="sd-compare-sub">' + esc(sub) + '</span>' +
+        '</button>';
+      }).join('') + '</div>' +
+      '<p class="sd-book-note">Novig, DraftKings, FanDuel and Caesars combined payout for the current stake. EST tiles use marked close estimates, not book quotes; BEST prefers real quotes.</p>' +
+    '</div>';
+  }
+
   function slipBookOddsHTML() {
     var legs = state.slip.legs || [];
     if (!legs.length) return '';
@@ -4100,7 +4221,15 @@
         '</div></div>';
     }
     var livePriced = 0, priced = 0, dec = 1, hasEst = false;
-    var rows = legs.map(function (l) {
+    var imps = legs.map(function (l) {
+      var now = slipDrawerLegLive(l);
+      var px = (now && now.price != null) ? Number(now.price) : Number(l.odds);
+      var prob = oddsToProb(px);
+      return (prob != null && isFinite(prob)) ? prob : null;
+    });
+    var minImp = null;
+    imps.forEach(function (p) { if (p != null && (minImp == null || p < minImp)) minImp = p; });
+    var rows = legs.map(function (l, li) {
       var now = slipDrawerLegLive(l);
       var isLive = !!(now && now.price != null);
       var price = isLive ? Number(now.price) : l.odds;
@@ -4112,16 +4241,35 @@
       var up = nowDec != null && postedDec != null && nowDec > postedDec;
       var down = nowDec != null && postedDec != null && nowDec < postedDec;
       var kind = slipLegKind(l);
+      var kindCls = kind === 'x' ? 'xprop' : kind;
       var src = slipLegSource(l);
       var lineNote = '';
       if (now && now.lineMoved && (now.lineText || now.line != null)) {
         lineNote = l.kind === 'spread' ? ' · line now ' + esc(oddsLine(now.line)) : ' · line now ' + esc(String(now.lineText != null && now.lineText !== '' ? now.lineText : now.line));
       }
-      return '<div class="sd-leg sd-leg-' + kind + '">' +
+      var isWeak = false;
+      if (imps[li] != null) {
+        var approx = Number(price);
+        isWeak = (isFinite(approx) && approx >= 100) || (legs.length > 1 && imps[li] === minImp && minImp < 0.55);
+      }
+      var safer = (isWeak && l.safer) ? l.safer : null;
+      var saferLabel = 'Safer Line';
+      if (safer) {
+        var sln = safer.line != null ? safer.line : (safer.xLine != null ? safer.xLine : null);
+        var spreadSafer = l.kind === 'spread' || l.marketType === 'Spread';
+        var smk = String(safer.market || '');
+        var sm = smk.match(/^([A-Z0-9.]+)\s+([+-]?\d+(?:\.\d+)?)/);
+        if (spreadSafer && sm) saferLabel += ' · ' + sm[1] + ' ' + sm[2];
+        else if (spreadSafer && sln != null && isFinite(Number(sln))) saferLabel += ' · ' + oddsLine(Number(sln));
+        else if (sln != null && isFinite(Number(sln))) saferLabel += ' · ' + emFmtLine(Number(sln));
+      }
+      return '<div class="sd-leg sd-leg-' + kindCls + (isWeak ? ' sd-leg-weak' : '') + '">' +
         '<div class="sd-leg-main">' +
           '<div class="sd-leg-game">' + esc(l.game || 'Selection') + '</div>' +
           '<div class="sd-leg-mk">' + esc(l.market || '') + '</div>' +
-          '<div class="sd-leg-src">' + esc(src) + (isLive ? ' · LIVE' : ' · POSTED') + lineNote + '</div>' +
+          '<div class="sd-leg-src">' + esc(src) + (isLive ? ' · LIVE' : ' · POSTED') + lineNote +
+            (isWeak ? ' <span class="sd-weak-tag">WEAK LINK</span>' : '') + '</div>' +
+          (safer ? '<button class="sd-safer-btn" type="button" data-action="slip-safer-line" data-key="' + esc(l.key) + '">' + esc(saferLabel) + '</button>' : '') +
         '</div>' +
         '<div class="sd-leg-px">' +
           (isLive
@@ -4135,7 +4283,7 @@
     }).join('');
     var complete = priced === legs.length && legs.length > 0;
     var pays = complete && stake > 0 ? stake * dec : 0;
-    var body = '<div class="sd-list">' + rows + '</div>' +
+    var body = slipConflictHTML() + '<div class="sd-list">' + rows + '</div>' +
       (livePriced < legs.length
         ? '<p class="sd-note">' + (legs.length - livePriced) + ' leg' + (legs.length - livePriced === 1 ? ' shows' : 's show') +
           ' the posted price: no live price is loaded for ' + (legs.length - livePriced === 1 ? 'it' : 'them') + ' right now.</p>'
@@ -4147,6 +4295,7 @@
         '<div><span class="xfer-k">' + (stake > 0 ? stakeAmountText(stake) + ' pays' : 'Enter stake') + '</span><b style="color:var(--green)">' +
           (complete && stake > 0 ? '$' + pays.toFixed(2) : '—') + '</b></div>' +
       '</div>' +
+      slipPayoutComparatorHTML() +
       slipBookOddsHTML() +
       (hasEst ? '<p class="sd-note">Model prop lines and assumed -110 odds are estimates, not sportsbook offers.</p>' : '');
     var foot;
@@ -5766,7 +5915,13 @@
       var leg = propLeg(pd, side);
       if (!leg) { toast('DraftKings price is no longer available'); return; }
       if (state.slip.legs.some(function (l) { return l.key === leg.key; })) { toast('Already on the slip'); return; }
-      state.slip.legs.push(leg);
+      var propGuard = addSlipLegGuard(leg);
+      if (propGuard === 'conflict') {
+        openSlipDrawer();
+        render();
+        toast('Same market already on the slip — choose Swap or Keep Existing');
+        return;
+      }
       openSlipDrawer();
       hubTick();
       toast(leg.market + ' added at ' + (side === 'under' ? (pd.dk.underText || oddsLine(leg.odds)) : (pd.dk.overText || oddsLine(leg.odds))) + ' · DraftKings price');
@@ -6276,7 +6431,7 @@
 
     /* The compare entry, the conditions, the line, the probability and the
        props entry belong to MATCHUP, the page that opens first. */
-    var headCards = compareEntry(base, s) + conditionsCard(base, ev) + lineCard + wpCard + propsCard;
+    var headCards = matchupHubEntry(base, s) + compareEntry(base, s) + conditionsCard(base, ev) + lineCard + wpCard + propsCard;
     var content = head + timeframeBar(s) + gameNav(s) +
       '<div class="box-head"><span class="bk">THIS GAME</span>' +
         '<button class="br" data-action="game-retry">REFRESH</button></div>' +
@@ -6310,6 +6465,19 @@
     state.sheetActive = s;
     var nb = sheetEl.querySelector('.sheet-body');
     if (nb && !sameSheet) nb.scrollTop = keepScroll ? scrollTop : 0;
+  }
+
+  /* v135: Matchup Hub entry on the Matchup page. */
+  function matchupHubEntry(base, s) {
+    var a = base && base.away, h = base && base.home;
+    if (!a || !h || !a.id || !h.id) return '';
+    var nm = (a.abbr || 'AWAY') + ' @ ' + (h.abbr || 'HOME');
+    return '<button class="lk-entry em-match-cta" type="button" data-action="open-entity-market" data-kind="matchup" data-league="' +
+        esc(base.league || s.league) + '" data-id="' + esc(s.id) + '" data-name="' + esc(nm) + '">' +
+      '<span class="lk-entry-ic" aria-hidden="true">🎯</span>' +
+      '<span class="lk-entry-t"><b>Matchup Hub</b><i>Smart SGP · both team hubs · live markets</i></span>' +
+      '<span class="lk-entry-go">OPEN ▸</span>' +
+    '</button>';
   }
 
   /* ---------------------------------------------------------------- COMPARE */
@@ -8978,8 +9146,9 @@
   var EM_EXTRA_BOOKS = ['fd', 'novig', 'poly', 'kalshi'];
   var EM_BOOK_TAG = { dk: 'DK', fd: 'FD', novig: 'NV', poly: 'POLY', kalshi: 'KALSHI' };
   var EM_BOOK_NAME = { dk: 'DraftKings', fd: 'FanDuel', novig: 'Novig', poly: 'Polymarket', kalshi: 'Kalshi' };
-  var EM_PLAYER_PRIMARY = ['PTS', 'AST', 'REB', 'PRA', 'P+A', '3PM'];
-  var EM_PLAYER_EXTRA = ['P+R', 'A+R', 'STL', 'BLK', 'STL+BLK'];
+  var EM_PLAYER_PRIMARY = ['PTS', 'AST', 'REB', 'PRA', '3PM'];
+  var EM_PLAYER_EXTRA = ['P+R', 'P+A', 'A+R', 'STL', 'BLK', 'TO'];
+  var EM_STAT_LABELS = { 'P+R': 'PR', 'P+A': 'PA', 'A+R': 'RA' };
   var emDetachedEvents = {};
 
   function emCellNum(v, pairMade) {
@@ -9002,7 +9171,7 @@
   }
   function emStatLabel(kind, key) {
     if (kind === 'team') return key === 'Team Total' ? 'Team Total' : key;
-    var map = { PASS: 'PASS YDS', RUSH: 'RUSH YDS', RECYDS: 'REC YDS' };
+    var map = { PASS: 'PASS YDS', RUSH: 'RUSH YDS', RECYDS: 'REC YDS', TO: 'TO', 'P+R': 'PR', 'P+A': 'PA', 'A+R': 'RA' };
     return map[key] || key;
   }
   function emPositionLabel(pos, league) {
@@ -9024,6 +9193,7 @@
   }
   function emDefaultStat(kind, league) {
     if (kind === 'team') return 'Spread';
+    if (kind === 'matchup') return 'Total';
     return isFootballLeague(league) ? 'PASS' : 'PTS';
   }
   function emStatDefs(kind, league) {
@@ -9043,8 +9213,8 @@
         { key: 'RECYDS', label: 'REC YDS', primary: false }
       ];
     }
-    var defs = EM_PLAYER_PRIMARY.map(function (k) { return { key: k, label: k, primary: true }; });
-    EM_PLAYER_EXTRA.forEach(function (k) { defs.push({ key: k, label: k, primary: false }); });
+    var defs = EM_PLAYER_PRIMARY.map(function (k) { return { key: k, label: EM_STAT_LABELS[k] || k, primary: true }; });
+    EM_PLAYER_EXTRA.forEach(function (k) { defs.push({ key: k, label: EM_STAT_LABELS[k] || emStatLabel('player', k), primary: false }); });
     return defs;
   }
   function emStatKeyFromType(text) {
@@ -9071,6 +9241,7 @@
     if (/rebounds/.test(t)) return 'REB';
     if (/steals/.test(t)) return 'STL';
     if (/blocks/.test(t)) return 'BLK';
+    if (/turnover/.test(t)) return 'TO';
     if (/total/.test(t)) return 'Total';
     return '';
   }
@@ -9140,6 +9311,7 @@
       if (k === 'REB') return raw(g, ['REB', 'REBOUNDS'], false);
       if (k === 'STL') return raw(g, ['STL', 'STEALS'], false);
       if (k === 'BLK') return raw(g, ['BLK', 'BLOCKS'], false);
+      if (k === 'TO') return raw(g, ['TO', 'TOV', 'TURNOVERS'], false);
       if (k === 'PASS') {
         var pass = raw(g, ['PYDS', 'PASSYDS', 'PASSINGYARDS', 'PASS YDS'], false);
         if (pass == null && /QB/.test(pos)) pass = raw(g, ['YDS'], false, 0);
@@ -9668,6 +9840,7 @@
     if (!sel) return null;
     var price = Number(sel.odds);
     if (!isFinite(price) || price === 0) return null;
+    if (Math.abs(price) > 1500) return null;
     var line = Number(q.line);
     if (!isFinite(line)) return null;
     mkey = mkey || (q.kind && q.kind !== 'Over' ? q.kind : s.stat);
@@ -9717,12 +9890,12 @@
     var hitPct = side === 'over' ? view.hit.pct : (view.hit.total ? Math.round((view.hit.under / view.hit.total) * 100) : 0);
     var edge = (low || implied == null) ? null : Math.round((hitPct - implied) * 10) / 10;
     var sideLabel = emSideLineLabel(s, view.key, side, offer.line);
-    return '<button type="button" class="mk em-quick-btn' + (offer.on ? ' on' : '') + '" data-action="' + offer.action + '"' + offer.attrs +
+    return '<button type="button" class="mk em-quick-btn ' + (side === 'under' ? 'is-under' : 'is-over') + (offer.on ? ' on' : '') + '" data-action="' + offer.action + '"' + offer.attrs +
       ' aria-pressed="' + (offer.on ? 'true' : 'false') + '">' +
       '<span class="em-quick-top"><b>' + esc(sideLabel) + '</b><strong>' + esc(oddsLine(price)) + '</strong></span>' +
       '<span class="em-quick-meta"><span>Implied ' + (implied == null ? '—' : implied.toFixed(1) + '%') + '</span><span>' + (low ? 'Hit —' : 'Hit ' + hitPct.toFixed(1) + '%') + '</span></span>' +
       (low ? '<span class="em-edge neg">LOW SAMPLE</span>' :
-        (edge != null && edge > 0 ? '<span class="em-edge">+' + edge.toFixed(1) + '% EDGE</span>' :
+        (edge != null && edge > 0 ? '<span class="em-edge pos">+' + edge.toFixed(1) + '% EDGE</span>' :
         '<span class="em-edge neg">' + (edge == null ? '—' : edge.toFixed(1) + '%') + '</span>')) +
     '</button>';
   }
@@ -9730,8 +9903,22 @@
     var q = emPrimaryQuote(view.ctx.quotes, view.line);
     if (!q) return '<div class="em-quick-empty">No posted over/under price at this line.</div>';
     var ov = emQuickSideBtn(s, q, 'over', view), un = emQuickSideBtn(s, q, 'under', view);
+    if (!ov || !un) {
+      emQuotesAtLine(view.ctx.quotes, view.line).forEach(function (qq) {
+        if (!ov && emOfferForQuote(s, qq, 'over', view.key)) ov = emQuickSideBtn(s, qq, 'over', view);
+        if (!un && emOfferForQuote(s, qq, 'under', view.key)) un = emQuickSideBtn(s, qq, 'under', view);
+      });
+    }
     if (!ov && !un) return '<div class="em-quick-empty">No posted over/under price at this line.</div>';
+    if (!ov) ov = emQuickPlaceholder(s, view, 'over');
+    if (!un) un = emQuickPlaceholder(s, view, 'under');
     return '<div class="em-quickrow">' + ov + un + '</div>';
+  }
+  function emQuickPlaceholder(s, view, side) {
+    var label = emSideLineLabel(s, view.key, side, view.line);
+    return '<button type="button" class="mk em-quick-btn is-off ' + (side === 'under' ? 'is-under' : 'is-over') +
+      '" disabled aria-disabled="true"><span class="em-quick-top"><b>' + esc(label) + '</b><strong>—</strong></span>' +
+      '<span class="em-quick-meta"><span>No posted price</span></span></button>';
   }
   function emQuotesAtLine(quotes, line) {
     return (quotes || []).filter(function (q) { return Math.abs(Number(q.line) - Number(line)) < 0.01; });
@@ -9767,6 +9954,440 @@
       }
     }
     return out;
+  }
+
+  /* v135 helpers: smart slip legs, safer rung legs and matchup hub. */
+  function emSideHitPct(rows, line, key, side, milestone) {
+    if (!rows || !rows.length) return null;
+    var h = emHit(rows, line, key, milestone);
+    if (!h.total) return null;
+    var hits = side === 'under' ? h.under : h.over;
+    return Math.round((hits / h.total) * 1000) / 10;
+  }
+  function emLegSubjectFor(st, mkey, side) {
+    if (st.kind !== 'team') return st.name || '';
+    if (mkey === 'Spread') return side === 'over' ? emTeamAbbrFor(st) : emOppAbbrFor(st);
+    if (mkey === 'Team Total') return emTeamAbbrFor(st);
+    return 'Game Total';
+  }
+  function emLegFromQuote(st, q, side, mkey, offer, line) {
+    var ev = st && st.ev;
+    if (!ev || !q || !offer) return null;
+    var odds = Math.round(Number(offer.price));
+    if (!isFinite(odds) || odds === 0) return null;
+    var label = offer.label || emMarketLegLabel(st, mkey, side, line);
+    var subj = emLegSubjectFor(st, mkey, side);
+    var leg;
+    if (offer.action === 'em-rung-add') {
+      var team = '';
+      if (mkey === 'Spread') team = side === 'over' ? emTeamAbbrFor(st) : emOppAbbrFor(st);
+      leg = {
+        key: offer.key, game: ev.away.abbr + ' @ ' + ev.home.abbr, market: label,
+        odds: odds, dec: toDecimal(odds), showOdds: true,
+        kind: offer.kind, side: side, team: team, line: line,
+        xBook: offer.book, xGame: ev.id, xLeague: ev.league,
+        xCat: mkey === 'Team Total' ? 'team' : 'game', xFmt: offer.kind, xType: mkey,
+        xLine: line, xLineText: line == null ? '' : emFmtLine(line),
+        xEntityName: mkey === 'Team Total' ? (emTeamAbbrFor(st) || '') : '',
+        emRung: true, emSubject: subj, emStat: mkey
+      };
+    } else if (offer.action === 'slip-dk-add') {
+      var g = q.g, sel = side === 'over' ? q.over : q.under;
+      if (!g || !sel) return null;
+      leg = {
+        key: offer.key, game: ev.away.abbr + ' @ ' + ev.home.abbr, market: label,
+        odds: odds, dec: toDecimal(odds), showOdds: true,
+        kind: 'dk', estimated: false, onlyBook: 'dk',
+        dkGame: ev.id, dkLeague: ev.league, dkMarket: g.key, dkSel: sel.key,
+        dkCat: g.category, dkFmt: g.format, dkGroupType: g.type,
+        dkEntityType: g.entityType, dkEntityId: g.entityId || '',
+        dkLine: g.line != null ? g.line : (sel.line != null ? sel.line : line),
+        dkLineText: g.lineText || sel.lineText || '', dkType: g.type,
+        side: side, line: line, emSubject: subj, emStat: mkey, marketType: mkey
+      };
+    } else {
+      var gx = q.g, sx = side === 'over' ? q.over : q.under;
+      if (!gx || !sx) return null;
+      leg = {
+        key: offer.key, game: ev.away.abbr + ' @ ' + ev.home.abbr, market: label,
+        odds: odds, dec: toDecimal(odds), showOdds: true,
+        kind: 'xprop', estimated: false, xBook: offer.book, xGame: ev.id, xLeague: ev.league,
+        xMarket: gx.key, xSel: sx.key, xSelLabel: sx.label || '', xCat: gx.category,
+        xFmt: gx.format, xType: gx.type, xStat: gx.statKey || xStatKeyFromType(gx.type || ''),
+        xEntityName: gx.entityName || gx.title || '',
+        xLine: line != null ? line : (gx.line != null ? gx.line : null),
+        xLineText: gx.lineText || sx.lineText || '',
+        side: side, line: line, emSubject: subj, emStat: mkey, marketType: mkey
+      };
+    }
+    leg.marketType = mkey;
+    return leg;
+  }
+  function emSaferDir(key, side) {
+    if (key === 'Spread') return side === 'under' ? -1 : 1;
+    return side === 'under' ? 1 : -1;
+  }
+  /* v135 consensus fair price for smart scoring. Extreme feed sentinel
+     prices (for example -9900 or -99900 on a suspended extra-book prop)
+     are ignored so one bad quote cannot skew the no-vig consensus. */
+  function emCleanFair(rung, side) {
+    if (!rung || !window.PROPS || !PROPS.calcNoVigEdge) return null;
+    var other = side === 'over' ? 'under' : 'over';
+    var books = rung.books || {}, sum = 0, n = 0;
+    Object.keys(books).forEach(function (bk) {
+      var b = books[bk];
+      if (!b) return;
+      var qS = b[side], qO = b[other];
+      var selS = qS ? qS[side] : null;
+      var selO = qO ? qO[other] : null;
+      if (!selS || !selO) return;
+      var a = Math.abs(Number(selS.odds)), c = Math.abs(Number(selO.odds));
+      if (!isFinite(a) || !isFinite(c) || a > 1500 || c > 1500) return;
+      var res = PROPS.calcNoVigEdge(Number(selS.odds), Number(selO.odds), Number(selS.odds));
+      if (res && isFinite(res.fairProb) && res.fairProb > 0 && res.fairProb < 1) { sum += res.fairProb; n++; }
+    });
+    return n ? sum / n : null;
+  }
+  function emSaferLegFor(st, key, side, line, book, rungs) {
+    if (!st || !st.ev || !rungs || !rungs.length) return null;
+    var ln = Number(line);
+    if (!isFinite(ln)) return null;
+    var idx = -1, bestD = Infinity;
+    rungs.forEach(function (r, i) {
+      var d = Math.abs(Number(r.line) - ln);
+      if (d < bestD) { bestD = d; idx = i; }
+    });
+    if (idx < 0 || bestD > 0.01) return null;
+    var target = rungs[idx + emSaferDir(key, side)];
+    if (!target) return null;
+    var order = [book].concat(Object.keys(target.books || {}));
+    var seen = {};
+    for (var i = 0; i < order.length; i++) {
+      var bk = order[i];
+      if (!bk || seen[bk]) continue;
+      seen[bk] = 1;
+      var q = target.books && target.books[bk] ? target.books[bk][side] : null;
+      if (!q) continue;
+      var offer = emOfferForQuote(st, q, side, key);
+      if (!offer || Math.abs(Number(offer.price)) > 1500) continue;
+      var leg = emLegFromQuote(st, q, side, key, offer, target.line);
+      if (leg) return leg;
+    }
+    return null;
+  }
+  /* Attach a safer rung replacement to a leg added while the entity hub is
+     open, so the drawer can show its one-tap Safer Line button. */
+  function emAttachSaferLeg(leg) {
+    if (!leg || !leg.key) return leg;
+    if (leg.kind === 'ml' || (!leg.emRung && (leg.kind === 'spread' || leg.kind === 'total'))) return leg;
+    var st = state.sheet;
+    if (!st || st.type !== 'entity-market' || (st.kind !== 'team' && st.kind !== 'player')) return leg;
+    var gid = String(leg.xGame || leg.dkGame || leg.propGame || '');
+    if (!st.ev || String(st.ev.id) !== gid) return leg;
+    var key = leg.emStat || emStatKeyFromType(leg.dkType || leg.dkGroupType || leg.xType || leg.propType || leg.market || '');
+    if (!key) return leg;
+    var side = leg.side === 'under' ? 'under' : (leg.side === 'over' ? 'over' : '');
+    if (!side) {
+      var rawSide = leg.dkSel || leg.xSel || leg.propSide || '';
+      var sk = xSideKey(rawSide);
+      if (sk === 'under' || sk === 'over') side = sk;
+      else side = String(leg.market || '').toLowerCase().indexOf('under') >= 0 ? 'under' : 'over';
+    }
+    var ln = leg.line != null ? Number(leg.line) : (leg.dkLine != null ? Number(leg.dkLine) : (leg.xLine != null ? Number(leg.xLine) : NaN));
+    if (!isFinite(ln)) return leg;
+    var prevStat = st.stat;
+    st.stat = key;
+    var view = emView(st);
+    st.stat = prevStat;
+    var book = leg.xBook || ((leg.dkGame || leg.onlyBook === 'dk') ? 'dk' : '');
+    var safer = emSaferLegFor(st, key, side, ln, book, view.rungs || []);
+    if (safer && safer.key !== leg.key) leg.safer = safer;
+    return leg;
+  }
+  function emSmartCandidatesFor(st, opts) {
+    opts = opts || {};
+    var ev = st && st.ev;
+    if (!ev || !window.PROPS || !PROPS.getMarketRungs) return [];
+    var out = [];
+    var defs = emStatDefs(st.kind, st.league);
+    var want = {};
+    if (opts.teamAngles) {
+      want.Spread = 1;
+      want['Team Total'] = 1;
+      if (opts.includeTotal) want.Total = 1;
+    } else {
+      defs.forEach(function (d) { want[d.key] = 1; });
+    }
+    defs.forEach(function (d) {
+      var key = d.key;
+      if (!want[key]) return;
+      var raw = emRawRows(st, key);
+      if (!raw.length) return;
+      var ctx = emMarketContext(st, key);
+      if (!ctx || !ctx.quotes || !ctx.quotes.length) return;
+      var rungs = PROPS.getMarketRungs(st.kind === 'team' ? 'team' : 'player', key, {
+        mainLine: ctx.mainLine, quotes: ctx.quotes || []
+      });
+      if (!rungs.length) return;
+      var mainIdx = emRungIndexAt(rungs, ctx.mainLine);
+      var targetIdx = mainIdx;
+      if (st.kind === 'team' && key === 'Spread') {
+        var alt = rungs[mainIdx + 1];
+        if (alt && alt.posted) targetIdx = mainIdx + 1;
+      }
+      var rung = rungs[targetIdx];
+      if (!rung) return;
+      var line = rung.line;
+      var l10 = raw.slice(0, 10);
+      var closeRows = PROPS.filterSitu ? PROPS.filterSitu(raw, 'close', { league: st.league, kind: st.kind }) : [];
+      var fullRows = (st.kind !== 'team' && PROPS.filterSitu) ? PROPS.filterSitu(raw, 'fullmin', { league: st.league, kind: st.kind }) : [];
+      ['over', 'under'].forEach(function (side) {
+        if (rung.milestone && side === 'under') return;
+        var books = rung.books || {};
+        var best = null;
+        Object.keys(books).forEach(function (bk) {
+          var q = books[bk] && books[bk][side];
+          if (!q) return;
+          var offer = emOfferForQuote(st, q, side, key);
+          if (!offer || Math.abs(Number(offer.price)) > 1500) return;
+          var fair = emCleanFair(rung, side);
+          var evPct = (fair != null && PROPS.evFromFair) ? PROPS.evFromFair(fair, offer.price) : null;
+          var rank = evPct == null ? -999 : evPct;
+          if (!best || rank > best.rank) best = { q: q, offer: offer, fair: fair, evPct: evPct, rank: rank };
+        });
+        if (!best) return;
+        var leg = emLegFromQuote(st, best.q, side, key, best.offer, line);
+        if (!leg) return;
+        var hitPct = emSideHitPct(l10, line, key, side, !!rung.milestone);
+        var closePct = closeRows.length ? emSideHitPct(closeRows, line, key, side, !!rung.milestone) : hitPct;
+        var fullPct = (st.kind !== 'team' && fullRows.length) ? emSideHitPct(fullRows, line, key, side, !!rung.milestone) : hitPct;
+        if (hitPct == null) hitPct = 0;
+        if (closePct == null) closePct = hitPct;
+        if (fullPct == null) fullPct = hitPct;
+        var safer = emSaferLegFor(st, key, side, line, best.offer.book, rungs);
+        if (safer && safer.key !== leg.key) leg.safer = safer;
+        leg.hitPct = hitPct;
+        leg.closePct = closePct;
+        leg.fullMinPct = fullPct;
+        leg.evPct = best.evPct != null ? Math.round(best.evPct * 10) / 10 : 0;
+        leg.fairProb = best.fair;
+        leg.statKey = key;
+        leg.marketType = key;
+        leg.family = key;
+        leg.side = side;
+        leg.line = line;
+        leg.team = st.kind === 'team' ? (emTeamAbbrFor(st) || st.teamAbbr || 'TEAM') : (st.teamAbbr || '');
+        leg.subject = st.name || '';
+        leg.lowSample = l10.length < 2;
+        leg.book = best.offer.book;
+        out.push(leg);
+      });
+    });
+    if (st.kind === 'team' && opts.includeMoneyline !== false) {
+      var o = hubOddsFor(ev);
+      if (o) {
+        var info = emTeamSideInfo(st);
+        var sideKey = info.side;
+        var price = sideKey === 'home' ? o.homeML : o.awayML;
+        var oppPrice = sideKey === 'home' ? o.awayML : o.homeML;
+        var p = Number(price);
+        if (isFinite(p) && p !== 0) {
+          var ml = legFrom(ev, 'ml', sideKey, o);
+          if (ml) {
+            var games = emTeamAllGames(st);
+            var l10g = games.slice(0, 10);
+            var wins = l10g.filter(function (g) { return g.won; }).length;
+            var hit = l10g.length ? Math.round((wins / l10g.length) * 1000) / 10 : 0;
+            var lim = PROPS.closeLimit ? PROPS.closeLimit(st.league) : 12;
+            var closeG = games.filter(function (g) { return g.margin != null && Number(g.margin) <= lim; });
+            var closeWins = closeG.filter(function (g) { return g.won; }).length;
+            var closeHit = closeG.length ? Math.round((closeWins / closeG.length) * 1000) / 10 : hit;
+            var nv = PROPS.calcNoVigEdge ? PROPS.calcNoVigEdge(p, Number(oppPrice), p) : null;
+            var fairMl = nv && isFinite(nv.fairProb) ? nv.fairProb : null;
+            var evMl = (fairMl != null && PROPS.evFromFair) ? PROPS.evFromFair(fairMl, p) : 0;
+            ml.marketType = 'Moneyline';
+            ml.statKey = 'Moneyline';
+            ml.family = 'Moneyline';
+            ml.angle = 'Moneyline';
+            ml.book = 'main';
+            ml.bookOdds = p;
+            ml.sideOdds = p;
+            ml.oppOdds = Number(oppPrice);
+            ml.hitPct = hit;
+            ml.closePct = closeHit;
+            ml.fullMinPct = hit;
+            ml.fairProb = fairMl;
+            ml.evPct = evMl != null ? Math.round(evMl * 10) / 10 : 0;
+            ml.team = st.teamAbbr || (info.team && info.team.abbr) || 'TEAM';
+            ml.subject = st.name || '';
+            ml.side = null;
+            ml.line = null;
+            out.push(ml);
+          }
+        }
+      }
+    }
+    return out;
+  }
+  function emBuildSmart(s) {
+    if (!window.PROPS || !PROPS.generateSmartSlip) return null;
+    if (s.kind === 'matchup') {
+      return PROPS.generateSmartSlip('matchup', { name: s.name, candidates: emMatchupSmartCandidates(s) });
+    }
+    if (!s.ev) return null;
+    var cands = emSmartCandidatesFor(s, {
+      teamAngles: s.kind === 'team', includeTotal: false,
+      includeMoneyline: s.kind === 'team'
+    });
+    return PROPS.generateSmartSlip(s.kind === 'team' ? 'team' : 'player', { name: s.name, candidates: cands });
+  }
+  function emSmartHTML(s) {
+    var sm = s && s.smart;
+    if (!sm || !sm.picks || !sm.picks.length) return '';
+    var isMatch = s.kind === 'matchup';
+    var inSlip = {};
+    (state.slip.legs || []).forEach(function (l) { inSlip[l.key] = 1; });
+    var picksHtml = sm.picks.map(function (p, idx) {
+      var on = !!inSlip[p.key];
+      var evCls = p.evPct > 0 ? ' pos' : (p.evPct < 0 ? ' neg' : '');
+      var sideCls = (p.side === 'over' || p.side === 'under') ? (p.side === 'under' ? ' is-under' : ' is-over') : '';
+      var tags = [];
+      tags.push('<span class="em-sm-tag score">#' + (idx + 1) + ' · ' + Math.round(Number(p.smartScore) || 0) + '</span>');
+      if (p.side === 'over' || p.side === 'under') tags.push('<span class="em-sm-tag' + sideCls + '">' + (p.side === 'under' ? 'UNDER' : 'OVER') + '</span>');
+      if (p.angle === 'Alternate Spread') tags.push('<span class="em-sm-tag altsp">Alternate Spread</span>');
+      if (p.hitPct != null) tags.push('<span class="em-sm-tag hit">L10 ' + Number(p.hitPct).toFixed(1) + '%</span>');
+      if (p.closePct != null) tags.push('<span class="em-sm-tag cyan">Close ' + Number(p.closePct).toFixed(1) + '%</span>');
+      if (p.fullMinPct != null) tags.push('<span class="em-sm-tag cyan">Full Min ' + Number(p.fullMinPct).toFixed(1) + '%</span>');
+      if (isMatch && p.coHitPct != null) tags.push('<span class="em-sm-tag co">Co-hit ' + Number(p.coHitPct).toFixed(1) + '%</span>');
+      if (p.evPct != null) tags.push('<span class="em-sm-tag ev' + evCls + '">' + (p.evPct > 0 ? '+' : '') + Number(p.evPct).toFixed(1) + '% EV</span>');
+      return '<div class="em-sm-pick' + sideCls + (on ? ' on' : '') + '">' +
+        '<div class="em-sm-pick-main">' +
+          '<div class="em-sm-pick-label">' + esc(p.market || p.label || 'Selection') + '</div>' +
+          '<div class="em-sm-pick-meta"><b>' + esc(oddsLine(p.odds)) + '</b>' +
+            (p.book && p.book !== 'main' ? '<span>' + esc(EM_BOOK_TAG[p.book] || String(p.book).toUpperCase()) + '</span>' : '') +
+          '</div>' +
+          '<div class="em-sm-tags">' + tags.join('') + '</div>' +
+        '</div>' +
+        '<button type="button" class="em-sm-add' + (on ? ' on' : '') + '" data-action="smart-add" data-idx="' + idx + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + (on ? 'ADDED' : '+ Add') + '</button>' +
+      '</div>';
+    }).join('');
+    var co = (isMatch && sm.coHitPct != null) ? ' · Co-hit ' + Number(sm.coHitPct).toFixed(1) + '%' : '';
+    var headT = isMatch ? 'SMART SGP' : (s.kind === 'team' ? 'TEAM ANGLES' : 'SMART SLIP');
+    var sub = isMatch ? 'Correlated same-game parlay across both teams · local model' : (s.kind === 'team' ? 'Top team angles · local model' : 'Top props · local model');
+    var summary = sm.avgHitPct != null ? ('Avg L10 ' + Number(sm.avgHitPct).toFixed(1) + '%') : '';
+    if (sm.avgEvPct != null) summary += (summary ? ' · ' : '') + 'Avg EV ' + (sm.avgEvPct > 0 ? '+' : '') + Number(sm.avgEvPct).toFixed(1) + '%';
+    summary += co;
+    return '<div class="card em-smart' + (isMatch ? ' em-smart-match' : '') + '">' +
+      '<div class="em-smart-head"><div><b>' + esc(headT) + '</b><span class="em-smart-sub">' + esc(sub) + '</span></div><em class="em-smart-badge">LOCAL</em></div>' +
+      '<div class="em-smart-picks">' + picksHtml + '</div>' +
+      '<div class="em-smart-foot"><span class="em-smart-sum">' + esc(summary) + '</span>' +
+        '<button type="button" class="btn sm primary em-smart-load" data-action="smart-load">' + esc(sm.ctaLabel || 'Load Smart Slip') + '</button></div>' +
+      '<p class="em-smart-note">Deterministic local scoring from real L10 hit rates, Close and Full-Min splits, and no-vig consensus EV. No external model or network call.</p>' +
+    '</div>';
+  }
+  function emMatchupTeamState(s, which) {
+    if (!s || s.kind !== 'matchup' || !s.ev) return null;
+    var ev = s.ev;
+    var team = which === 'away' ? ev.away : ev.home;
+    if (!team) return null;
+    return {
+      type: 'entity-market', kind: 'team', league: s.league, id: String(team.id),
+      name: team.name || team.abbr || '', teamAbbr: team.abbr || '',
+      ev: ev, teamData: s.matchup ? s.matchup[which] : null, teamIsHome: which === 'home',
+      entity: { team: team, event: null }, stat: 'Team Total', tf: 'L10', situ: 'all',
+      side: 'over', view: 'chart', venue: which === 'home' ? 'home' : 'away',
+      line: null, lineManual: false
+    };
+  }
+  function emMatchupSmartCandidates(s) {
+    var out = [];
+    var away = emMatchupTeamState(s, 'away');
+    var home = emMatchupTeamState(s, 'home');
+    [away, home].forEach(function (ts, ti) {
+      if (!ts) return;
+      var list = emSmartCandidatesFor(ts, {
+        teamAngles: true, includeTotal: ti === 0, includeMoneyline: true
+      });
+      list.forEach(function (x) {
+        x.team = ts.teamAbbr || '';
+        x.teamSide = ti === 0 ? 'away' : 'home';
+        var mk = x.marketType || x.statKey || '';
+        if (mk === 'Spread') x.sharedMarket = 'game:Spread';
+        else if (mk === 'Total') x.sharedMarket = 'game:Total';
+        else if (mk === 'Moneyline') x.sharedMarket = 'game:Moneyline';
+        else if (mk === 'Team Total') x.sharedMarket = 'teamtotal:' + x.team;
+      });
+      out = out.concat(list);
+    });
+    var seen = {}, dedup = [];
+    out.forEach(function (x) {
+      if (!x.key || seen[x.key]) return;
+      seen[x.key] = 1;
+      dedup.push(x);
+    });
+    return dedup;
+  }
+  function emMatchupCardsHTML(s) {
+    var ev = s.ev || {};
+    var out = '<div class="em-match-teams-grid">';
+    ['away', 'home'].forEach(function (which) {
+      var t = ev[which] || {};
+      var data = s.matchup ? s.matchup[which] : null;
+      var gs = ((data && data.games) || []).filter(function (g) { return g && g.state === 'final'; });
+      var w = 0;
+      gs.forEach(function (g) { if (g.won) w++; });
+      var rec = gs.length ? (w + '-' + (gs.length - w)) : '';
+      out += '<button type="button" class="em-match-team-btn" data-action="open-entity-market" data-kind="team" data-league="' + esc(s.league) +
+        '" data-id="' + esc(t.id || '') + '" data-name="' + esc(t.name || t.abbr || '') + '" data-abbr="' + esc(t.abbr || '') + '">' +
+        logoImg(t.logo, 'em-match-logo', t.abbr) +
+        '<span class="em-match-team-t"><b>' + esc(t.abbr || '') + '</b><small>' + esc(t.name || '') + (rec ? ' · ' + esc(rec) : '') + '</small></span>' +
+        '<span class="em-match-team-go">TEAM HUB ▸</span>' +
+      '</button>';
+    });
+    out += '</div>';
+    return out;
+  }
+  function emMatchupHeaderHTML(s) {
+    var ev = s.ev || {};
+    var away = ev.away || {}, home = ev.home || {};
+    var title = s.name || ((away.abbr || 'AWAY') + ' @ ' + (home.abbr || 'HOME'));
+    if (s.loading || !ev.away) {
+      return '<div class="card em-head-card em-hero em-match-hero">' +
+        '<div class="em-head-top em-hero-main"><div class="em-avatar em-avatar-team"><b class="em-initials">VS</b></div>' +
+          '<div class="em-head-info em-hero-info"><div class="em-name-line"><h3 class="em-name">' + esc(title) + '</h3></div>' +
+          '<div class="em-meta">' + esc(lgOf(s.league).name) + '</div>' +
+          '<div class="em-matchup"><span class="em-up-tag">LOADING</span></div></div>' +
+          '<div class="em-hero-actions"><button class="sheet-back em-hero-back" data-action="sheet-back" aria-label="Back">‹</button>' +
+          '<button class="sheet-x em-hero-x" data-action="close-sheet" aria-label="Close">✕</button></div>' +
+        '</div></div>';
+    }
+    var st = ev.status || {};
+    var when = DK.clockLabel(st) || '';
+    var tag = st.state === 'live' ? 'LIVE' : st.state === 'final' ? 'FINAL' : 'UPCOMING';
+    var meta = lgOf(s.league).name + (ev.venue ? ' · ' + ev.venue : '') + (ev.broadcast ? ' · ' + ev.broadcast : '');
+    return '<div class="card em-head-card em-hero em-match-hero">' +
+      '<div class="em-head-top em-hero-main">' +
+        '<div class="em-avatar em-avatar-team"><b class="em-initials">VS</b></div>' +
+        '<div class="em-head-info em-hero-info"><div class="em-name-line"><h3 class="em-name">' + esc(title) + '</h3></div>' +
+          '<div class="em-meta">' + esc(meta) + '</div>' +
+          '<div class="em-matchup"><span class="em-up-tag' + (st.state === 'live' ? ' is-live' : '') + '">' + tag + '</span>' +
+            '<b class="em-up-match">' + esc((away.abbr || away.name || 'AWAY') + ' @ ' + (home.abbr || home.name || 'HOME')) + '</b>' +
+            (when ? '<span class="em-up-when">· ' + esc(when) + '</span>' : '') +
+          '</div></div>' +
+        '<div class="em-hero-actions">' +
+          '<button class="sheet-back em-hero-back" data-action="sheet-back" aria-label="Back">‹</button>' +
+          '<button class="pill em-deep-pill" data-action="em-deep">Game Page</button>' +
+          '<button class="sheet-x em-hero-x" data-action="close-sheet" aria-label="Close">✕</button>' +
+        '</div>' +
+      '</div></div>';
+  }
+  function emMatchupBodyHTML(s) {
+    s.smart = emBuildSmart(s);
+    return '<div class="em-wrap em-match-wrap">' + emHeaderHTML(s) + emSmartHTML(s) +
+      '<div class="card em-match-teams"><div class="em-card-head"><div><b>TEAM HUBS</b>' +
+      '<span class="em-sub">Both teams · spread, team total and moneyline angles</span></div></div>' +
+      emMatchupCardsHTML(s) + '</div>' +
+      '<div class="em-footnote">Smart SGP scoring uses real team logs and live quoted prices for this game. No price or team angle is invented.</div></div>';
   }
 
   /* A hub fixture may not be on the live board (for example a game two days
@@ -9820,7 +10441,7 @@
 
   function openEntityMarket(kind, league, id, name, abbr) {
     if (!id) { toast('No entity id for this market hub'); return; }
-    kind = kind === 'team' ? 'team' : 'player';
+    kind = kind === 'team' ? 'team' : (kind === 'matchup' ? 'matchup' : 'player');
     if (watchedGameId) { DK.unwatchGame(watchedGameId); watchedGameId = null; }
     stopTailPoll();
     stopDkPoll();
@@ -9828,10 +10449,47 @@
       type: 'entity-market', kind: kind, league: league, id: String(id), name: name || '', teamAbbr: abbr || '',
       loading: true, error: null, tf: 'L10', stat: emDefaultStat(kind, league), view: 'chart',
       situ: 'all', side: 'over', line: null, lineManual: false, venue: '', entity: null, playerData: null, teamData: null,
-      ev: null, teamIsHome: false
+      ev: null, teamIsHome: false, matchup: null
     };
     state.sheet = s;
     openSheet(emSheetHTML(emStateBodyHTML(s, '<div class="skeleton-row"><span></span><span></span><span></span></div>')));
+    if (kind === 'matchup') {
+      var evNow = emFindEvent(String(id));
+      var evReq = evNow ? Promise.resolve(evNow) : DK.API.game(league, String(id)).then(function (g) {
+        if (!g) return null;
+        if (g.away && g.home) {
+          g.id = g.id || String(id);
+          g.league = g.league || league;
+          g.status = g.status || { state: 'up', start: '' };
+          emDetachedEvents[String(g.id)] = g;
+          return g;
+        }
+        return null;
+      }).catch(function () { return null; });
+      evReq.then(function (ev) {
+        if (state.sheet !== s) return;
+        if (!ev || !ev.away || !ev.home) {
+          s.loading = false;
+          s.error = 'Matchup feed unavailable';
+          renderEntityMarketSheet(false);
+          return;
+        }
+        s.ev = ev;
+        s.name = s.name || ((ev.away.abbr || 'AWAY') + ' @ ' + (ev.home.abbr || 'HOME'));
+        s.entity = { name: s.name, league: league };
+        return Promise.all([
+          DK.API.team(league, String(ev.away.id)).catch(function () { return null; }),
+          DK.API.team(league, String(ev.home.id)).catch(function () { return null; })
+        ]).then(function (td) {
+          if (state.sheet !== s) return;
+          s.matchup = { away: td[0], home: td[1] };
+          s.loading = false;
+          renderEntityMarketSheet(false);
+          emLoadMarkets(s);
+        });
+      });
+      return;
+    }
     Promise.all([
       DK.loadEntity(league, kind, String(id), name),
       kind === 'player' ? DK.API.player(league, String(id), 82).catch(function () { return null; })
@@ -9864,6 +10522,7 @@
   }
 
   function emHeaderHTML(s) {
+    if (s.kind === 'matchup') return emMatchupHeaderHTML(s);
     var ent = s.entity || {};
     var ev = s.ev;
     var up = ent.event || null;
@@ -9908,15 +10567,23 @@
       boxes = keys.map(function (k) {
         var rows = emPlayerRows(s, k);
         var has = rows.length > 0;
-        return '<div class="em-hstat"><span>' + k + '</span><b>' + (has ? emAvgVal(rows).toFixed(1) : '—') + '</b><small>Season Avg</small></div>';
+        var on = s.stat === k;
+        return '<button type="button" class="em-hstat' + (on ? ' is-active' : '') + '" data-action="em-stat" data-v="' + esc(k) +
+          '" aria-pressed="' + (on ? 'true' : 'false') + '" title="Show ' + esc(emStatLabel('player', k)) + ' chart"><span>' + esc(k) +
+          '</span><b>' + (has ? emAvgVal(rows).toFixed(1) : '—') + '</b><small>Season Avg</small></button>';
       }).join('');
     } else {
       var gs = emTeamAllGames(s);
       var pf = 0, pa = 0;
       gs.forEach(function (g) { pf += Number(g.mineScore) || 0; pa += Number(g.oppScore) || 0; });
       var w = gs.filter(function (g) { return g.won; }).length;
+      var heroStatMap = { PF: 'Team Total', PA: 'Total', DIFF: 'Spread', REC: 'Spread' };
       boxes = [['PF', gs.length ? (pf / gs.length).toFixed(1) : '—'], ['PA', gs.length ? (pa / gs.length).toFixed(1) : '—'], ['DIFF', gs.length ? emFmtSigned((pf - pa) / gs.length) : '—'], ['REC', gs.length ? w + '-' + (gs.length - w) : '—']].map(function (b) {
-        return '<div class="em-hstat"><span>' + b[0] + '</span><b>' + esc(b[1]) + '</b><small>Season Avg</small></div>';
+        var target = heroStatMap[b[0]] || 'Spread';
+        var on = s.stat === target;
+        return '<button type="button" class="em-hstat' + (on ? ' is-active' : '') + '" data-action="em-stat" data-v="' + esc(target) +
+          '" aria-pressed="' + (on ? 'true' : 'false') + '" title="Show ' + esc(target) + ' chart"><span>' + b[0] + '</span><b>' + esc(b[1]) +
+          '</b><small>Season Avg</small></button>';
       }).join('');
     }
     return '<div class="card em-head-card em-hero">' +
@@ -9957,17 +10624,16 @@
         txt = emFmtLine(c.mainLine);
         if (d.key === 'Spread' && c.mainLine != null && Number(c.mainLine) > 0) txt = '+' + txt;
       }
-      return '<button class="pill em-stat-pill' + (s.stat === d.key ? ' active' : '') + '" data-action="em-stat" data-v="' + esc(d.key) + '">' +
+      return '<button type="button" class="pill em-stat-pill' + (s.stat === d.key ? ' active' : '') + '" data-action="em-stat" data-v="' + esc(d.key) + '" aria-pressed="' + (s.stat === d.key ? 'true' : 'false') + '">' +
         '<b>' + esc(d.label) + '</b>' + (hasLine ? '<small>' + esc(txt) + '</small>' : '') + '</button>';
     }).join('');
-    var count = defs.filter(function (d) { return rowsFor(d.key) > 0; }).length;
     return '<div class="em-filters">' +
       '<div class="em-pillrow em-tfrow">' + tfHtml + '</div>' +
       '<div class="em-viewtoggle">' +
-        '<button class="em-vbtn' + (s.view !== 'all' ? ' on' : '') + '" data-action="em-view" data-v="chart">CHART &amp; LADDER <em>' + count + '</em></button>' +
-        '<button class="em-vbtn' + (s.view === 'all' ? ' on' : '') + '" data-action="em-view" data-v="all">ALL MARKETS <em>GRID</em></button>' +
+        '<button type="button" class="em-vbtn' + (s.view !== 'all' ? ' on' : '') + '" data-action="em-view" data-v="chart" aria-pressed="' + (s.view !== 'all' ? 'true' : 'false') + '">📈 Trends &amp; Lines</button>' +
+        '<button type="button" class="em-vbtn' + (s.view === 'all' ? ' on' : '') + '" data-action="em-view" data-v="all" aria-pressed="' + (s.view === 'all' ? 'true' : 'false') + '">🎯 Full Board</button>' +
       '</div>' +
-      '<div class="em-pillrow em-statrow">' + statHtml + '</div>' +
+      '<div class="em-pillrow em-statrow" aria-label="Stat markets">' + statHtml + '</div>' +
     '</div>';
   }
 
@@ -10312,9 +10978,10 @@
         '<td class="em-td-s">' + emSparkHTML(sparkVals, line, d.key) + '</td>' +
         '<td class="em-td-o">' + (ov || '<span class="em-noprice">—</span>') + '</td>' +
         '<td class="em-td-u">' + (un || '<span class="em-noprice">—</span>') + '</td>' +
+        '<td class="em-td-t"><button type="button" class="em-trends-btn" data-action="em-open-stat" data-stat="' + esc(d.key) + '">📈 Trends</button></td>' +
       '</tr>';
     }).join('');
-    if (!rowsHtml) rowsHtml = '<tr><td colspan="5"><div class="em-empty">No game log published for this entity yet.</div></td></tr>';
+    if (!rowsHtml) rowsHtml = '<tr><td colspan="6"><div class="em-empty">No game log published for this entity yet.</div></td></tr>';
     var hub = state.slipHub, ev = s.ev;
     var loading = false;
     if (ev) {
@@ -10324,15 +10991,17 @@
     return '<div class="card em-allcard">' +
       '<div class="em-allhead"><div><b>ALL MARKETS TERMINAL</b><span>' + esc(s.name || 'Entity') + ' · L10 Hit Rates &amp; Projections</span></div>' +
         '<em class="em-sync' + (loading ? ' wait' : '') + '">' + (loading ? 'SYNCING' : 'SYNCED LIVE') + '</em></div>' +
-      '<div class="em-tablewrap"><table class="em-table"><thead><tr><th>MARKET</th><th>LINE</th><th>L10 TREND</th><th>OVER</th><th>UNDER</th></tr></thead>' +
+      '<div class="em-tablewrap"><table class="em-table"><thead><tr><th>MARKET</th><th>LINE</th><th>L10 TREND</th><th>OVER</th><th>UNDER</th><th>CHART</th></tr></thead>' +
       '<tbody>' + rowsHtml + '</tbody></table></div>' +
-      '<div class="em-note">Tap any row to open that market’s Chart &amp; Ladder. Prices come from live feeds; missing lines are omitted.</div>' +
+      '<div class="em-note">Tap 📈 Trends on any row to jump straight into that stat’s chart. Prices come from live feeds; missing lines are omitted.</div>' +
     '</div>';
   }
 
   function emBodyHTML(s) {
+    if (s.kind === 'matchup') return emMatchupBodyHTML(s);
     var view = emView(s);
-    var body = '<div class="em-wrap">' + emHeaderHTML(s) + emFiltersHTML(s, view);
+    s.smart = emBuildSmart(s);
+    var body = '<div class="em-wrap">' + emHeaderHTML(s) + emFiltersHTML(s, view) + emSmartHTML(s);
     if (s.view === 'all') {
       body += emAllMarketsHTML(s);
     } else {
@@ -10362,7 +11031,7 @@
         '<div class="banner" style="margin:12px 14px">' + esc(s.error) + ' <button class="btn sm" data-action="em-retry">RETRY</button></div>')));
       return;
     }
-    s.ev = emEnsureEvent(s);
+    if (s.kind !== 'matchup') s.ev = emEnsureEvent(s);
     var bodyHtml = emBodyHTML(s);
     /* Heal the hub in place so threshold steps and live price ticks keep
        scroll, nodes and the animated chart marker instead of rebuilding the
@@ -10378,6 +11047,19 @@
       if (emRange) {
         var emWant = emRange.getAttribute('value');
         if (emWant != null && emRange.value !== emWant) emRange.value = emWant;
+      }
+      if (bodyEl.__emStat !== s.stat) {
+        bodyEl.__emStat = s.stat;
+        var statRail = bodyEl.querySelector('.em-statrow');
+        var activePill = statRail && statRail.querySelector('.em-stat-pill.active');
+        if (statRail && activePill) {
+          var railW = statRail.clientWidth;
+          var pl = activePill.offsetLeft;
+          var pr = pl + activePill.offsetWidth;
+          if (pl < statRail.scrollLeft || pr > statRail.scrollLeft + railW) {
+            statRail.scrollLeft = Math.max(0, pl - Math.max(0, (railW - activePill.offsetWidth) / 2));
+          }
+        }
       }
       if (keepScroll && y) bodyEl.scrollTop = y;
       return;
@@ -13796,7 +14478,8 @@
       case 'em-deep': {
         var ems = state.sheet;
         if (!ems || ems.type !== 'entity-market') break;
-        if (ems.kind === 'team') openTeam(ems.league, ems.id, ems.teamAbbr || (ems.entity && ems.entity.abbr) || '', ems.name || (ems.entity && ems.entity.name) || '');
+        if (ems.kind === 'matchup') openGame(ems.id, ems.league, 'matchup', ems.name || '');
+        else if (ems.kind === 'team') openTeam(ems.league, ems.id, ems.teamAbbr || (ems.entity && ems.entity.abbr) || '', ems.name || (ems.entity && ems.entity.name) || '');
         else openPlayer(ems.id, ems.league, ems.name || (ems.entity && ems.entity.name) || '');
         break;
       }
@@ -13897,36 +14580,40 @@
         var rLine = Number(el.dataset.line);
         if (!isFinite(rLine)) rLine = null;
         var rKey = rGame + ':em:' + rBook + ':' + rMkey + ':' + rSide + ':' + emFmtLine(rLine);
-        var rHad = state.slip.legs.some(function (l) { return l.key === rKey; });
-        if (rHad) {
-          state.slip.legs = state.slip.legs.filter(function (l) { return l.key !== rKey; });
-          toast('Removed from slip');
-        } else {
-          var rLabel = el.dataset.label || (rMkey + ' ' + emFmtLine(rLine));
-          state.slip.legs.push({
-            key: rKey,
-            game: rEv.away.abbr + ' @ ' + rEv.home.abbr,
-            market: rLabel,
-            odds: Math.round(rOdds),
-            dec: toDecimal(rOdds),
-            showOdds: true,
-            kind: rKind,
-            side: rSide,
-            team: el.dataset.team || '',
-            line: rLine,
-            xBook: rBook,
-            xGame: rGame,
-            xLeague: rEv.league,
-            xCat: rMkey === 'Team Total' ? 'team' : 'game',
-            xFmt: rKind,
-            xType: rMkey,
-            xLine: rLine,
-            xLineText: rLine == null ? '' : emFmtLine(rLine),
-            xEntityName: rMkey === 'Team Total' ? (el.dataset.team || '') : '',
-            emRung: true
-          });
+        var rLabel = el.dataset.label || (rMkey + ' ' + emFmtLine(rLine));
+        var rSubj = rMkey === 'Spread' ? (el.dataset.team || '') : (rMkey === 'Team Total' ? (el.dataset.team || '') : 'Game Total');
+        var rLeg = {
+          key: rKey,
+          game: rEv.away.abbr + ' @ ' + rEv.home.abbr,
+          market: rLabel,
+          odds: Math.round(rOdds),
+          dec: toDecimal(rOdds),
+          showOdds: true,
+          kind: rKind,
+          side: rSide,
+          team: el.dataset.team || '',
+          line: rLine,
+          xBook: rBook,
+          xGame: rGame,
+          xLeague: rEv.league,
+          xCat: rMkey === 'Team Total' ? 'team' : 'game',
+          xFmt: rKind,
+          xType: rMkey,
+          xLine: rLine,
+          xLineText: rLine == null ? '' : emFmtLine(rLine),
+          xEntityName: rMkey === 'Team Total' ? (el.dataset.team || '') : '',
+          emRung: true, emSubject: rSubj, emStat: rMkey
+        };
+        emAttachSaferLeg(rLeg);
+        var rRes = addSlipLegGuard(rLeg);
+        if (rRes === 'added') {
           openSlipDrawer();
           toast('Added · ' + bookOf(rBook).name + ' ' + oddsLine(rOdds));
+        } else if (rRes === 'removed') {
+          toast('Removed from slip');
+        } else if (rRes === 'conflict') {
+          openSlipDrawer();
+          toast('Same market already on the slip — choose Swap or Keep Existing');
         }
         render();
         refreshAddSheets();
@@ -14267,39 +14954,42 @@
         });
         if (!xg2 || !xs2) { toast('That price is no longer available'); break; }
         var xlegKey = xb + ':' + xgid2 + ':' + xg2.key + ':' + xs2.key;
-        var xHad = state.slip.legs.some(function (l) { return l.key === xlegKey; });
-        if (xHad) {
-          state.slip.legs = state.slip.legs.filter(function (l) { return l.key !== xlegKey; });
-          toast('Removed from slip');
-        } else {
-          var xOdds = Math.round(Number(xs2.odds));
-          if (!isFinite(xOdds) || xOdds === 0) { toast('That price is no longer available'); break; }
-          state.slip.legs.push({
-            key: xlegKey,
-            game: xev2.away.abbr + ' @ ' + xev2.home.abbr,
-            market: xs2.legText || ((xg2.title || xg2.entityName || xg2.type || '') + ' ' + (xs2.label || '')).trim(),
-            odds: xOdds,
-            dec: toDecimal(xOdds),
-            showOdds: true,
-            kind: 'xprop',
-            estimated: false,
-            xBook: xb,
-            xGame: xgid2,
-            xLeague: xev2.league,
-            xMarket: xg2.key,
-            xSel: xs2.key,
-            xSelLabel: xs2.label || '',
-            xCat: xg2.category,
-            xFmt: xg2.format,
-            xType: xg2.type,
-            xStat: xg2.statKey || xStatKeyFromType(xg2.type || ''),
-            xEntityName: xg2.entityName || xg2.title || '',
-            xLine: xg2.line != null ? xg2.line : (xs2.line != null ? xs2.line : null),
-            xLineText: xg2.lineText || xs2.lineText || ''
-          });
+        var xOdds = Math.round(Number(xs2.odds));
+        if (!isFinite(xOdds) || xOdds === 0) { toast('That price is no longer available'); break; }
+        var xLeg = {
+          key: xlegKey,
+          game: xev2.away.abbr + ' @ ' + xev2.home.abbr,
+          market: xs2.legText || ((xg2.title || xg2.entityName || xg2.type || '') + ' ' + (xs2.label || '')).trim(),
+          odds: xOdds,
+          dec: toDecimal(xOdds),
+          showOdds: true,
+          kind: 'xprop',
+          estimated: false,
+          xBook: xb,
+          xGame: xgid2,
+          xLeague: xev2.league,
+          xMarket: xg2.key,
+          xSel: xs2.key,
+          xSelLabel: xs2.label || '',
+          xCat: xg2.category,
+          xFmt: xg2.format,
+          xType: xg2.type,
+          xStat: xg2.statKey || xStatKeyFromType(xg2.type || ''),
+          xEntityName: xg2.entityName || xg2.title || '',
+          xLine: xg2.line != null ? xg2.line : (xs2.line != null ? xs2.line : null),
+          xLineText: xg2.lineText || xs2.lineText || ''
+        };
+        emAttachSaferLeg(xLeg);
+        var xRes = addSlipLegGuard(xLeg);
+        if (xRes === 'added') {
           openSlipDrawer();
           loadXMarkets(xev2, xb, true);
           toast('Added · ' + bookOf(xb).name + ' ' + (xs2.text || oddsLine(xOdds)));
+        } else if (xRes === 'removed') {
+          toast('Removed from slip');
+        } else if (xRes === 'conflict') {
+          openSlipDrawer();
+          toast('Same market already on the slip — choose Swap or Keep Existing');
         }
         render();
         refreshAddSheets();
@@ -14318,40 +15008,42 @@
         });
         if (!dkMg || !dkMs) { toast('That price is no longer available'); break; }
         var dkKey = 'dk:' + dkGid + ':' + dkMg.key + ':' + dkMs.key;
-        var dkHad = false;
-        state.slip.legs.forEach(function (l) { if (l.key === dkKey) dkHad = true; });
-        if (dkHad) {
-          state.slip.legs = state.slip.legs.filter(function (l) { return l.key !== dkKey; });
-          toast('Removed from slip');
-        } else {
-          var dkOdds = Math.round(Number(dkMs.odds));
-          if (!isFinite(dkOdds) || dkOdds === 0) { toast('That price is no longer available'); break; }
-          state.slip.legs.push({
-            key: dkKey,
-            game: dkEv.away.abbr + ' @ ' + dkEv.home.abbr,
-            market: dkLegText(dkEv, dkMg, dkMs),
-            odds: dkOdds,
-            dec: toDecimal(dkOdds),
-            showOdds: true,
-            kind: 'dk',
-            estimated: false,
-            onlyBook: 'dk',
-            dkGame: dkGid,
-            dkLeague: dkEv.league,
-            dkMarket: dkMg.key,
-            dkSel: dkMs.key,
-            dkCat: dkMg.category,
-            dkFmt: dkMg.format,
-            dkGroupType: dkMg.type,
-            dkEntityType: dkMg.entityType,
-            dkEntityId: dkMg.entityId || '',
-            dkLine: dkMg.line != null ? dkMg.line : (dkMs.line != null ? dkMs.line : null),
-            dkLineText: dkMg.lineText || dkMs.lineText || '',
-            dkType: dkMg.type
-          });
+        var dkOdds = Math.round(Number(dkMs.odds));
+        if (!isFinite(dkOdds) || dkOdds === 0) { toast('That price is no longer available'); break; }
+        var dkLeg = {
+          key: dkKey,
+          game: dkEv.away.abbr + ' @ ' + dkEv.home.abbr,
+          market: dkLegText(dkEv, dkMg, dkMs),
+          odds: dkOdds,
+          dec: toDecimal(dkOdds),
+          showOdds: true,
+          kind: 'dk',
+          estimated: false,
+          onlyBook: 'dk',
+          dkGame: dkGid,
+          dkLeague: dkEv.league,
+          dkMarket: dkMg.key,
+          dkSel: dkMs.key,
+          dkCat: dkMg.category,
+          dkFmt: dkMg.format,
+          dkGroupType: dkMg.type,
+          dkEntityType: dkMg.entityType,
+          dkEntityId: dkMg.entityId || '',
+          dkLine: dkMg.line != null ? dkMg.line : (dkMs.line != null ? dkMs.line : null),
+          dkLineText: dkMg.lineText || dkMs.lineText || '',
+          dkType: dkMg.type
+        };
+        emAttachSaferLeg(dkLeg);
+        var dkRes = addSlipLegGuard(dkLeg);
+        if (dkRes === 'added') {
           openSlipDrawer();
           loadHubProps(dkEv, true, true);
           toast('Added · DraftKings ' + (dkMs.text || oddsLine(dkOdds)));
+        } else if (dkRes === 'removed') {
+          toast('Removed from slip');
+        } else if (dkRes === 'conflict') {
+          openSlipDrawer();
+          toast('Same market already on the slip — choose Swap or Keep Existing');
         }
         render();
         refreshAddSheets();
@@ -14369,32 +15061,33 @@
         });
         if (!fGrp || !fSel) { toast('That future is no longer available'); break; }
         var fKey = 'dkf:' + fLg + ':' + fGrp.key + ':' + fSel.key;
-        var fHad = false;
-        state.slip.legs.forEach(function (l) { if (l.key === fKey) fHad = true; });
-        if (fHad) {
-          state.slip.legs = state.slip.legs.filter(function (l) { return l.key !== fKey; });
-          toast('Removed from slip');
-        } else {
-          var fOdds = Math.round(Number(fSel.odds));
-          if (!isFinite(fOdds) || fOdds === 0) { toast('That future is no longer available'); break; }
-          state.slip.legs.push({
-            key: fKey,
-            game: lgOf(fLg).name + ' FUTURES',
-            market: fGrp.name + ' · ' + fSel.label,
-            odds: fOdds,
-            dec: toDecimal(fOdds),
-            showOdds: true,
-            kind: 'future',
-            estimated: false,
-            onlyBook: 'dk',
-            dkFuture: true,
-            futureLeague: fLg,
-            futureGroup: fGrp.key,
-            futureSel: fSel.key
-          });
+        var fOdds = Math.round(Number(fSel.odds));
+        if (!isFinite(fOdds) || fOdds === 0) { toast('That future is no longer available'); break; }
+        var fLeg = {
+          key: fKey,
+          game: lgOf(fLg).name + ' FUTURES',
+          market: fGrp.name + ' · ' + fSel.label,
+          odds: fOdds,
+          dec: toDecimal(fOdds),
+          showOdds: true,
+          kind: 'future',
+          estimated: false,
+          onlyBook: 'dk',
+          dkFuture: true,
+          futureLeague: fLg,
+          futureGroup: fGrp.key,
+          futureSel: fSel.key
+        };
+        var fRes = addSlipLegGuard(fLeg);
+        if (fRes === 'added') {
           openSlipDrawer();
           loadHubFutures(fLg, true);
           toast('Added · DraftKings future ' + (fSel.text || oddsLine(fOdds)));
+        } else if (fRes === 'removed') {
+          toast('Removed from slip');
+        } else if (fRes === 'conflict') {
+          openSlipDrawer();
+          toast('Same market already on the slip — choose Swap or Keep Existing');
         }
         render();
         break;
@@ -14434,31 +15127,35 @@
         var propKey = 'dk:' + propGid + ':' + propPid + ':' + propType + ':' + propLine + ':' + propSide;
         var propNames = state.slipHub.names[propGid] || {};
         var propWho = (propNames[propPid] && propNames[propPid].name) || ('Athlete ' + propPid);
-        var propHad = false;
-        state.slip.legs.forEach(function (l) { if (l.key === propKey) propHad = true; });
-        if (propHad) {
-          state.slip.legs = state.slip.legs.filter(function (l) { return l.key !== propKey; });
-          toast('Removed from slip');
-        } else {
-          state.slip.legs.push({
-            key: propKey,
-            game: propEv.away.abbr + ' @ ' + propEv.home.abbr,
-            market: propWho + ' ' + (propSide === 'over' ? 'Over' : 'Under') + ' ' + propLine + ' ' + propType + ' (DraftKings)',
-            odds: Math.round(propOdds),
-            dec: toDecimal(propOdds),
-            showOdds: true,
-            kind: 'prop',
-            estimated: false,
-            onlyBook: 'dk',
-            propGame: propGid,
-            propId: propPid,
-            propType: propType,
-            propLine: Number(propLine),
-            propSide: propSide
-          });
+        var propLeg = {
+          key: propKey,
+          game: propEv.away.abbr + ' @ ' + propEv.home.abbr,
+          market: propWho + ' ' + (propSide === 'over' ? 'Over' : 'Under') + ' ' + propLine + ' ' + propType + ' (DraftKings)',
+          odds: Math.round(propOdds),
+          dec: toDecimal(propOdds),
+          showOdds: true,
+          kind: 'prop',
+          estimated: false,
+          onlyBook: 'dk',
+          propGame: propGid,
+          propId: propPid,
+          propType: propType,
+          propLine: Number(propLine),
+          propSide: propSide,
+          emSubject: propWho,
+          emStat: emStatKeyFromType(propType || '')
+        };
+        emAttachSaferLeg(propLeg);
+        var propRes = addSlipLegGuard(propLeg);
+        if (propRes === 'added') {
           openSlipDrawer();
           loadHubProps(propEv, true, true);
           toast('Added · DraftKings price ' + oddsLine(propOdds));
+        } else if (propRes === 'removed') {
+          toast('Removed from slip');
+        } else if (propRes === 'conflict') {
+          openSlipDrawer();
+          toast('Same market already on the slip — choose Swap or Keep Existing');
         }
         render();
         break;
@@ -14468,18 +15165,96 @@
         if (!sEv) { toast('That game left the board'); break; }
         var sLeg = legFrom(sEv, el.dataset.kind, el.dataset.side, hubOddsFor(sEv));
         if (!sLeg) { toast('No line for that market'); break; }
-        var at = -1;
-        state.slip.legs.forEach(function (l, i) { if (l.key === sLeg.key) at = i; });
-        if (at === -1) {
-          state.slip.legs.push(sLeg);
+        var sRes = addSlipLegGuard(sLeg);
+        if (sRes === 'added') {
           openSlipDrawer();
           hubEnsureDetails();
           toast(sLeg.market + ' added');
-        } else {
-          state.slip.legs.splice(at, 1);
+        } else if (sRes === 'conflict') {
+          openSlipDrawer();
+          toast('Same market already on the slip — choose Swap or Keep Existing');
         }
         render();
         refreshAddSheets();
+        break;
+      }
+      case 'smart-add': {
+        var ssa = state.sheet;
+        if (!ssa || ssa.type !== 'entity-market' || !ssa.smart || !ssa.smart.picks) break;
+        var saPick = ssa.smart.picks[Number(el.dataset.idx)];
+        if (!saPick) { toast('That smart pick is gone'); break; }
+        var saRes = addSlipLegGuard(saPick);
+        if (saRes === 'added') {
+          openSlipDrawer();
+          toast('Added · ' + (saPick.market || 'Smart pick'));
+        } else if (saRes === 'removed') {
+          toast('Removed from slip');
+        } else if (saRes === 'conflict') {
+          openSlipDrawer();
+          toast('Same market already on the slip — choose Swap or Keep Existing');
+        }
+        render();
+        refreshAddSheets();
+        break;
+      }
+      case 'smart-load': {
+        var ssl = state.sheet;
+        if (!ssl || ssl.type !== 'entity-market' || !ssl.smart || !ssl.smart.picks || !ssl.smart.picks.length) break;
+        var slAdded = 0, slConflict = false;
+        for (var sli = 0; sli < ssl.smart.picks.length; sli++) {
+          var slPick = ssl.smart.picks[sli];
+          var slRes = addSlipLegGuard(slPick, { skipExisting: true });
+          if (slRes === 'added') slAdded++;
+          else if (slRes === 'conflict') { slConflict = true; break; }
+        }
+        if (slAdded || slConflict) openSlipDrawer();
+        render();
+        refreshAddSheets();
+        if (slConflict) toast('Same market already on the slip — choose Swap or Keep Existing');
+        else if (slAdded) toast((ssl.smart.ctaLabel || 'Smart slip loaded') + ' · ' + slAdded + ' leg' + (slAdded === 1 ? '' : 's'));
+        else toast('All smart picks are already on the slip');
+        break;
+      }
+      case 'slip-conflict-swap': {
+        var scf = state.slipDrawer.conflict;
+        if (!scf || !scf.pending) break;
+        var scIdx = -1;
+        state.slip.legs.forEach(function (l, i) { if (l.key === scf.existingKey) scIdx = i; });
+        if (scIdx >= 0) state.slip.legs[scIdx] = scf.pending;
+        else state.slip.legs.push(scf.pending);
+        state.slipDrawer.conflict = null;
+        openSlipDrawer();
+        render();
+        refreshAddSheets();
+        toast('Leg swapped');
+        break;
+      }
+      case 'slip-conflict-keep':
+        state.slipDrawer.conflict = null;
+        renderSlipDrawer();
+        toast('Kept existing leg');
+        break;
+      case 'slip-safer-line': {
+        var sfKey = el.dataset.key;
+        var sfIdx = -1;
+        state.slip.legs.forEach(function (l, i) { if (l.key === sfKey) sfIdx = i; });
+        if (sfIdx < 0) break;
+        var sfOld = state.slip.legs[sfIdx];
+        var sfNext = sfOld && sfOld.safer;
+        if (!sfNext || !sfNext.key || !isFinite(Number(sfNext.odds)) || Number(sfNext.odds) === 0) {
+          toast('No safer line is posted for this leg');
+          break;
+        }
+        var sfDup = false;
+        state.slip.legs.forEach(function (l, i) { if (i !== sfIdx && l.key === sfNext.key) sfDup = true; });
+        if (sfDup) { toast('That safer line is already on the slip'); break; }
+        var sfCopy = JSON.parse(JSON.stringify(sfNext));
+        delete sfCopy.safer;
+        state.slip.legs[sfIdx] = sfCopy;
+        render();
+        refreshAddSheets();
+        renderSlipDrawer();
+        toast('Safer line loaded · ' + (sfCopy.market || ''));
         break;
       }
       case 'slip-save-later':
@@ -14555,6 +15330,7 @@
       }
       case 'slip-remove':
         state.slip.legs = state.slip.legs.filter(function (l) { return l.key !== el.dataset.key; });
+        if (state.slipDrawer.conflict && state.slipDrawer.conflict.existingKey === el.dataset.key) state.slipDrawer.conflict = null;
         render();
         refreshAddSheets();
         break;
@@ -14572,6 +15348,7 @@
       case 'slip-drawer-min':
         state.slipDrawer.open = false;
         state.slipDrawer.confirm = false;
+        state.slipDrawer.conflict = null;
         clearSlipConfirmTimer();
         renderSlipDrawer();
         break;
@@ -14607,6 +15384,7 @@
         /* Step 2: confirmed. Clear the legs and reset the guardrail. */
         state.slip.legs = [];
         state.slipDrawer.confirm = false;
+        state.slipDrawer.conflict = null;
         clearSlipConfirmTimer();
         render();
         refreshAddSheets();
@@ -14616,6 +15394,7 @@
       case 'slip-goto-hub':
         state.slipDrawer.open = false;
         state.slipDrawer.confirm = false;
+        state.slipDrawer.conflict = null;
         setTab('plus');
         break;
       case 'slip-stake':
@@ -14752,6 +15531,62 @@
     s.lineManual = Math.abs(rung.line - view.ctx.mainLine) >= 0.01;
     renderEntityMarketSheet(true);
   });
+
+  /* v135: tap and horizontal swipe on the right-edge slip handle. The rail
+     opens on a left swipe when at least one leg is on the slip; an open
+     drawer slides away on a right swipe. Vertical scroll is left free. */
+  (function initSlipSwipe() {
+    var rail = document.getElementById('slipRail');
+    var drawer = document.getElementById('slipDrawer');
+    function swipeOpen() {
+      if (!rail || state.slipDrawer.open || state.slip.legs.length < 1) return;
+      openSlipDrawer();
+      hubTick();
+      renderSlipDrawer();
+    }
+    function swipeClose() {
+      if (!state.slipDrawer.open) return;
+      state.slipDrawer.open = false;
+      state.slipDrawer.confirm = false;
+      state.slipDrawer.conflict = null;
+      clearSlipConfirmTimer();
+      renderSlipDrawer();
+    }
+    function bindSwipe(el, onSwipe) {
+      if (!el) return;
+      var sx = 0, sy = 0, tracking = false;
+      function start(x, y) { sx = x; sy = y; tracking = true; }
+      function end(x, y) {
+        if (!tracking) return;
+        tracking = false;
+        var dx = x - sx, dy = y - sy;
+        if (Math.abs(dx) < 44 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+        onSwipe(dx, dy);
+      }
+      el.addEventListener('touchstart', function (e) {
+        if (!e.touches || e.touches.length !== 1) { tracking = false; return; }
+        start(e.touches[0].clientX, e.touches[0].clientY);
+      }, { passive: true });
+      el.addEventListener('touchend', function (e) {
+        var t = e.changedTouches && e.changedTouches[0];
+        if (t) end(t.clientX, t.clientY);
+      }, { passive: true });
+      el.addEventListener('pointerdown', function (e) {
+        if (e.pointerType !== 'mouse') return;
+        start(e.clientX, e.clientY);
+      }, { passive: true });
+      el.addEventListener('pointerup', function (e) {
+        if (e.pointerType !== 'mouse') return;
+        end(e.clientX, e.clientY);
+      }, { passive: true });
+    }
+    bindSwipe(rail, function (dx) {
+      if (dx < 0) swipeOpen();
+    });
+    bindSwipe(drawer, function (dx) {
+      if (dx > 0) swipeClose();
+    });
+  })();
 
   window.addEventListener('popstate', function () {
     if (state.sheetIgnorePop) { state.sheetIgnorePop = false; return; }
