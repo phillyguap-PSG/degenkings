@@ -2772,16 +2772,17 @@
     });
   }
 
-  var EXTRA_PROP_BOOKS = { novig: 1, poly: 1, kalshi: 1 };
+  var EXTRA_PROP_BOOKS = { fd: 1, novig: 1, poly: 1, kalshi: 1 };
   function xKey(book, gid) { return book + ':' + gid; }
   var X_STAT_PATTERNS = [
-    ['points rebounds assists', 'pra'], ['points and rebounds and assists', 'pra'], ['points rebounds and assists', 'pra'], ['pts reb ast', 'pra'],
+    ['points rebounds assists', 'pra'], ['points and rebounds and assists', 'pra'], ['points rebounds and assists', 'pra'], ['pts reb ast', 'pra'], ['pts rebs asts', 'pra'],
     ['points rebounds', 'pr'], ['points and rebounds', 'pr'], ['points assists', 'pa'], ['points and assists', 'pa'], ['rebounds assists', 'ra'], ['rebounds and assists', 'ra'], ['assists and rebounds', 'ra'], ['assists and points', 'pa'], ['rebounds and points', 'pr'],
     ['free throws made', 'free_throws'], ['field goals made', 'field_goals'], ['carries', 'rushing_attempts'],
     ['steals blocks', 'steals_blocks'], ['steals and blocks', 'steals_blocks'], ['steals + blocks', 'steals_blocks'],
     ['double double', 'double_double'], ['triple double', 'triple_double'],
-    ['3 pointers made', 'threes'], ['three pointers made', 'threes'], ['3 point field goals', 'threes'], ['threes', 'threes'], ['three point', 'threes'],
-    ['passing and rushing yards', 'pass_rush_yards'], ['passing yards', 'passing_yards'], ['passing touchdowns', 'passing_tds'], ['passing td', 'passing_tds'],
+    ['3 pointers made', 'threes'], ['three pointers made', 'threes'], ['3 point field goals', 'threes'], ['3 pointers', 'threes'], ['three pointers', 'threes'], ['threes', 'threes'], ['three point', 'threes'],
+    ['passing and rushing yards', 'pass_rush_yards'], ['passing yds', 'passing_yards'], ['passing yards', 'passing_yards'], ['passing touchdowns', 'passing_tds'], ['passing td', 'passing_tds'],
+    ['rushing yds', 'rushing_yards'], ['receiving yds', 'receiving_yards'], ['rec yds', 'receiving_yards'],
     ['passing completions', 'completions'], ['completions', 'completions'], ['passing attempts', 'passing_attempts'],
     ['interceptions thrown', 'passing_ints'], ['interceptions', 'passing_ints'], ['rushing and receiving yards', 'rush_rec_yards'], ['rushing receiving yards', 'rush_rec_yards'],
     ['rushing yards', 'rushing_yards'], ['rushing attempts', 'rushing_attempts'], ['receiving yards', 'receiving_yards'], ['receptions', 'receptions'],
@@ -2935,7 +2936,7 @@
     });
     Object.keys(need).forEach(function (gid) {
       var ev = need[gid];
-      ['novig', 'poly', 'kalshi'].forEach(function (bk) {
+      ['fd', 'novig', 'poly', 'kalshi'].forEach(function (bk) {
         var key = xKey(bk, gid), meta = hub.xmeta[key];
         if (hub.xloading[key]) return;
         if (meta && meta.at && Date.now() - meta.at < 12000) return;
@@ -2989,7 +2990,8 @@
     var bookId = s.book || 'dk';
     var book = bookOf(bookId) || bookOf('dk');
     var isX = !!EXTRA_PROP_BOOKS[bookId];
-    var isRef = bookId === 'fd' || bookId === 'mgm' || bookId === 'czr';
+    var isRef = bookId === 'mgm' || bookId === 'czr';
+    var isFdLive = bookId === 'fd';
     var xk = xKey(bookId, s.id);
     var groups, meta, loading, err, stamp;
     if (isX) {
@@ -3025,9 +3027,11 @@
         esc(b.short) + tag + '</button>';
     }).join('') + '</div>';
     var note;
-    if (isX) note = 'Every ' + book.name + ' market for this game from its public feed is listed with the live best ask before fees. Tap odds to add to your slip. DegenKings takes no wagers; markets with no live quote are not shown.';
-    else if (isRef) note = book.name + ' does not publish a public prop feed. This is the DraftKings market list at DraftKings prices for reference only: tap a leg to add it, then TAIL ON ' + book.short + ' to check the line and odds on ' + book.name + '.';
-    else note = 'Every DraftKings prop, milestone, special, team and game market in the ESPN feed is listed with its real DraftKings price. Tap odds to add to your slip. Switch book above for Novig, Polymarket and Kalshi live markets, or a DraftKings reference list for books with no public prop feed.';
+    if (isX) note = isFdLive
+      ? 'FanDuel player props and game markets from FanDuel\'s public feed are listed with real FanDuel prices. Tap odds to add to your slip. If FanDuel has not posted a line for a game, the slip overall odds show a marked close estimate, not a FanDuel quote.'
+      : 'Every ' + book.name + ' market for this game from its public feed is listed with the live best ask before fees. Tap odds to add to your slip. DegenKings takes no wagers; markets with no live quote are not shown.';
+    else if (isRef) note = book.name + ' does not publish a public prop feed. This is the DraftKings market list at DraftKings prices for reference only: tap a leg to add it, then TAIL ON ' + book.short + ' to check the line and odds on ' + book.name + '. The slip overall odds show a marked close estimate for this book, not a book quote.';
+    else note = 'Every DraftKings prop, milestone, special, team and game market in the ESPN feed is listed with its real DraftKings price. Tap odds to add to your slip. Switch book above for FanDuel player props, Novig, Polymarket and Kalshi live markets, or a DraftKings reference list for books with no public prop feed.';
     var body = '<div class="dk-sheet">' + tabs +
       '<p class="hub-note" style="margin:8px 0 8px">' + esc(note) + '</p>' +
       '<input id="dkMarketSearch" class="dk-search" type="search" placeholder="Search player, team or market" value="' + esc(s.q || '') + '" autocomplete="off" aria-label="Search ' + esc(baseName) + ' markets" />';
@@ -3093,12 +3097,12 @@
           (list.length > shown.length
             ? '<button class="btn wide dk-more" type="button" data-action="dk-market-more">SHOW MORE ' + esc((isX ? book.name : 'DraftKings').toUpperCase()) + ' BETS (' + (list.length - shown.length) + ' LEFT)</button>'
             : '') +
-          '<p class="hub-prop-src">' + (isX ? esc(book.name) + ' public feed · best ask before fees' : (isRef ? 'DraftKings reference prices from ESPN · not ' + esc(book.name) + ' prices' : 'DraftKings prices from ESPN')) +
+          '<p class="hub-prop-src">' + (isX ? (isFdLive ? 'FanDuel public feed · real FanDuel prices' : esc(book.name) + ' public feed · best ask before fees') : (isRef ? 'DraftKings reference prices from ESPN · not ' + esc(book.name) + ' prices' : 'DraftKings prices from ESPN')) +
             (stamp ? ' · priced ' + esc(hubStamp(stamp)) : '') + ' · refreshes every 15s while open</p>';
       }
     }
     body += '</div>';
-    var sub = isX ? (book.name + ' · every market with a live ask, before fees') :
+    var sub = isX ? (isFdLive ? 'FanDuel · real player props from FanDuel public feed' : (book.name + ' · every market with a live ask, before fees')) :
       (isRef ? (book.name + ' · no public prop feed · DraftKings reference list') : 'DraftKings · real prices from ESPN');
     var html = shell(esc(ev.away.abbr + ' @ ' + ev.home.abbr) + ' markets', esc(sub), body);
     if (sheetEl.__sig !== html) {
@@ -3122,14 +3126,15 @@
     var rows = BOOKS.map(function (b) {
       var desc;
       if (b.id === 'dk') desc = 'Live DraftKings prices: main lines, player props, milestones, specials, team and game markets, and futures.';
-      else if (b.id === 'fd' || b.id === 'mgm') desc = 'Real feed prices delayed 10+ minutes for moneyline, spread and total main lines. No public prop feed: ALL BETS shows a DraftKings reference list you can tail to this book.';
-      else if (b.id === 'novig' || b.id === 'poly' || b.id === 'kalshi') desc = 'Live best ask before fees for main lines plus the full public prop and game market catalog. Markets with no live quote are not shown.';
-      else desc = 'No public live odds feed was found. Open the book to see its current odds before you place a bet.';
+      else if (b.id === 'fd') desc = 'FanDuel player props from FanDuel\'s public feed. Main lines use a real feed delayed 10+ minutes. Missing prop prices show a marked EST close estimate from real prices, not a FanDuel quote.';
+      else if (b.id === 'mgm') desc = 'Real feed prices delayed 10+ minutes for moneyline, spread and total main lines. No public prop feed: ALL BETS shows a DraftKings reference list, and the slip shows a marked EST close estimate for props.';
+      else if (b.id === 'novig' || b.id === 'poly' || b.id === 'kalshi') desc = 'Live best ask before fees for main lines plus the full public prop and game market catalog. A missing exact line in the slip shows a marked EST close estimate, not a book quote.';
+      else desc = 'No public live odds feed was found. ALL BETS shows a DraftKings reference list; the slip overall odds show a marked EST close estimate from real prices, not a Caesars quote.';
       return '<div class="trend-row"><div><div class="trend-name">' + esc(b.name) + '</div>' +
         '<div class="trend-meta">' + desc + '</div></div>' +
         '<button class="btn sm" data-action="open-book-app" data-v="' + esc(b.id) + '">' + esc(bookOpenLabel(b, true)) + '</button></div>';
     }).join('');
-    var body = '<div class="wrap" style="padding-bottom:6px"><p class="muted" style="font-size:11px;line-height:1.5;margin:0">DegenKings takes no wagers. Slip overall odds use real feed prices only and never guess a missing price; TAIL copies your legs and opens your book so you can check its odds and place the bet.</p></div>' + rows;
+    var body = '<div class="wrap" style="padding-bottom:6px"><p class="muted" style="font-size:11px;line-height:1.5;margin:0">DegenKings takes no wagers. Slip overall odds use real feed prices when available. A missing book price shows a clearly marked EST close estimate from real prices and typical book margin; it is not a book quote. TAIL copies your legs and opens your book so you can check its odds and place the bet.</p></div>' + rows;
     state.sheet = { type: 'book-odds' };
     openSheet(shell('Sportsbook odds', 'What each book shows in this app', body));
   }
@@ -3327,7 +3332,7 @@
     var top = '<section class="sec"><div class="sec-head"><div><h2 class="sec-title">DEGENKINGS SPORTSBOOK</h2>' +
         '<p class="sec-sub">Every market by book · build a slip · tail it to your book</p></div>' +
         '<button class="sec-link" data-action="open-books">BOOK: ' + esc(bookOf(state.book).short) + '</button></div>' +
-      '<p class="hub-note">Main lines, spreads and totals are live DraftKings prices. ALL BETS opens the full market list with a book switcher: DraftKings from ESPN, Novig, Polymarket and Kalshi live props and game markets, and a DraftKings reference list for books with no public prop feed. ' +
+      '<p class="hub-note">Main lines, spreads and totals are live DraftKings prices. ALL BETS opens the full market list with a book switcher: DraftKings from ESPN, FanDuel player props from FanDuel\'s public feed, Novig, Polymarket and Kalshi live props and game markets, and a DraftKings reference list for books with no public prop feed. The slip shows overall odds for every book: real feed prices where available, or a marked EST close estimate from real prices. ' +
         'DegenKings does not take wagers: TAIL copies the legs and opens your preferred book to place the bet.' +
         (at ? ' <span class="hub-updated">Updated ' + esc(DK.relative(at)) + ' · ' +
           (DK.store.live ? 'refreshes every ' + esc(pollText()) + 's' : 'live updates paused') + '</span>' : '') +
@@ -3724,6 +3729,42 @@
     if (!rd || !rd.books || !rd.books[bookId]) return null;
     return feedLegPrice(leg, slipMainLegEvent(leg), rd.books[bookId]);
   }
+  /* Typical margin (hold) by book and market type. Used only to turn real
+     prices from other books into one marked estimate when a book has no
+     exact real quote. An estimate is never presented as that book's quote. */
+  var BOOK_HOLD_PROP = { dk: 0.068, fd: 0.06, mgm: 0.068, czr: 0.072, novig: 0.018, poly: 0.025, kalshi: 0.03 };
+  var BOOK_HOLD_MAIN = { dk: 0.045, fd: 0.045, mgm: 0.045, czr: 0.05, novig: 0.015, poly: 0.025, kalshi: 0.025 };
+  function oddsToProb(price) {
+    var a = Number(price);
+    if (!isFinite(a) || a === 0) return null;
+    return a > 0 ? 100 / (a + 100) : (-a) / (-a + 100);
+  }
+  function probToOdds(p) {
+    p = Number(p);
+    if (!isFinite(p) || p <= 0 || p >= 1) return null;
+    var a = p > 0.5 ? -Math.round(100 * p / (1 - p)) : Math.round(100 * (1 - p) / p);
+    if (isFinite(a) && a > 0 && a < 100) a = 100;
+    return isFinite(a) && a !== 0 ? a : null;
+  }
+  function bookMargin(bookId, propFamily, category) {
+    var table = propFamily ? BOOK_HOLD_PROP : BOOK_HOLD_MAIN;
+    if (bookId && table[bookId] != null) return table[bookId];
+    if (propFamily) return category === 'team' ? 0.06 : 0.065;
+    return 0.05;
+  }
+  function slipEstimatedPrice(anchors, targetId, propFamily, category) {
+    if (!anchors || !anchors.length) return null;
+    var sum = 0, wsum = 0;
+    anchors.forEach(function (a) {
+      var p = oddsToProb(a.price);
+      if (p == null) return;
+      var w = a.weight || 1;
+      var fair = p / (1 + bookMargin(a.bookId, propFamily, category));
+      if (fair > 0.005 && fair < 0.995) { sum += fair * w; wsum += w; }
+    });
+    if (!wsum) return null;
+    return probToOdds((sum / wsum) * (1 + bookMargin(targetId, propFamily, category)));
+  }
   function slipBookTotals() {
     var legs = state.slip.legs || [];
     var bo = state.bookOdds;
@@ -3732,86 +3773,156 @@
     var anyLoading = mainLeagues.some(function (lg) { return !!bo.loading[lg]; });
     var rdCache = {};
     var extraCache = {};
+    var propFeedIds = ['fd', 'novig', 'poly', 'kalshi'];
     function extraRow(ev, bookId) {
       var k = bookId + ':' + ev.id;
       if (!Object.prototype.hasOwnProperty.call(extraCache, k)) extraCache[k] = findExtraEvent(ev, bookId);
       return extraCache[k];
     }
+    var ctxs = legs.map(function (l) {
+      var evMain = slipMainLegEvent(l);
+      var isXLeg = !!l.xBook;
+      var isDkLeg = !isXLeg && !!(l.dkGame || l.kind === 'prop' || l.propGame);
+      var isFuture = !!l.dkFuture;
+      var isProp = !evMain && !isFuture && (isXLeg || isDkLeg);
+      var category = isXLeg ? (l.xCat || '') : (l.dkGame ? (l.dkCat || '') : (l.kind === 'prop' ? 'props' : ''));
+      var gid = l.xGame || l.dkGame || l.propGame || '';
+      var ctx = {
+        leg: l, evMain: evMain, isXLeg: isXLeg, isDkLeg: isDkLeg, isFuture: isFuture, isProp: isProp,
+        category: category, gid: gid, propFamily: isProp && category !== 'game',
+        ref: isProp ? propRefFromLeg(l) : null, real: {}, pending: false
+      };
+      if (evMain) ctx.pending = anyLoading;
+      else if (isProp && gid) {
+        if (hub.loading[gid] || (isXLeg && hub.xdk[gid])) ctx.pending = true;
+        propFeedIds.forEach(function (bid) {
+          if (hub.xloading[xKey(bid, gid)]) ctx.pending = true;
+        });
+      }
+      return ctx;
+    });
+    function legRealPrice(c, bookId) {
+      var l = c.leg, evMain = c.evMain;
+      var isAsk = bookId === 'novig' || bookId === 'poly' || bookId === 'kalshi';
+      if (evMain) {
+        if (bookId === 'dk') {
+          var now = slipDrawerLegLive(l);
+          var p = now && now.price != null ? Number(now.price) : (l.odds != null ? Number(l.odds) : NaN);
+          return isFinite(p) && p !== 0 ? { price: p } : { why: anyLoading ? 'loading' : 'no price' };
+        }
+        if (bookId === 'fd' || bookId === 'mgm') {
+          if (!Object.prototype.hasOwnProperty.call(rdCache, evMain.id)) rdCache[evMain.id] = findRundownEvent(evMain);
+          var rd = rdCache[evMain.id];
+          var rp = rundownLegPrice(l, rd, bookId);
+          if (rp != null && isFinite(rp) && rp !== 0) return { price: rp, delayed: true };
+          return { why: !rd ? (anyLoading ? 'loading' : 'no price') : 'line differs' };
+        }
+        if (isAsk) {
+          var row = extraRow(evMain, bookId);
+          var ap = row ? feedLegPrice(l, evMain, row) : null;
+          if (ap != null && isFinite(ap) && ap !== 0) return { price: ap };
+          if (!row) return { why: anyLoading ? 'loading' : 'no price' };
+          return { why: (l.kind === 'spread' || l.kind === 'total') ? 'line differs' : 'no price' };
+        }
+        return { why: 'no feed' };
+      }
+      if (c.isFuture) {
+        if (bookId !== 'dk') return { why: 'DK only' };
+        var nowF = slipDrawerLegLive(l);
+        var pF = nowF && nowF.price != null ? Number(nowF.price) : (l.odds != null ? Number(l.odds) : NaN);
+        return isFinite(pF) && pF !== 0 ? { price: pF } : { why: 'no price' };
+      }
+      if (bookId === 'dk') {
+        if (c.isDkLeg) {
+          var nowDk = slipDrawerLegLive(l);
+          var pDk = nowDk && nowDk.price != null ? Number(nowDk.price) : (l.odds != null ? Number(l.odds) : NaN);
+          return isFinite(pDk) && pDk !== 0 ? { price: pDk } : { why: 'no price' };
+        }
+        if (c.isProp) {
+          var dkGroups = hub.markets[c.gid];
+          if (!dkGroups) return { why: (hub.loading[c.gid] || hub.xdk[c.gid]) ? 'loading' : 'no price' };
+          var md = matchGroupsForRef(dkGroups, c.gid, c.ref);
+          if (md.status === 'ok') return { price: md.price };
+          if (md.status === 'line') return { why: 'line differs' };
+          if (md.status === 'none' && c.ref) return { why: 'no quote' };
+          return { why: 'no price' };
+        }
+        return { why: 'no price' };
+      }
+      if (bookId === 'fd') {
+        if (c.isXLeg && l.xBook === 'fd') {
+          var nowFd = slipDrawerLegLive(l);
+          var pFd = nowFd && nowFd.price != null ? Number(nowFd.price) : (l.odds != null ? Number(l.odds) : NaN);
+          if (isFinite(pFd) && pFd !== 0) return { price: pFd };
+        }
+        if (c.isProp) {
+          var keyFd = xKey('fd', c.gid);
+          var groupsFd = hub.xmarkets[keyFd];
+          if (!groupsFd) return { why: (hub.xloading[keyFd] || (c.isXLeg && hub.xloading[xKey(l.xBook, c.gid)])) ? 'loading' : 'no feed' };
+          var mfd = matchGroupsForRef(groupsFd, c.gid, c.ref);
+          if (mfd.status === 'ok') return { price: mfd.price };
+          if (mfd.status === 'line') return { why: 'line differs' };
+          if (mfd.status === 'none' && c.ref) return { why: 'no quote' };
+          return { why: 'no price' };
+        }
+        return { why: 'no price' };
+      }
+      if (bookId === 'mgm' || bookId === 'czr') return { why: 'no feed' };
+      if (isAsk) {
+        if (c.isProp) {
+          if (c.isXLeg && l.xBook === bookId) {
+            var nowX = slipDrawerLegLive(l);
+            var pX = nowX && nowX.price != null ? Number(nowX.price) : (l.odds != null ? Number(l.odds) : NaN);
+            if (isFinite(pX) && pX !== 0) return { price: pX };
+          }
+          var keyA = xKey(bookId, c.gid);
+          var groupsA = hub.xmarkets[keyA];
+          if (!groupsA) return { why: (hub.xloading[keyA] || (c.isXLeg && hub.xloading[xKey(l.xBook, c.gid)])) ? 'loading' : 'no feed' };
+          var mx = matchGroupsForRef(groupsA, c.gid, c.ref);
+          if (mx.status === 'ok') return { price: mx.price };
+          if (mx.status === 'line') return { why: 'line differs' };
+          if (mx.status === 'none' && c.ref) return { why: 'no quote' };
+          return { why: 'no price' };
+        }
+        return { why: anyLoading ? 'loading' : 'no price' };
+      }
+      return { why: 'no feed' };
+    }
+    ctxs.forEach(function (c) {
+      BOOKS.forEach(function (b) {
+        c.real[b.id] = legRealPrice(c, b.id) || { why: 'no price' };
+      });
+    });
     return BOOKS.map(function (b) {
       var complete = legs.length > 0;
-      var dec = 1, delayed = false, why = '', anyLegLoading = false;
+      var dec = 1, delayed = false, why = '', anyLegLoading = false, estCount = 0;
       var askBook = b.id === 'novig' || b.id === 'poly' || b.id === 'kalshi';
-      legs.forEach(function (l) {
-        var price = null, legWhy = '';
-        var evMain = slipMainLegEvent(l);
-        var isXLeg = !!l.xBook;
-        var isDkLeg = !isXLeg && !!(l.dkGame || l.kind === 'prop' || l.propGame);
-        var isProp = !evMain && (isXLeg || isDkLeg);
-        var isFuture = !!l.dkFuture;
-        var category = isXLeg ? (l.xCat || '') : (l.dkGame ? (l.dkCat || '') : (l.kind === 'prop' ? 'props' : ''));
-        if (evMain) {
-          if (b.id === 'dk') {
-            var now = slipDrawerLegLive(l);
-            var p = now && now.price != null ? Number(now.price) : (l.odds != null ? Number(l.odds) : NaN);
-            if (isFinite(p) && p !== 0) price = p; else legWhy = anyLoading ? 'loading' : 'no price';
-          } else if (b.id === 'fd' || b.id === 'mgm') {
-            if (!Object.prototype.hasOwnProperty.call(rdCache, evMain.id)) rdCache[evMain.id] = findRundownEvent(evMain);
-            var rd = rdCache[evMain.id];
-            var rp = rundownLegPrice(l, rd, b.id);
-            if (rp != null && isFinite(rp) && rp !== 0) { price = rp; delayed = true; }
-            else if (!rd) legWhy = anyLoading ? 'loading' : 'no price';
-            else legWhy = 'line differs';
-          } else if (askBook) {
-            var row = extraRow(evMain, b.id);
-            var ap = row ? feedLegPrice(l, evMain, row) : null;
-            if (ap != null && isFinite(ap) && ap !== 0) price = ap;
-            else if (!row) legWhy = anyLoading ? 'loading' : 'no price';
-            else legWhy = (l.kind === 'spread' || l.kind === 'total') ? 'line differs' : 'no price';
-          } else legWhy = 'no feed';
-        } else if (b.id === 'dk') {
-          if (isDkLeg || isFuture) {
-            var nowDk = slipDrawerLegLive(l);
-            var pDk = nowDk && nowDk.price != null ? Number(nowDk.price) : (l.odds != null ? Number(l.odds) : NaN);
-            if (isFinite(pDk) && pDk !== 0) price = pDk; else legWhy = 'no price';
-          } else if (isProp) {
-            var gidDk = l.xGame, dkGroups = hub.markets[gidDk];
-            var refDk = propRefFromLeg(l);
-            if (!dkGroups) legWhy = (hub.loading[gidDk] || hub.xdk[gidDk]) ? 'loading' : 'no price';
-            else {
-              var md = matchGroupsForRef(dkGroups, gidDk, refDk);
-              if (md.status === 'ok') price = md.price;
-              else if (md.status === 'line') legWhy = 'line differs';
-              else if (md.status === 'none' && refDk) legWhy = 'no quote';
-              else legWhy = 'no price';
-            }
-          } else legWhy = 'no price';
-        } else if (b.id === 'fd' || b.id === 'mgm') {
-          legWhy = isProp ? (category === 'props' || category === 'team' ? 'no props' : 'no price') : 'no props';
-        } else if (askBook) {
-          if (isProp) {
-            var gid = l.xGame || l.dkGame || l.propGame;
-            var key = xKey(b.id, gid);
-            var groups = hub.xmarkets[key];
-            var ref = propRefFromLeg(l);
-            if (isXLeg && l.xBook === b.id) {
-              var nowX = slipDrawerLegLive(l);
-              if (nowX && nowX.price != null && isFinite(Number(nowX.price))) price = Number(nowX.price);
-              else if (l.odds != null && isFinite(Number(l.odds))) price = Number(l.odds);
-              else legWhy = 'no price';
-            } else if (!groups) {
-              legWhy = (hub.xloading[key] || (isXLeg && hub.xloading[xKey(l.xBook, gid)])) ? 'loading' : 'no price';
-            } else {
-              var mx = matchGroupsForRef(groups, gid, ref);
-              if (mx.status === 'ok') price = mx.price;
-              else if (mx.status === 'line') legWhy = 'line differs';
-              else if (mx.status === 'none' && ref) legWhy = 'no quote';
-              else legWhy = 'no price';
-            }
-          } else if (isFuture) {
-            legWhy = 'no props';
-          } else legWhy = anyLoading ? 'loading' : 'no price';
+      ctxs.forEach(function (c) {
+        var l = c.leg;
+        var price = null, legWhy = '', isEst = false;
+        var r = c.real[b.id] || {};
+        if (r.price != null && isFinite(r.price) && r.price !== 0) {
+          price = r.price;
+          if (r.delayed) delayed = true;
+        } else if (c.isFuture) {
+          legWhy = b.id === 'dk' ? 'no price' : 'DK only';
+        } else if (c.pending || r.why === 'loading') {
+          legWhy = 'loading';
         } else {
-          legWhy = 'no feed';
+          var anchors = [];
+          BOOKS.forEach(function (ob) {
+            if (ob.id === b.id) return;
+            var o = c.real[ob.id] || {};
+            if (o.price != null && isFinite(o.price) && o.price !== 0) anchors.push({ price: o.price, bookId: ob.id });
+          });
+          if (!anchors.length) {
+            var src = l.xBook || ((l.dkGame || l.kind === 'prop' || l.propGame) ? 'dk' : '');
+            var op = l.odds != null ? Number(l.odds) : NaN;
+            if (isFinite(op) && op !== 0) anchors.push({ price: op, bookId: src || 'dk', weight: 0.75 });
+          }
+          var ep = slipEstimatedPrice(anchors, b.id, c.propFamily, c.category);
+          if (ep != null) { price = ep; isEst = true; estCount++; }
+          else legWhy = (r.why && r.why !== 'no feed') ? r.why : 'no price';
         }
         if (price != null && isFinite(price) && price !== 0) dec *= toDecimal(price);
         else {
@@ -3821,7 +3932,6 @@
         }
       });
       if (!complete && anyLegLoading) why = 'loading';
-      if (b.id === 'czr') { complete = false; if (!why) why = 'no feed'; }
       return {
         id: b.id, short: b.short, name: b.name,
         complete: complete && legs.length > 0,
@@ -3829,6 +3939,8 @@
         dec: complete && legs.length > 0 ? dec : null,
         delayed: delayed,
         ask: askBook,
+        estimated: estCount > 0,
+        estLegs: estCount,
         why: why,
         loading: why === 'loading'
       };
@@ -3839,11 +3951,12 @@
     if (!legs.length) return '';
     var totals = slipBookTotals();
     var complete = totals.filter(function (t) { return t.complete; });
+    var realComplete = complete.filter(function (t) { return !t.estimated; });
     var best = null;
-    complete.forEach(function (t) {
+    realComplete.forEach(function (t) {
       if (!best || t.dec > best.dec) best = t;
     });
-    var showBest = complete.length > 1;
+    var showBest = realComplete.length > 1;
     return '<div class="sd-book-odds">' +
       '<div class="sd-book-odds-head"><span class="sd-book-odds-k">OVERALL ODDS BY BOOK</span>' +
         (showBest && best ? '<span class="sd-book-best">BEST ' + esc(best.short) + ' ' + esc(oddsLine(best.odds)) + '</span>' : '') + '</div>' +
@@ -3851,21 +3964,25 @@
         totals.map(function (t) {
           var active = state.book === t.id;
           var isBest = showBest && best && best.id === t.id;
-          var sub = t.complete ? (t.delayed ? '10m delay' : (t.ask ? 'ask' : 'live')) : (t.loading ? 'loading' : t.why);
+          var sub = t.complete
+            ? (t.estimated ? 'est. close' : (t.delayed ? '10m delay' : (t.ask ? 'ask' : 'live')))
+            : (t.loading ? 'loading' : t.why);
           var how = t.complete
-            ? (t.delayed ? ' (10+ minute delay)' : (t.ask ? ' (live ask before fees)' : ' (live)'))
+            ? (t.estimated
+              ? ' (estimated close to ' + t.name + ', not a book quote' + (t.delayed ? '; main lines 10+ min delayed' : '') + ')'
+              : (t.delayed ? ' (10+ minute delay)' : (t.ask ? ' (live ask before fees)' : ' (live)')))
             : ' — ' + (t.loading ? 'loading' : t.why);
           var title = t.name + (t.complete ? ' overall odds ' + oddsLine(t.odds) + how : how);
           return '<button class="sd-book-btn' + (active ? ' active' : '') + (isBest ? ' best' : '') + (t.complete ? '' : ' off') +
             '" type="button" data-action="set-book" data-v="' + esc(t.id) + '" aria-pressed="' + (active ? 'true' : 'false') +
             '" aria-label="' + esc(title) + '" title="' + esc(title) + '">' +
-            '<span class="sd-bk-top"><b>' + esc(t.short) + '</b>' + (isBest ? '<em>BEST</em>' : '') + '</span>' +
+            '<span class="sd-bk-top"><b>' + esc(t.short) + '</b>' + (isBest ? '<em>BEST</em>' : (t.complete && t.estimated ? '<em class="sd-bk-est">EST</em>' : '')) + '</span>' +
             '<span class="sd-bk-odds">' + (t.complete ? esc(oddsLine(t.odds)) : (t.loading ? '…' : '—')) + '</span>' +
             '<span class="sd-bk-sub">' + esc(sub) + '</span>' +
           '</button>';
         }).join('') +
       '</div>' +
-      '<p class="sd-book-note">DK is live. FD and MGM are 10+ minute delayed feed prices. NV, POLY and KALSHI are live asks before fees. All cover main lines, spreads and totals only; props need DK. CZR has no live feed.</p>' +
+      '<p class="sd-book-note">DK is live. FD player props use FanDuel\'s public feed; FD and MGM main lines can be 10+ minutes delayed. NV, POLY and KALSHI are live asks before fees. EST means a close estimate from real prices and typical book margin, not a book quote; BEST uses real quotes only. CZR has no live feed.</p>' +
     '</div>';
   }
 
@@ -3878,7 +3995,7 @@
       (confirm ? '' : '<button class="sd-btn" type="button" data-action="slip-drawer-min" aria-label="Slide bet slip away">›</button>') +
       '<div class="sd-title"><div class="sd-k">BET SLIP</div>' +
         '<div class="sd-t">' + legs.length + (legs.length === 1 ? ' leg' : ' legs') + '</div>' +
-        '<div class="sd-sub">' + esc(bk.name) + (state.book === 'dk' ? ' · live prices' : ' · DK legs live') + '</div></div>' +
+        '<div class="sd-sub">' + esc(bk.name) + (state.book === 'dk' ? ' · live prices' : (state.book === 'fd' ? ' · live + est' : ' · DK legs live')) + '</div></div>' +
       '<button class="sd-btn sd-x" type="button" data-action="slip-drawer-x" aria-label="' +
         (confirm ? 'Cancel clear' : 'Clear bet slip') + '">✕</button>' +
     '</div>';

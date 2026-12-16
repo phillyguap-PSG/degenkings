@@ -1734,20 +1734,73 @@ async function fetchKalshiOdds(leagueId) {
   };
 }
 
+/* FanDuel public web feed. Event lists come from the public content page and
+   the per-event popular tab carries FanDuel's real player prop lines. The
+   event id is only used on the server to read one game's markets. */
+const FD_APP_KEY = 'FhMFpcPWXMeyZxOx';
+const FD_API_BASE = 'https://sbapi.nj.sportsbook.fanduel.com/api';
+const FD_PAGE_IDS = { nba: 'nba', nfl: 'nfl', nhl: 'nhl', mlb: 'mlb', cfb: 'ncaaf', cbb: 'ncaab' };
+
+async function fanDuelJson(url, timeout) {
+  const res = await fetch(url, {
+    headers: {
+      'user-agent': UA,
+      'accept': 'application/json, text/plain, */*',
+      'accept-language': 'en-US,en;q=0.9',
+      'origin': 'https://sportsbook.fanduel.com',
+      'referer': 'https://sportsbook.fanduel.com/'
+    },
+    signal: AbortSignal.timeout(timeout || 15000)
+  });
+  if (!res.ok) throw new Error('FanDuel upstream ' + res.status);
+  const text = await res.text();
+  if (text.charAt(0) !== '{' && text.charAt(0) !== '[') throw new Error('FanDuel returned non-JSON');
+  return JSON.parse(text);
+}
+function fdTeamName(raw) {
+  return String(raw || '').replace(/\s*\([^)]*\)\s*$/, '').replace(/\s+/g, ' ').trim();
+}
+function fdEventsFromPage(data) {
+  const events = (data && data.attachments && data.attachments.events) || {};
+  const rows = [];
+  Object.keys(events).forEach(function (key) {
+    const e = events[key];
+    const parts = String(e && e.name || '').split(' @ ');
+    if (parts.length !== 2) return;
+    rows.push({
+      id: String(e.eventId || key), date: e.openDate || '',
+      awayAbbr: '', homeAbbr: '',
+      awayName: fdTeamName(parts[0]), homeName: fdTeamName(parts[1])
+    });
+  });
+  return rows;
+}
+async function fetchFanDuelEvents(leagueId) {
+  const pageId = FD_PAGE_IDS[leagueId];
+  if (!pageId) return { events: [], updated: '' };
+  return cached('fdpage:' + leagueId, 60000, async function () {
+    const data = await fanDuelJson(FD_API_BASE + '/content-managed-page?page=CUSTOM&customPageId=' + encodeURIComponent(pageId) +
+      '&_ak=' + FD_APP_KEY + '&timezone=America%2FNew_York', 15000);
+    return { events: fdEventsFromPage(data), updated: new Date().toISOString() };
+  });
+}
+
 async function apiBookOdds(query) {
   const lg = BY_ID[query.league];
   if (!lg) throw httpError(400, 'unknown league');
   return cached('bookodds:' + lg.id, 60000, async function () {
     const sid = RUNDOWN_SPORT_IDS[lg.id];
-    const [rd, novig, poly, kalshi] = await Promise.all([
+    const [rd, fd, novig, poly, kalshi] = await Promise.all([
       sid ? fetchJson('https://therundown.io/api/v2/public/odds/' + sid, 12000)
         .then(function (d) { return normRundownPublic(d, lg.id); }).catch(function () { return null; }) : Promise.resolve(null),
+      fetchFanDuelEvents(lg.id).catch(function () { return null; }),
       fetchNovigOdds(lg.id).catch(function () { return null; }),
       fetchPolyOdds(lg.id).catch(function () { return null; }),
       fetchKalshiOdds(lg.id).catch(function () { return null; })
     ]);
     const base = rd || { league: lg.id, supported: false, asOf: '', delaySeconds: 600, books: [], events: [] };
     base.league = lg.id;
+    base.fd = fd || { events: [], updated: '' };
     base.novig = novig || { events: [] };
     base.poly = poly || { events: [] };
     base.kalshi = kalshi || { events: [] };
@@ -4586,8 +4639,10 @@ function xPropStatKey(text) {
     ['free throws made', 'free_throws'], ['field goals made', 'field_goals'], ['carries', 'rushing_attempts'],
     ['steals blocks', 'steals_blocks'], ['steals and blocks', 'steals_blocks'], ['steals + blocks', 'steals_blocks'],
     ['double double', 'double_double'], ['triple double', 'triple_double'],
-    ['3 pointers made', 'threes'], ['three pointers made', 'threes'], ['3 point field goals', 'threes'], ['threes', 'threes'], ['three point', 'threes'],
-    ['passing and rushing yards', 'pass_rush_yards'], ['passing yards', 'passing_yards'], ['passing touchdowns', 'passing_tds'], ['passing td', 'passing_tds'],
+    ['points and rebounds and assists', 'pra'], ['pts rebs asts', 'pra'], ['pts reb ast', 'pra'],
+    ['3 pointers made', 'threes'], ['three pointers made', 'threes'], ['3 point field goals', 'threes'], ['3 pointers', 'threes'], ['three pointers', 'threes'], ['threes', 'threes'], ['three point', 'threes'],
+    ['passing and rushing yards', 'pass_rush_yards'], ['passing yds', 'passing_yards'], ['passing yards', 'passing_yards'], ['passing touchdowns', 'passing_tds'], ['passing td', 'passing_tds'],
+    ['rushing yds', 'rushing_yards'], ['receiving yds', 'receiving_yards'], ['rec yds', 'receiving_yards'],
     ['passing completions', 'completions'], ['completions', 'completions'], ['passing attempts', 'passing_attempts'],
     ['interceptions thrown', 'passing_ints'], ['interceptions', 'passing_ints'], ['rushing and receiving yards', 'rush_rec_yards'], ['rushing receiving yards', 'rush_rec_yards'],
     ['rushing yards', 'rushing_yards'], ['rushing attempts', 'rushing_attempts'], ['receiving yards', 'receiving_yards'], ['receptions', 'receptions'],
@@ -4863,18 +4918,137 @@ async function fetchKalshiProps(lg, eventId) {
   }
   return { groups: xCoordinated(groups), updated: new Date().toISOString() };
 }
+function fdRunnerOdds(r) {
+  const a = num(r && r.winRunnerOdds && r.winRunnerOdds.americanDisplayOdds && r.winRunnerOdds.americanDisplayOdds.americanOdds);
+  if (a != null && a !== 0) return Math.round(a);
+  const dec = num(r && r.winRunnerOdds && r.winRunnerOdds.trueOdds && r.winRunnerOdds.trueOdds.decimalOdds && r.winRunnerOdds.trueOdds.decimalOdds.decimalOdds);
+  if (dec != null && dec > 1) return dec >= 2 ? Math.round((dec - 1) * 100) : -Math.round(100 / (dec - 1));
+  return null;
+}
+function fdRunnerSide(r) {
+  const t = String(r && r.result && r.result.type || '').toUpperCase();
+  if (t === 'OVER' || t === 'UNDER') return t.toLowerCase();
+  const nm = String(r && r.runnerName || '');
+  if (/\bover\b/i.test(nm)) return 'over';
+  if (/\bunder\b/i.test(nm)) return 'under';
+  return '';
+}
+function normalizeFanDuelEventPage(data) {
+  const groups = new Map();
+  const raw = (data && data.attachments && data.attachments.markets) || {};
+  Object.keys(raw).forEach(function (mid) {
+    const m = raw[mid];
+    if (!m) return;
+    if (m.marketStatus && m.marketStatus !== 'OPEN') return;
+    const name = String(m.marketName || '').replace(/\s+/g, ' ').trim();
+    const typeRaw = String(m.marketType || '').toUpperCase();
+    const runners = (m.runners || []).filter(function (r) {
+      return r && (!r.runnerStatus || r.runnerStatus === 'ACTIVE') && fdRunnerOdds(r) != null;
+    });
+    if (!name || !runners.length) return;
+    const sides = runners.map(fdRunnerSide);
+    const isOU = runners.length === 2 && sides[0] && sides[1] && sides[0] !== sides[1];
+    let category = 'specials', format = 'single', type = name, statKey = xPropStatKey(name);
+    let entityName = '', entityType = '', line = null, lineText = '', title = name, subtitle = '';
+    if (isOU) {
+      line = num(runners[0].handicap);
+      if (line == null) line = num(runners[1].handicap);
+      if (line == null) return;
+      lineText = String(line);
+      const dash = name.lastIndexOf(' - ');
+      if (dash > 0) {
+        const left = name.slice(0, dash).trim();
+        const right = name.slice(dash + 3).trim();
+        if (/^(?:1st|2nd|3rd|4th)\s+Quarter|^(?:1st|2nd)\s+Half/i.test(left)) {
+          category = 'specials'; format = 'single'; subtitle = lineText;
+        } else if (/team total/i.test(right) || /team total/i.test(left)) {
+          category = 'team'; format = 'ou'; type = 'Team Total';
+          entityName = left.replace(/\s*[-\u2013]\s*Team Total$/i, '').trim();
+          entityType = 'team'; statKey = 'team_total';
+          title = entityName || 'Team Total'; subtitle = 'Team Total \u00b7 ' + lineText;
+        } else {
+          category = 'props'; format = 'ou'; type = right;
+          entityName = left; entityType = 'athlete';
+          statKey = xPropStatKey(right);
+          title = entityName; subtitle = right + ' \u00b7 ' + lineText;
+        }
+      } else if (/^Total\b/i.test(name) && !/team/i.test(name)) {
+        category = 'game'; format = 'ou'; type = name; statKey = 'total';
+        title = name; subtitle = lineText; entityName = '';
+      } else {
+        category = 'specials'; format = 'single';
+      }
+    } else if (/MONEY[_ ]LINE/.test(typeRaw) || /^Moneyline$/i.test(name)) {
+      category = 'game'; format = 'moneyline'; type = 'Moneyline'; statKey = 'moneyline';
+      title = 'Moneyline'; subtitle = ''; entityName = '';
+    } else if (/HANDICAP|SPREAD/.test(typeRaw) || /^Spread$/i.test(name)) {
+      category = 'game'; format = 'spread'; type = 'Spread'; statKey = 'spread';
+      title = 'Spread'; subtitle = ''; entityName = '';
+    } else {
+      category = 'specials'; format = 'single'; type = name; statKey = xPropStatKey(name);
+      title = name; subtitle = '';
+    }
+    const g = xGroup(groups, String(m.marketId || mid), {
+      category: category, format: format, type: type, statKey: statKey,
+      entityType: entityType, entityId: '', entityName: entityName,
+      line: line, lineText: lineText, title: title, subtitle: subtitle
+    });
+    if (format === 'ou') {
+      runners.forEach(function (r) {
+        const side = fdRunnerSide(r);
+        const odds = fdRunnerOdds(r);
+        if (!side || odds == null) return;
+        const label = side === 'over' ? 'Over' : 'Under';
+        let legText;
+        if (category === 'props') legText = (entityName + ' ' + label + ' ' + lineText + ' ' + type).replace(/\s+/g, ' ').trim();
+        else if (category === 'team') legText = (entityName + ' ' + label + ' ' + lineText + ' Team Total').replace(/\s+/g, ' ').trim();
+        else legText = (label + ' ' + lineText + ' ' + type).replace(/\s+/g, ' ').trim();
+        xAddSelection(g, side, label, odds, legText);
+      });
+    } else {
+      runners.forEach(function (r, i) {
+        const odds = fdRunnerOdds(r);
+        if (odds == null) return;
+        const rawName = String(r.runnerName || '').trim();
+        if (format === 'moneyline') {
+          const label = rawName || ('Option ' + (i + 1));
+          xAddSelection(g, i === 0 ? 'a' : 'b', label, odds, label + ' Moneyline');
+        } else if (format === 'spread') {
+          const h = num(r.handicap);
+          const label = (rawName + (h != null ? ' ' + (h > 0 ? '+' : '') + h : '')).trim();
+          xAddSelection(g, i === 0 ? 'a' : 'b', label, odds, label + ' Spread');
+        } else {
+          let label = rawName || ('Option ' + (i + 1));
+          if (line != null && /^(over|under)$/i.test(rawName)) label = rawName + ' ' + lineText;
+          const key = r.selectionId != null ? 's' + r.selectionId : ('a' + i);
+          xAddSelection(g, key, label, odds, (name + ' \u00b7 ' + label).trim());
+        }
+      });
+    }
+  });
+  return xCoordinated(groups);
+}
+async function fetchFanDuelProps(leagueId, eventId) {
+  return cached('fdprops:' + leagueId + ':' + eventId, 12000, async function () {
+    const page = await fanDuelJson(FD_API_BASE + '/event-page?eventId=' + encodeURIComponent(eventId) +
+      '&tab=popular&_ak=' + FD_APP_KEY, 16000);
+    return { groups: normalizeFanDuelEventPage(page), updated: new Date().toISOString() };
+  });
+}
+
 async function apiBookProps(query) {
   const lg = BY_ID[query.league];
   if (!lg) throw httpError(400, 'unknown league');
   const book = String(query.book || '').toLowerCase();
-  if (book !== 'novig' && book !== 'poly' && book !== 'kalshi') throw httpError(400, 'props feed is not available for that book');
+  if (book !== 'novig' && book !== 'poly' && book !== 'kalshi' && book !== 'fd') throw httpError(400, 'props feed is not available for that book');
   const eventId = String(query.event || '').trim();
   if (!eventId || eventId.length > 240) throw httpError(400, 'A valid event ID is required.');
-  const provider = book === 'novig' ? 'Novig' : book === 'poly' ? 'Polymarket' : 'Kalshi';
+  const provider = book === 'novig' ? 'Novig' : book === 'poly' ? 'Polymarket' : book === 'fd' ? 'FanDuel' : 'Kalshi';
   const ttl = book === 'kalshi' ? 20000 : 12000;
   const data = await cached('bookprops:' + book + ':' + lg.id + ':' + eventId, ttl, async function () {
     if (book === 'novig') return await fetchNovigProps(lg, eventId);
     if (book === 'poly') return await fetchPolyProps(lg, eventId);
+    if (book === 'fd') return await fetchFanDuelProps(lg.id, eventId);
     return await fetchKalshiProps(lg, eventId);
   });
   const groups = data.groups || [];
