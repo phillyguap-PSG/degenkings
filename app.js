@@ -4617,18 +4617,25 @@
     if (s.type === 'game') renderGameSheet(true);
     else if (s.type === 'team') renderTeamSheet(true);
   }
+  function iiErrText(err) {
+    var msg = (err && err.message) || 'Request failed';
+    if (/abort|timed?\s*out|timeout/i.test(msg)) return 'The split request timed out. Check your connection and try again.';
+    if (/failed to fetch|network|load failed/i.test(msg)) return 'Could not reach the split feed. Check your connection and try again.';
+    return msg;
+  }
   function iiRequest(s, league, teamId, eventId) {
     var st = iiState(s);
     var key = String(teamId) + ':' + String(eventId || '');
-    if (st.base[key] || st.loading[key] || st.error[key]) return;
+    if (st.base[key] || st.loading[key]) return;
     st.loading[key] = true;
+    st.error[key] = null;
     DK.API.injuryImpact(league, teamId, eventId, '').then(function (d) {
       st.loading[key] = false;
       st.base[key] = d;
       iiRefresh(s);
     }).catch(function (err) {
       st.loading[key] = false;
-      st.error[key] = (err && err.message) || 'Unavailable';
+      st.error[key] = iiErrText(err);
       iiRefresh(s);
     });
   }
@@ -4644,7 +4651,7 @@
     }
     st.sel[tid] = pid;
     var key = baseKey + ':' + pid;
-    if (st.detail[key] || st.detailLoading[key]) { iiRefresh(s); return; }
+    if (st.detail[key] || st.detailLoading[key]) return;
     st.detailLoading[key] = true;
     st.detailError[key] = null;
     DK.API.injuryImpact(league, tid, ev, pid).then(function (d) {
@@ -4653,9 +4660,39 @@
       iiRefresh(s);
     }).catch(function (err) {
       st.detailLoading[key] = false;
-      st.detailError[key] = (err && err.message) || 'Unavailable';
+      st.detailError[key] = iiErrText(err);
       iiRefresh(s);
     });
+  }
+  function iiRetry(s, league, teamId, eventId, playerId) {
+    var st = iiState(s);
+    var tid = String(teamId || ''), ev = String(eventId || ''), pid = String(playerId || '');
+    var key = tid + ':' + ev;
+    if (pid) {
+      var dkey = key + ':' + pid;
+      delete st.detail[dkey];
+      delete st.detailError[dkey];
+      st.detailLoading[dkey] = false;
+      st.sel[tid] = pid;
+      iiSelect(s, league, tid, ev, pid);
+    } else {
+      delete st.base[key];
+      delete st.error[key];
+      st.loading[key] = false;
+      iiRequest(s, league, tid, ev);
+    }
+    iiRefresh(s);
+  }
+  function iiLoadingHTML(label) {
+    return '<div class="ii-loading" role="status"><div class="ii-skel" aria-hidden="true"><i></i><i></i><i></i></div>' +
+      (label ? '<span>' + esc(label) + '</span>' : '') + '</div>';
+  }
+  function iiErrorHTML(title, message, league, teamId, eventId, playerId) {
+    return '<div class="ii-error" role="alert">' +
+      '<div class="ii-error-t"><b>' + esc(title) + '</b><span>' + esc(message) + '</span></div>' +
+      '<button type="button" class="btn ii-retry-btn" data-action="ii-retry" data-league="' + esc(league) +
+        '" data-team="' + esc(teamId) + '" data-event="' + esc(eventId || '') + '" data-player="' + esc(playerId || '') + '">Retry</button>' +
+    '</div>';
   }
   function iiFmt(v, digits) {
     if (v == null || !isFinite(Number(v))) return '—';
@@ -4704,9 +4741,9 @@
     var base = st.base[key];
     if (!base) {
       if (st.error[key]) {
-        return '<div class="ii-team">' + head + '<div class="ii-note">Lineup impact unavailable: ' + esc(st.error[key]) + '</div></div>';
+        return '<div class="ii-team">' + head + iiErrorHTML('Lineup impact unavailable', st.error[key], league, tid, ev, '') + '</div>';
       }
-      return '<div class="ii-team">' + head + '<div class="ii-skel"><i></i><i></i><i></i></div></div>';
+      return '<div class="ii-team">' + head + iiLoadingHTML('Loading lineup impact…') + '</div>';
     }
     var players = base.players || [];
     if (!players.length) {
@@ -4739,10 +4776,10 @@
         (focusPlayer.returning ? ' · recently returned' : '') + '</span></div>' +
       iiBadge(focusPlayer) + '</div>';
     if (detailLoading) {
-      return '<div class="ii-team">' + head + chips + phead + '<div class="ii-note">Loading with/without split…</div></div>';
+      return '<div class="ii-team">' + head + chips + phead + iiLoadingHTML('Loading with/without split…') + '</div>';
     }
     if (detailError) {
-      return '<div class="ii-team">' + head + chips + phead + '<div class="ii-note">Split unavailable: ' + esc(detailError) + '</div></div>';
+      return '<div class="ii-team">' + head + chips + phead + iiErrorHTML('Player split unavailable', detailError, league, tid, ev, selId) + '</div>';
     }
     if (!focus) {
       return '<div class="ii-team">' + head + chips + phead + '<div class="ii-note">No split published for this player yet.</div></div>';
@@ -13052,6 +13089,14 @@
         var iis = state.sheet;
         if (iis && (iis.type === 'game' || iis.type === 'team')) {
           iiSelect(iis, el.dataset.league, el.dataset.team, el.dataset.event, el.dataset.player);
+          iiRefresh(iis);
+        }
+        break;
+      }
+      case 'ii-retry': {
+        var iir = state.sheet;
+        if (iir && (iir.type === 'game' || iir.type === 'team')) {
+          iiRetry(iir, el.dataset.league, el.dataset.team, el.dataset.event, el.dataset.player);
         }
         break;
       }
