@@ -4604,6 +4604,239 @@
       '<div class="sheet-body">' + body + '</div>';
   }
 
+  /* ----------------------------------------- INJURY & LINEUP IMPACT */
+  /* The server computes every with/without split from real game logs. This
+     block only loads and draws the response: a candidate strip, the team
+     betting split, the expected replacement and the teammate beneficiaries. */
+  function iiState(s) {
+    if (!s.ii) s.ii = { base: {}, loading: {}, error: {}, detail: {}, detailLoading: {}, detailError: {}, sel: {} };
+    return s.ii;
+  }
+  function iiRefresh(s) {
+    if (state.sheet !== s) return;
+    if (s.type === 'game') renderGameSheet(true);
+    else if (s.type === 'team') renderTeamSheet(true);
+  }
+  function iiRequest(s, league, teamId, eventId) {
+    var st = iiState(s);
+    var key = String(teamId) + ':' + String(eventId || '');
+    if (st.base[key] || st.loading[key] || st.error[key]) return;
+    st.loading[key] = true;
+    DK.API.injuryImpact(league, teamId, eventId, '').then(function (d) {
+      st.loading[key] = false;
+      st.base[key] = d;
+      iiRefresh(s);
+    }).catch(function (err) {
+      st.loading[key] = false;
+      st.error[key] = (err && err.message) || 'Unavailable';
+      iiRefresh(s);
+    });
+  }
+  function iiSelect(s, league, teamId, eventId, playerId) {
+    var st = iiState(s);
+    var tid = String(teamId || ''), ev = String(eventId || ''), pid = String(playerId || '');
+    var baseKey = tid + ':' + ev;
+    var b = st.base[baseKey];
+    if (b && String(b.selected || '') === pid) {
+      st.sel[tid] = '';
+      iiRefresh(s);
+      return;
+    }
+    st.sel[tid] = pid;
+    var key = baseKey + ':' + pid;
+    if (st.detail[key] || st.detailLoading[key]) { iiRefresh(s); return; }
+    st.detailLoading[key] = true;
+    st.detailError[key] = null;
+    DK.API.injuryImpact(league, tid, ev, pid).then(function (d) {
+      st.detailLoading[key] = false;
+      st.detail[key] = d;
+      iiRefresh(s);
+    }).catch(function (err) {
+      st.detailLoading[key] = false;
+      st.detailError[key] = (err && err.message) || 'Unavailable';
+      iiRefresh(s);
+    });
+  }
+  function iiFmt(v, digits) {
+    if (v == null || !isFinite(Number(v))) return '—';
+    return Number(v).toFixed(digits == null ? 1 : digits);
+  }
+  function iiDelta(v) {
+    if (v == null || !isFinite(Number(v))) return '—';
+    var n = Number(v);
+    return (n > 0 ? '+' : '') + n.toFixed(1);
+  }
+  function iiTone(v) {
+    if (v == null || !isFinite(Number(v))) return '';
+    return v > 0 ? ' up' : v < 0 ? ' down' : '';
+  }
+  function iiShort(name) {
+    var bits = String(name || '').trim().split(/\s+/);
+    return bits.length > 1 ? bits[bits.length - 1] : (bits[0] || '');
+  }
+  function iiAvatar(p, cls) {
+    p = p || {};
+    return '<span class="ii-ava ' + (cls || '') + '">' +
+      (p.headshot ? '<img src="' + esc(p.headshot) + '" alt="" loading="lazy" onerror="this.remove();this.parentNode.classList.add(\'noimg\')" />' : '') +
+      '<b>' + esc(initials(p.name || '')) + '</b>' +
+    '</span>';
+  }
+  function iiBadge(p) {
+    p = p || {};
+    var tone = p.tone === 'out' ? 'out' : (p.tone === 'in' || p.returning) ? 'in' : 'gtd';
+    var label = p.statusLabel || (tone === 'in' ? 'IN' : tone === 'out' ? 'OUT' : 'GTD');
+    return '<span class="ii-badge ' + tone + '">' + esc(label) + '</span>';
+  }
+  function iiTeamHead(team) {
+    team = team || {};
+    return '<div class="ii-thead">' +
+      (team.logo ? '<img src="' + esc(team.logo) + '" alt="" loading="lazy" />' : '') +
+      '<b>' + esc(team.abbr || team.name || '') + '</b>' +
+      (team.name && team.abbr ? '<span>' + esc(team.name) + '</span>' : '') +
+    '</div>';
+  }
+  function iiTeamSection(s, league, team, eventId, showHead) {
+    var st = iiState(s);
+    var tid = String(team.id || ''), ev = String(eventId || '');
+    var key = tid + ':' + ev;
+    var head = showHead ? iiTeamHead(team) : '';
+    if (!st.base[key] && !st.loading[key] && !st.error[key]) iiRequest(s, league, tid, ev);
+    var base = st.base[key];
+    if (!base) {
+      if (st.error[key]) {
+        return '<div class="ii-team">' + head + '<div class="ii-note">Lineup impact unavailable: ' + esc(st.error[key]) + '</div></div>';
+      }
+      return '<div class="ii-team">' + head + '<div class="ii-skel"><i></i><i></i><i></i></div></div>';
+    }
+    var players = base.players || [];
+    if (!players.length) {
+      return '<div class="ii-team">' + head +
+        '<div class="ii-note">No players listed as OUT, DOUBTFUL, QUESTIONABLE, or recently returning.</div></div>';
+    }
+    var sel = st.sel[tid] || '';
+    var dkey = key + ':' + sel;
+    var detail = sel ? st.detail[dkey] : null;
+    if (sel && !detail && !st.detailLoading[dkey] && !st.detailError[dkey]) iiSelect(s, league, tid, ev, sel);
+    var selId = sel || base.selected || (players[0] && players[0].id) || '';
+    var focus = null, detailLoading = false, detailError = null;
+    if (!sel) focus = base.focus || null;
+    else if (detail) focus = detail.focus || null;
+    else {
+      detailLoading = !!st.detailLoading[dkey];
+      detailError = st.detailError[dkey] || null;
+    }
+    var chips = '<div class="ii-chips" role="tablist" aria-label="Lineup impact players">' + players.map(function (p) {
+      return '<button type="button" role="tab" aria-selected="' + (String(p.id) === String(selId) ? 'true' : 'false') +
+          '" class="ii-chip' + (String(p.id) === String(selId) ? ' on' : '') + '" data-action="ii-player"' +
+          ' data-league="' + esc(league) + '" data-team="' + esc(tid) + '" data-event="' + esc(ev) + '" data-player="' + esc(p.id) + '">' +
+        '<b>' + esc(p.name) + '</b>' + iiBadge(p) +
+      '</button>';
+    }).join('') + '</div>';
+    var focusPlayer = (focus && focus.player) || players.filter(function (p) { return String(p.id) === String(selId); })[0] || players[0];
+    var phead = '<div class="ii-phead">' + iiAvatar(focusPlayer) +
+      '<div class="ii-pinfo"><b>' + esc(focusPlayer.name || '') + '</b><span>' +
+        esc([focusPlayer.pos || '', focusPlayer.jersey ? '#' + focusPlayer.jersey : ''].filter(Boolean).join(' · ')) +
+        (focusPlayer.returning ? ' · recently returned' : '') + '</span></div>' +
+      iiBadge(focusPlayer) + '</div>';
+    if (detailLoading) {
+      return '<div class="ii-team">' + head + chips + phead + '<div class="ii-note">Loading with/without split…</div></div>';
+    }
+    if (detailError) {
+      return '<div class="ii-team">' + head + chips + phead + '<div class="ii-note">Split unavailable: ' + esc(detailError) + '</div></div>';
+    }
+    if (!focus) {
+      return '<div class="ii-team">' + head + chips + phead + '<div class="ii-note">No split published for this player yet.</div></div>';
+    }
+    if (focus.empty) {
+      return '<div class="ii-team">' + head + chips + phead +
+        '<div class="ii-empty">0 games missed this season</div></div>';
+    }
+    var sample = focus.sample || {};
+    var ti = focus.teamImpact || {};
+    var wo = ti.without || {}, wi = ti.with || {};
+    var wou = wo.ou || {}, wiou = wi.ou || {};
+    var wats = wo.ats || {}, wiats = wi.ats || {};
+    var ouRec = (wou.overs || 0) + '-' + (wou.unders || 0) + (wou.pushes ? '-' + wou.pushes : '');
+    var atsRec = (wats.covers || 0) + '-' + (wats.misses || 0) + (wats.pushes ? '-' + wats.pushes : '');
+    var ouPct = wou.pct != null ? iiFmt(wou.pct) + '%' : '—';
+    var atsPct = wats.pct != null ? iiFmt(wats.pct) + '%' : '—';
+    var withOu = (wiou.overs || 0) + '-' + (wiou.unders || 0) + (wiou.pushes ? '-' + wiou.pushes : '');
+    var withAts = (wiats.covers || 0) + '-' + (wiats.misses || 0) + (wiats.pushes ? '-' + wiats.pushes : '');
+    var sampleLine = '<div class="ii-sample"><b>' + esc(String(sample.missed || 0)) + ' ' + (sample.missed === 1 ? 'game' : 'games') + ' without</b>' +
+      '<span> · ' + esc(String(sample.played || 0)) + ' with · ' + esc(wo.wins || 0) + '-' + esc(wo.losses || 0) + ' team record</span></div>';
+    var strip = '<div class="ii-strip">' +
+      '<div class="ii-tile"><span>O/U RECORD &amp; %</span><b>' + esc(ouRec) + '</b><em>' + esc(ouPct) + ' over</em></div>' +
+      '<div class="ii-tile"><span>AVG TOTAL / PPG Δ</span><b>' + esc(wo.avgTotal != null ? iiFmt(wo.avgTotal) : '—') + '</b>' +
+        '<em>PPG <i class="ii-d' + iiTone(ti.ppgDelta) + '">' + esc(iiDelta(ti.ppgDelta)) + '</i> · Total <i class="ii-d' + iiTone(ti.totalDelta) + '">' + esc(iiDelta(ti.totalDelta)) + '</i></em></div>' +
+      '<div class="ii-tile"><span>ATS RECORD</span><b>' + esc(atsRec) + '</b><em>' + esc(atsPct) + ' cover · avg ' + esc(iiDelta(wats.avgMargin)) + '</em></div>' +
+    '</div>';
+    var withLine = '<div class="ii-with"><span>WITH ' + esc(focusPlayer.name || '') + ' </span>' +
+      '<b>' + esc(wi.wins || 0) + '-' + esc(wi.losses || 0) + '</b> · ' + esc(iiFmt(wi.ppg)) + ' PPG · ' +
+      esc(iiFmt(wi.avgTotal)) + ' total · ATS ' + esc(withAts) + ' · O/U ' + esc(withOu) + '</div>';
+    var rep = focus.replacement;
+    var repHtml = '<div class="ii-block"><div class="ii-sub">' +
+      (focusPlayer.returning ? 'LINEUP SHIFT · FILL-IN WHILE OUT' : 'EXPECTED REPLACEMENT') + '</div>';
+    if (rep) {
+      repHtml += '<div class="ii-rep">' + iiAvatar(rep, 'sm') +
+        '<div class="ii-rep-info"><b>' + esc(rep.name || '') + '</b><span>' +
+          esc([rep.pos || '', rep.started ? 'started' : '', (rep.games || 0) + ' ' + (rep.games === 1 ? 'game' : 'games') + ' in sample'].filter(Boolean).join(' · ')) +
+          (rep.deltaMin != null ? ' · MIN <i class="ii-d' + iiTone(rep.deltaMin) + '">' + esc(iiDelta(rep.deltaMin)) + '</i>' : '') +
+        '</span></div></div>';
+    } else {
+      repHtml += '<div class="ii-note">No direct replacement listed in the missed-game box scores.</div>';
+    }
+    repHtml += '</div>';
+    var mates = focus.teammates || [];
+    var matesHtml = '<div class="ii-block"><div class="ii-sub">TOP TEAMMATE BENEFICIARIES · WITHOUT ' + esc(iiShort(focusPlayer.name || '')) + '</div>';
+    if (!mates.length) {
+      matesHtml += '<div class="ii-note">No teammate production deltas in this sample.</div>';
+    } else {
+      matesHtml += mates.map(function (m) {
+        var statCells = ['PTS', 'REB', 'AST', 'PRA', 'MIN'].map(function (k) {
+          return '<div class="ii-stat"><span>' + k + '</span><b>' + esc(iiFmt(m.without && m.without[k])) + '</b>' +
+            '<em class="ii-d' + iiTone(m.delta && m.delta[k]) + '">' + esc(iiDelta(m.delta && m.delta[k])) + '</em></div>';
+        }).join('');
+        var propHtml;
+        if (m.prop) {
+          var pSrc = m.prop.source === 'model' ? 'MODEL LINE' : 'DK LINE';
+          propHtml = '<div class="ii-prop"><span>' + esc(pSrc) + ' · ' + esc(m.prop.label || m.prop.stat) + ' ' + esc(String(m.prop.line)) + '</span>' +
+            '<b>' + esc(String(m.prop.hits || 0)) + '/' + esc(String(m.prop.of || 0)) + ' over · ' +
+            esc(m.prop.hitRate != null ? m.prop.hitRate + '%' : '—') + ' hit rate</b></div>';
+        } else {
+          propHtml = '<div class="ii-prop"><span>Current prop line</span><b class="muted">Not posted</b></div>';
+        }
+        return '<div class="ii-mate">' +
+          '<div class="ii-mate-top">' + iiAvatar(m, 'sm') +
+            '<div class="ii-mate-who"><b>' + esc(m.name || '') +
+              (m.isReplacement ? ' <span class="ii-tag">FILL-IN</span>' : '') + '</b><span>' +
+              esc([m.pos || '', (m.games || 0) + ' ' + (m.games === 1 ? 'game' : 'games') + ' without'].filter(Boolean).join(' · ')) + '</span></div>' +
+            '<button type="button" class="btn primary ii-mate-btn" data-action="open-entity-market" data-kind="player"' +
+              ' data-id="' + esc(m.id) + '" data-league="' + esc(league) + '" data-name="' + esc(m.name || '') +
+              '" data-abbr="' + esc(m.teamAbbr || '') + '">View Live Market</button>' +
+          '</div>' +
+          '<div class="ii-stats">' + statCells + '</div>' +
+          propHtml +
+        '</div>';
+      }).join('');
+    }
+    matesHtml += '</div>';
+    return '<div class="ii-team">' + head + chips + phead + sampleLine + strip + withLine + repHtml + matesHtml + '</div>';
+  }
+  function injuryImpactCard(s, league, teams, eventId) {
+    if (!s || !teams || !teams.length) return '';
+    var list = teams.filter(function (t) { return t && t.id; });
+    if (!list.length) return '';
+    var showHead = list.length > 1;
+    var inner = list.map(function (t) {
+      return iiTeamSection(s, league, t, String(eventId || ''), showHead);
+    }).join('');
+    return '<div class="card injury-card ii-card">' +
+      '<div class="ii-head"><div><div class="ii-title">INJURY &amp; LINEUP IMPACT</div>' +
+        '<div class="ii-kicker">WITH vs. WITHOUT · REAL GAME LOGS</div></div>' +
+        '<span class="ii-pill">SAMPLE SPLITS</span></div>' +
+      inner + '</div>';
+  }
+
   /* ------------------------------------------------------------- GAME SHEET */
   /* The game pages, in the order a reader needs them: this game, the market,
      the two teams, the players, the trends and the table. Each page holds its
@@ -6338,10 +6571,11 @@
   function tabMatchup(s, g, ev, base, headCards) {
     var sub = gameSub(s, 'matchup');
     var out = (headCards || '') + gamePills(s, 'matchup');
-    if (sub === 'ai') return out + tabScout(s, g, base, { hideProb: true });
+    var ii = injuryImpactCard(s, base.league || s.league, [base.away, base.home], base.id || s.id);
+    if (sub === 'ai') return out + ii + tabScout(s, g, base, { hideProb: true });
     /* The line now already sits in the card above the pills, so this page
        adds the opener and the past meetings rather than the same numbers. */
-    return out + thisGameCards(g, base) + lineOpenCard(g, ev, base) +
+    return out + ii + thisGameCards(g, base) + lineOpenCard(g, ev, base) +
       h2hCta(s, base) + h2hPanel(s, base) + teamPageBtns(base);
   }
 
@@ -6855,17 +7089,18 @@
     var sub = gameSub(s, 'market');
     var out = gamePills(s, 'market');
     var qp = quickPicksHTML(ev, base);
-    if (sub === 'mv') return out + qp + lineTimelineCard(g, ev, base) + tabLines(s, g, ev, base);
+    var ii = injuryImpactCard(s, base.league || s.league, [base.away, base.home], base.id || s.id);
+    if (sub === 'mv') return out + qp + ii + lineTimelineCard(g, ev, base) + tabLines(s, g, ev, base);
     var hx = hxData(s, base);
-    if (!hx.data) return out + qp + hxWait(hx);
+    if (!hx.data) return out + qp + ii + hxWait(hx);
     var d = hx.data;
     /* The ATS record, the splits and the buckets live on each team's own feed,
        so this page reads the same response the team page reads. */
     var td = teamStats(s, base);
-    if (!td.a || !td.b) return out + qp + '<div class="skeleton-row"><span></span><span></span><span></span></div>';
-    if (sub === 'tot') return out + qp + totalsCards(d, td);
+    if (!td.a || !td.b) return out + qp + ii + '<div class="skeleton-row"><span></span><span></span><span></span></div>';
+    if (sub === 'tot') return out + qp + ii + totalsCards(d, td);
     var which = s.mteam === 'b' ? 'b' : 'a';
-    return out + qp +
+    return out + qp + ii +
       '<div class="gpills teams">' +
         '<button class="' + (which === 'a' ? 'on' : '') + '" data-action="market-team" data-v="a">' +
           esc((d.a && (d.a.name || d.a.abbr)) || 'AWAY') + '</button>' +
@@ -8154,9 +8389,11 @@
     });
   }
 
-  function renderTeamSheet() {
+  function renderTeamSheet(keepScroll) {
     var s = state.sheet;
     if (!s || s.type !== 'team') return;
+    var prevBody = sheetEl.querySelector('.sheet-body');
+    var prevScroll = keepScroll && prevBody ? prevBody.scrollTop : 0;
     var d = s.data;
     var L = lgOf(s.league);
     var t = (d && d.team) || { name: s.name || s.abbr, abbr: s.abbr, full: s.name || s.abbr, logo: null, color: '#22e1ff' };
@@ -8192,12 +8429,21 @@
       else if (s.tab === 'season') body = teamGames(d, s.league, 'all');
       else if (s.tab === 'roster') body = teamRoster(d, s.league);
       else body = teamNews(d);
+      if (s.tab === 'overview' || s.tab === 'betting') {
+        var tt = d.team || { id: s.id, abbr: s.abbr, name: s.name || s.abbr, logo: null };
+        var up = d.upcoming && d.upcoming[0];
+        body = injuryImpactCard(s, s.league, [tt], up ? String(up.id) : '') + body;
+      }
     }
 
     var teamCta = '<button class="btn primary em-cta" data-action="open-entity-market" data-kind="team" data-id="' + esc(s.id) +
       '" data-league="' + esc(s.league) + '" data-abbr="' + esc(t.abbr || s.abbr || '') + '" data-name="' + esc(t.full || t.name || s.name || '') +
       '">View Live Market</button>';
     openSheet(shell(esc(t.abbr || s.abbr || 'Team'), esc(L.label) + ' · ' + (d && d.season ? esc(d.season) : 'team page'), head + tabs + body, teamCta));
+    if (keepScroll && prevScroll) {
+      var nb = sheetEl.querySelector('.sheet-body');
+      if (nb) nb.scrollTop = prevScroll;
+    }
   }
 
   function teamPropsTab(d, s) {
@@ -12802,6 +13048,13 @@
       case 'open-entity-market':
         openEntityMarket(el.dataset.kind, el.dataset.league, el.dataset.id, el.dataset.name, el.dataset.abbr);
         break;
+      case 'ii-player': {
+        var iis = state.sheet;
+        if (iis && (iis.type === 'game' || iis.type === 'team')) {
+          iiSelect(iis, el.dataset.league, el.dataset.team, el.dataset.event, el.dataset.player);
+        }
+        break;
+      }
       case 'em-deep': {
         var ems = state.sheet;
         if (!ems || ems.type !== 'entity-market') break;

@@ -3682,3 +3682,87 @@ html{touch-action:manipulation}
   .em-thresh,.em-stepbtn,.slip-rail,.slip-drawer,.slip-drawer-backdrop{transition:none}
   .em-stepbtn:active{transform:none}
 }
+
+/* ============================================================
+   v131 INJURY & LINEUP IMPACT
+   Real with/without splits on the Matchup and Team sheets.
+   ============================================================ */
+.injury-card{margin:10px 16px 0;padding:0;border:1px solid var(--line);border-radius:16px;background:var(--panel);box-shadow:none;overflow:hidden}
+.ii-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:11px 12px 10px;border-bottom:1px solid var(--line);background:linear-gradient(180deg,var(--panel),var(--panel-2))}
+.ii-title{font-size:11px;font-weight:900;letter-spacing:.11em;color:#fff;line-height:1.2}
+.ii-kicker{margin-top:3px;font-size:8px;font-weight:800;letter-spacing:.08em;color:var(--muted-2);text-transform:uppercase}
+.ii-pill{flex:none;font-size:8px;font-weight:900;letter-spacing:.07em;color:var(--gold);border:1px solid rgba(255,197,61,.3);background:rgba(255,197,61,.08);border-radius:999px;padding:4px 7px;white-space:nowrap}
+.ii-team{min-width:0;padding:11px 12px 12px}
+.ii-team + .ii-team{border-top:1px solid var(--line)}
+.ii-thead{display:flex;align-items:center;gap:6px;margin-bottom:8px;min-width:0}
+.ii-thead img{width:20px;height:20px;object-fit:contain;flex:none}
+.ii-thead b{font-size:11px;font-weight:900;color:#fff;letter-spacing:.03em}
+.ii-thead span{font-size:10px;font-weight:700;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ii-chips{display:flex;gap:6px;overflow-x:auto;padding:0 0 8px;margin:0 -2px;scrollbar-width:none}
+.ii-chips::-webkit-scrollbar{display:none}
+.ii-chip{flex:none;display:inline-flex;align-items:center;gap:6px;min-height:40px;padding:6px 9px;border-radius:11px;border:1px solid var(--line-2);background:var(--panel-2);color:#cdd9ec;font:inherit;font-size:9.5px;font-weight:800;touch-action:manipulation;max-width:190px}
+.ii-chip b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.ii-chip.on{border-color:rgba(34,225,255,.5);background:linear-gradient(150deg,rgba(34,225,255,.14),rgba(126,242,192,.06));color:#fff}
+.ii-badge{flex:none;display:inline-flex;align-items:center;justify-content:center;border-radius:5px;padding:3px 6px;font-size:7.5px;font-weight:900;letter-spacing:.05em;line-height:1;white-space:nowrap}
+.ii-badge.out{background:#ff5a5f;color:#14070a}
+.ii-badge.gtd{background:var(--gold);color:#1a1404}
+.ii-badge.in{background:rgba(126,242,192,.16);color:var(--mint);border:1px solid rgba(126,242,192,.42)}
+.ii-phead{display:flex;align-items:center;gap:9px;min-width:0;padding:9px;border-radius:12px;background:var(--panel-2);border:1px solid var(--line)}
+.ii-ava{position:relative;flex:none;width:42px;height:42px;border-radius:11px;overflow:hidden;background:var(--panel-3);border:1px solid var(--line);display:grid;place-items:center}
+.ii-ava.sm{width:32px;height:32px;border-radius:9px}
+.ii-ava b{font-size:10px;font-weight:900;color:var(--muted);letter-spacing:.02em}
+.ii-ava.sm b{font-size:8px}
+.ii-ava img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:top center;background:var(--panel-2)}
+.ii-ava.noimg b{opacity:1}
+.ii-pinfo{flex:1;min-width:0}
+.ii-pinfo b{display:block;font-size:12.5px;font-weight:900;color:#fff;line-height:1.2;overflow-wrap:anywhere}
+.ii-pinfo span{display:block;margin-top:3px;font-size:9.5px;font-weight:800;color:var(--muted-2);letter-spacing:.02em}
+.ii-sample{margin-top:8px;font-size:10px;line-height:1.4;color:var(--muted);font-weight:700}
+.ii-sample b{color:#fff;font-weight:900}
+.ii-empty{margin-top:9px;padding:10px 11px;border-radius:11px;border:1px solid var(--line);background:var(--panel-2);font-size:10.5px;font-weight:800;color:var(--muted);text-align:center}
+.ii-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:8px}
+.ii-tile{min-width:0;padding:8px 7px;border-radius:11px;border:1px solid var(--line);background:var(--panel-2);display:flex;flex-direction:column;gap:3px;overflow:hidden}
+.ii-tile span{font-size:7.5px;font-weight:900;letter-spacing:.05em;color:var(--muted-2);text-transform:uppercase;line-height:1.25;overflow-wrap:anywhere}
+.ii-tile b{font-size:14px;font-weight:900;color:#fff;line-height:1.1;font-variant-numeric:tabular-nums;letter-spacing:-.01em;overflow-wrap:anywhere}
+.ii-tile em{font-style:normal;font-size:8px;font-weight:800;color:var(--muted);line-height:1.35;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.ii-tile em i{font-style:normal}
+.ii-d.up{color:var(--mint)!important;font-weight:900}
+.ii-d.down{color:#ff7b84!important;font-weight:800}
+.ii-with{margin-top:7px;padding:8px 9px;border-radius:10px;border:1px solid var(--line);background:rgba(255,255,255,.025);font-size:9px;line-height:1.45;color:var(--muted);font-weight:700;font-variant-numeric:tabular-nums}
+.ii-with span{display:inline-flex;margin-right:5px;font-size:7.5px;font-weight:900;letter-spacing:.06em;color:var(--cyan);text-transform:uppercase}
+.ii-with b{color:#e8eefc;font-weight:900}
+.ii-block{margin-top:11px}
+.ii-sub{font-size:8px;font-weight:900;letter-spacing:.09em;color:var(--muted-2);text-transform:uppercase;margin-bottom:6px}
+.ii-rep{display:flex;align-items:center;gap:8px;padding:8px 9px;border-radius:11px;border:1px solid var(--line);background:var(--panel-2);min-width:0}
+.ii-rep-info{flex:1;min-width:0}
+.ii-rep-info b{display:block;font-size:11px;font-weight:900;color:#fff;line-height:1.25;overflow-wrap:anywhere}
+.ii-rep-info span{display:block;margin-top:2px;font-size:8.5px;font-weight:700;color:var(--muted);line-height:1.35}
+.ii-rep-info i{font-style:normal}
+.ii-note{font-size:9.5px;line-height:1.45;font-weight:700;color:var(--muted);padding:8px 9px;border-radius:10px;border:1px solid var(--line);background:var(--panel-2)}
+.ii-mate{padding:9px;border-radius:12px;border:1px solid var(--line);background:var(--panel-2);margin-top:6px;min-width:0}
+.ii-mate-top{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
+.ii-mate-who{flex:1;min-width:90px}
+.ii-mate-who b{display:block;font-size:11px;font-weight:900;color:#fff;line-height:1.25;overflow-wrap:anywhere}
+.ii-mate-who span{display:block;margin-top:2px;font-size:8.5px;font-weight:700;color:var(--muted-2)}
+.ii-tag{display:inline-block;font-size:7px;font-weight:900;letter-spacing:.05em;color:var(--mint);border:1px solid rgba(126,242,192,.35);background:rgba(126,242,192,.08);border-radius:4px;padding:1px 4px;vertical-align:1px}
+.ii-mate-btn{flex:none;min-height:40px;height:auto;padding:0 10px;font-size:9px;letter-spacing:.03em;white-space:nowrap;touch-action:manipulation}
+.ii-stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;margin-top:8px}
+.ii-stat{min-width:0;display:flex;flex-direction:column;gap:1px;padding:5px 4px;border-radius:8px;background:rgba(255,255,255,.035);border:1px solid var(--line);text-align:center}
+.ii-stat span{font-size:7px;font-weight:900;letter-spacing:.05em;color:var(--muted-2)}
+.ii-stat b{font-size:11px;font-weight:900;color:#fff;line-height:1.15;font-variant-numeric:tabular-nums}
+.ii-stat em{font-style:normal;font-size:8px;font-weight:800;color:var(--muted-2);font-variant-numeric:tabular-nums}
+.ii-prop{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:7px;padding-top:7px;border-top:1px solid var(--line);font-size:8.5px;line-height:1.35}
+.ii-prop span{font-weight:800;color:var(--muted-2);letter-spacing:.02em}
+.ii-prop b{font-weight:900;color:var(--gold);font-variant-numeric:tabular-nums}
+.ii-prop b.muted{color:var(--muted-2);font-weight:800}
+.ii-skel{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.ii-skel i{display:block;height:44px;border-radius:10px;background:linear-gradient(90deg,var(--panel-2),var(--panel-3),var(--panel-2));background-size:200% 100%;animation:iiShimmer 1.2s linear infinite}
+@keyframes iiShimmer{to{background-position:-200% 0}}
+@media (max-width:400px){
+  .injury-card{margin-left:12px;margin-right:12px}
+  .ii-head{padding:10px 10px 9px}
+  .ii-team{padding:10px}
+  .ii-mate-btn{padding:0 8px;font-size:8.5px}
+  .ii-tile b{font-size:13px}
+}
+@media (prefers-reduced-motion:reduce){.ii-skel i{animation:none}}

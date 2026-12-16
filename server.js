@@ -5116,6 +5116,496 @@ async function apiEntity(query) {
   });
 }
 
+/* ------------------------------------------- injury & lineup impact
+ * Conditional team and teammate splits built only from games that were
+ * actually played. A player's game log holds the games they appeared in, so
+ * every completed team game in the same window that is missing from the log
+ * is a game they sat out. Nothing is filled in when a sample is empty.
+ */
+
+function iiNum(v) {
+  if (v == null) return null;
+  if (typeof v === 'number') return isFinite(v) ? v : null;
+  const s = String(v).replace(/,/g, '').trim();
+  if (!s || s === '-' || s === '—') return null;
+  if (/^\d+:\d+$/.test(s)) {
+    const parts = s.split(':');
+    return Number(parts[0]) + Number(parts[1]) / 60;
+  }
+  const n = parseFloat(s);
+  return isFinite(n) ? n : null;
+}
+
+function iiRound(v, digits) {
+  if (v == null || !isFinite(v)) return null;
+  const p = Math.pow(10, digits == null ? 1 : digits);
+  return Math.round(v * p) / p;
+}
+
+function iiMean(list) {
+  const values = (list || []).filter(function (v) { return v != null && isFinite(v); });
+  if (!values.length) return null;
+  return iiRound(values.reduce(function (a, b) { return a + b; }, 0) / values.length);
+}
+
+function iiInjury(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  if (/^(active|in|available)$/i.test(s)) return null;
+  if (/injured reserve|^ir\b|^out\b|\bout$|suspend/i.test(s)) {
+    return { key: 'OUT', label: 'OUT', raw: s, tone: 'out', returning: false };
+  }
+  if (/doubt/i.test(s)) {
+    return { key: 'DOUBTFUL', label: 'DOUBTFUL', raw: s, tone: 'gtd', returning: false };
+  }
+  if (/day.?to.?day|gtd|game.?time/i.test(s)) {
+    return { key: 'QUESTIONABLE', label: 'GTD', raw: s, tone: 'gtd', returning: false };
+  }
+  if (/question/i.test(s)) {
+    return { key: 'QUESTIONABLE', label: 'QUESTIONABLE', raw: s, tone: 'gtd', returning: false };
+  }
+  return null;
+}
+
+function iiSplit(games) {
+  const out = {
+    games: (games || []).length, wins: 0, losses: 0,
+    ppg: null, oppPpg: null, avgTotal: null, avgDiff: null,
+    ats: { games: 0, covers: 0, misses: 0, pushes: 0, pct: null, avgMargin: null },
+    ou: { games: 0, overs: 0, unders: 0, pushes: 0, pct: null }
+  };
+  let pf = 0, pa = 0, totalN = 0, diffSum = 0, marginSum = 0, marginN = 0;
+  (games || []).forEach(function (g) {
+    if (g.won) out.wins += 1; else out.losses += 1;
+    if (g.mineScore != null && g.oppScore != null) {
+      const mine = Number(g.mineScore), opp = Number(g.oppScore);
+      if (isFinite(mine) && isFinite(opp)) {
+        pf += mine;
+        pa += opp;
+        diffSum += mine - opp;
+        totalN += 1;
+      }
+    }
+    if (g.lineResult) {
+      out.ats.games += 1;
+      if (g.myCover === true) out.ats.covers += 1;
+      else if (g.myCover === false) out.ats.misses += 1;
+      else if (g.myLine != null) out.ats.pushes += 1;
+      const margin = iiNum(g.myMargin);
+      if (margin != null) { marginSum += margin; marginN += 1; }
+      if (g.ouResult === 'over') out.ou.overs += 1;
+      else if (g.ouResult === 'under') out.ou.unders += 1;
+      else if (g.ouResult === 'push') out.ou.pushes += 1;
+    }
+  });
+  if (totalN) {
+    out.ppg = iiRound(pf / totalN);
+    out.oppPpg = iiRound(pa / totalN);
+    out.avgTotal = iiRound((pf + pa) / totalN);
+    out.avgDiff = iiRound(diffSum / totalN);
+  }
+  const decided = out.ats.covers + out.ats.misses;
+  out.ats.pct = decided ? iiRound((out.ats.covers / decided) * 100) : null;
+  out.ats.avgMargin = marginN ? iiRound(marginSum / marginN) : null;
+  const ouDecided = out.ou.overs + out.ou.unders;
+  out.ou.pct = ouDecided ? iiRound((out.ou.overs / ouDecided) * 100) : null;
+  out.ou.games = out.ats.games;
+  return out;
+}
+
+function iiPlayerLog(leagueId, playerId) {
+  return apiPlayer({ league: leagueId, id: String(playerId), log: '82' }).catch(function () { return null; });
+}
+
+/* Event-keyed PTS, REB, AST, PRA and MIN values from one player's log. */
+function iiLogIndex(player) {
+  const labels = (player && ((player.gameLabels && player.gameLabels.length) ? player.gameLabels : player.labels)) || [];
+  const idx = {};
+  labels.forEach(function (l, i) {
+    const k = String(l || '').toUpperCase();
+    if (!(k in idx)) idx[k] = i;
+  });
+  function cell(g, k) {
+    if (idx[k] == null) return null;
+    const st = g && g.stats;
+    return st ? iiNum(st[idx[k]]) : null;
+  }
+  const byEvent = {};
+  const games = (player && player.games) || [];
+  games.forEach(function (g) {
+    const id = String(g.eventId || '');
+    if (!id) return;
+    const PTS = cell(g, 'PTS'), REB = cell(g, 'REB'), AST = cell(g, 'AST'), MIN = cell(g, 'MIN');
+    byEvent[id] = {
+      PTS: PTS, REB: REB, AST: AST, MIN: MIN,
+      PRA: (PTS != null && REB != null && AST != null) ? PTS + REB + AST : null
+    };
+  });
+  return { byEvent: byEvent, games: games };
+}
+
+function iiWindowGames(teamDone, log) {
+  const games = (log && log.games) || [];
+  let list = teamDone || [];
+  /* The player feed is capped at 82 games. Once the cap is reached, older
+     team games fell outside the feed and must not be counted as missed. */
+  if (games.length >= 82) {
+    const stamps = games.map(function (g) { return Date.parse(g.date || ''); }).filter(function (n) { return !!n; });
+    if (stamps.length) {
+      const cut = Math.min.apply(null, stamps);
+      list = list.filter(function (g) { return (Date.parse(g.date || '') || 0) >= cut; });
+    }
+  }
+  if (!list.length) list = (teamDone || []).slice(0, 82);
+  return list;
+}
+
+function iiStatAverages(rows) {
+  const keys = ['PTS', 'REB', 'AST', 'PRA', 'MIN'];
+  const out = {};
+  keys.forEach(function (k) {
+    out[k] = iiMean((rows || []).map(function (r) { return r ? r[k] : null; }));
+  });
+  return out;
+}
+
+function iiBoxParticipants(game, teamId) {
+  if (!game || !game.boxPlayers) return [];
+  const box = game.boxPlayers.filter(function (p) { return p.team && String(p.team.id) === String(teamId); })[0];
+  if (!box) return [];
+  const seen = {}, out = [];
+  (box.groups || []).forEach(function (group) {
+    const labels = group.labels || [];
+    let minIdx = -1;
+    for (let i = 0; i < labels.length; i++) if (String(labels[i] || '').toUpperCase() === 'MIN') { minIdx = i; break; }
+    (group.athletes || []).forEach(function (a) {
+      if (!a || !a.id || a.dnp) return;
+      let p = seen[a.id];
+      if (!p) {
+        p = seen[a.id] = {
+          id: String(a.id), name: a.name || '', pos: a.pos || '', headshot: a.headshot || null,
+          jersey: a.jersey || '', starter: !!a.starter, groups: 0, order: out.length,
+          minutes: null
+        };
+        out.push(p);
+      }
+      p.groups += 1;
+      if (a.starter) p.starter = true;
+      if (minIdx >= 0 && a.stats && a.stats[minIdx] != null) {
+        const mins = iiNum(a.stats[minIdx]);
+        if (mins != null) p.minutes = Math.max(p.minutes == null ? 0 : p.minutes, mins);
+      }
+    });
+  });
+  return out;
+}
+
+async function iiMainLines(league, eventId) {
+  if (!eventId || !/^\d{1,16}$/.test(String(eventId))) return {};
+  try {
+    const d = await apiDkProps({ league: league.id, game: String(eventId) });
+    const out = {};
+    (d.markets || []).forEach(function (m) {
+      const pid = String(m.id || '');
+      const line = iiNum(m.line);
+      if (!pid || line == null) return;
+      const type = String(m.type || '').trim();
+      let stat = '', label = '', rank = 9;
+      if (/points.*rebounds.*assists/i.test(type)) { stat = 'PRA'; label = 'PRA'; rank = 1; }
+      else if (/^total points\s*$/i.test(type)) { stat = 'PTS'; label = 'PTS'; rank = 0; }
+      else if (/^total rebounds\s*$/i.test(type)) { stat = 'REB'; label = 'REB'; rank = 2; }
+      else if (/^total assists\s*$/i.test(type)) { stat = 'AST'; label = 'AST'; rank = 3; }
+      else return;
+      const cur = out[pid];
+      if (!cur || rank < cur.rank) out[pid] = { stat: stat, label: label, line: line, rank: rank };
+    });
+    return out;
+  } catch (e) {
+    return {};
+  }
+}
+
+function iiCandidateSummary(c) {
+  return {
+    id: c.id, name: c.name, pos: c.pos, jersey: c.jersey, headshot: c.headshot,
+    status: c.statusKey, statusLabel: c.statusLabel, statusRaw: c.statusRaw,
+    tone: c.statusTone, returning: !!c.returning,
+    playedGames: c.playedGames, missedGames: c.missedGames, sampleGames: c.sampleGames,
+    seasonAvgMin: c.seasonAvgMin
+  };
+}
+
+async function iiDiscovery(lg, teamId) {
+  const team = await apiTeam({ league: lg.id, id: teamId });
+  const teamMeta = team.team || { id: String(teamId), abbr: '', name: '', full: '', logo: null, color: null };
+  const done = (team.games || []).filter(function (g) {
+    return g.state === 'final' && g.mineScore != null && g.oppScore != null;
+  }).sort(function (a, b) { return (Date.parse(b.date || '') || 0) - (Date.parse(a.date || '') || 0); });
+  const roster = team.roster || [];
+  const rosterById = {};
+  roster.forEach(function (r) { rosterById[String(r.id)] = r; });
+
+  function build(r, log, info) {
+    const vals = iiLogIndex(log);
+    const played = {};
+    Object.keys(vals.byEvent).forEach(function (id) { played[id] = 1; });
+    const windowGames = iiWindowGames(done, log);
+    const withGames = windowGames.filter(function (g) { return !!played[String(g.id)]; });
+    const withoutGames = windowGames.filter(function (g) { return !played[String(g.id)]; });
+    const mins = Object.keys(vals.byEvent).map(function (id) { return vals.byEvent[id].MIN; });
+    return {
+      id: String(r.id), name: r.name || '', pos: r.pos || '', jersey: r.jersey || '', headshot: r.headshot || null,
+      statusKey: info.key, statusLabel: info.label, statusRaw: info.raw, statusTone: info.tone,
+      returning: !!info.returning,
+      seasonAvgMin: iiMean(mins),
+      playedGames: withGames.length, missedGames: withoutGames.length, sampleGames: windowGames.length,
+      _log: log, _vals: vals, _with: withGames, _without: withoutGames
+    };
+  }
+
+  const out = [];
+  const statusRoster = roster.filter(function (r) { return !!iiInjury(r.injury); });
+  const statusLogs = await pool(statusRoster, 6, function (r) { return iiPlayerLog(lg.id, r.id); });
+  statusRoster.forEach(function (r, i) {
+    const info = iiInjury(r.injury);
+    const log = statusLogs[i];
+    if (!log || !log.games || !log.games.length) return;
+    const c = build(r, log, info);
+    /* A player with no games in the log has no with-player side to compare. */
+    if (!c.playedGames) return;
+    out.push(c);
+  });
+
+  /* Recently returning: an active player who played the latest completed
+     game but sat out one of the team's last eight games. Only rotation
+     players in the latest box score are checked so a whole roster is never
+     fetched on every sheet open. */
+  if (done.length) {
+    try {
+      const latest = await apiGame({ league: lg.id, id: String(done[0].id) });
+      const parts = iiBoxParticipants(latest, teamId).filter(function (p) {
+        const r = rosterById[p.id];
+        return r && !iiInjury(r.injury);
+      }).slice(0, 8);
+      const logs = await pool(parts, 5, function (p) { return iiPlayerLog(lg.id, p.id); });
+      const recent = [];
+      const latestId = String(done[0].id);
+      parts.forEach(function (p, i) {
+        const log = logs[i];
+        if (!log || !log.games || !log.games.length) return;
+        const vals = iiLogIndex(log);
+        if (!vals.byEvent[latestId]) return;
+        let recentMiss = false;
+        done.slice(0, 8).forEach(function (g) { if (!vals.byEvent[String(g.id)]) recentMiss = true; });
+        if (!recentMiss) return;
+        const mins = Object.keys(vals.byEvent).map(function (id) { return vals.byEvent[id].MIN; });
+        const avgMin = iiMean(mins);
+        if (lg.sport === 'basketball' && !p.starter && !(avgMin != null && avgMin >= 18)) return;
+        const r = rosterById[p.id];
+        const c = build(r, log, { key: 'IN', label: 'IN', raw: 'Active', tone: 'in', returning: true });
+        if (!c.missedGames) return;
+        recent.push(c);
+      });
+      recent.sort(function (a, b) {
+        return (b.seasonAvgMin || 0) - (a.seasonAvgMin || 0) || b.missedGames - a.missedGames;
+      });
+      recent.slice(0, 2).forEach(function (c) { out.push(c); });
+    } catch (e) { /* leave returning list empty */ }
+  }
+
+  out.sort(function (a, b) {
+    if ((a.returning ? 0 : 1) !== (b.returning ? 0 : 1)) return (a.returning ? 1 : 0) - (b.returning ? 1 : 0);
+    const am = a.seasonAvgMin, bm = b.seasonAvgMin;
+    if (am != null && bm != null && am !== bm) return bm - am;
+    if (am != null && bm == null) return -1;
+    if (am == null && bm != null) return 1;
+    if (b.playedGames !== a.playedGames) return b.playedGames - a.playedGames;
+    return b.missedGames - a.missedGames;
+  });
+
+  const up = (team.upcoming || []).filter(function (g) { return g && g.id; })[0] || null;
+  return {
+    team: team, meta: teamMeta, done: done, rosterById: rosterById,
+    defaultEventId: up ? String(up.id) : '',
+    players: out.slice(0, 6)
+  };
+}
+
+async function iiFocus(lg, disc, cand, eventId) {
+  const teamMeta = disc.meta || {};
+  const played = cand._vals.byEvent;
+  const withGames = cand._with, withoutGames = cand._without;
+  const withSplit = iiSplit(withGames), withoutSplit = iiSplit(withoutGames);
+  const focus = {
+    player: {
+      id: cand.id, name: cand.name, pos: cand.pos, jersey: cand.jersey, headshot: cand.headshot,
+      status: cand.statusKey, statusLabel: cand.statusLabel, statusRaw: cand.statusRaw,
+      tone: cand.statusTone, returning: !!cand.returning
+    },
+    sample: { games: cand.sampleGames, played: withGames.length, missed: withoutGames.length, seasonAvgMin: cand.seasonAvgMin },
+    teamImpact: {
+      without: withoutSplit,
+      with: withSplit,
+      ppgDelta: (withoutSplit.ppg != null && withSplit.ppg != null) ? iiRound(withoutSplit.ppg - withSplit.ppg) : null,
+      totalDelta: (withoutSplit.avgTotal != null && withSplit.avgTotal != null) ? iiRound(withoutSplit.avgTotal - withSplit.avgTotal) : null,
+      diffDelta: (withoutSplit.avgDiff != null && withSplit.avgDiff != null) ? iiRound(withoutSplit.avgDiff - withSplit.avgDiff) : null
+    },
+    empty: withoutGames.length === 0,
+    replacement: null,
+    teammates: []
+  };
+  if (!withoutGames.length) return focus;
+
+  const missedId = String(withoutGames[0].id);
+  const linesP = iiMainLines(lg, eventId);
+  const boxP = apiGame({ league: lg.id, id: missedId }).catch(function () { return null; });
+  const res = await Promise.all([boxP, linesP]);
+  const box = res[0], lines = res[1] || {};
+  if (!box) return focus;
+
+  const rosterById = disc.rosterById || {};
+  const allParts = iiBoxParticipants(box, teamMeta.id || '').filter(function (p) { return p.id !== cand.id; });
+  function samePos(p) {
+    return !!(cand.pos && p.pos && String(p.pos).toUpperCase() === String(cand.pos).toUpperCase());
+  }
+  allParts.sort(function (a, b) {
+    return (samePos(b) ? 1 : 0) - (samePos(a) ? 1 : 0) ||
+      (b.starter ? 1 : 0) - (a.starter ? 1 : 0) ||
+      (b.minutes || 0) - (a.minutes || 0) || a.order - b.order;
+  });
+  const picked = allParts.slice(0, lg.sport === 'basketball' ? 14 : 10);
+  const logs = await pool(picked, 5, function (p) { return iiPlayerLog(lg.id, p.id); });
+  const rows = [];
+  const withoutIdSet = {};
+  withoutGames.forEach(function (g) { withoutIdSet[String(g.id)] = 1; });
+
+  picked.forEach(function (p, i) {
+    const log = logs[i];
+    if (!log || !log.games || !log.games.length) return;
+    const vals = iiLogIndex(log);
+    const allRows = Object.keys(vals.byEvent).map(function (id) { return vals.byEvent[id]; });
+    const withoutRows = Object.keys(vals.byEvent).filter(function (id) { return !!withoutIdSet[id]; }).map(function (id) { return vals.byEvent[id]; });
+    if (!withoutRows.length) return;
+    const season = iiStatAverages(allRows);
+    const wAvg = iiStatAverages(withoutRows);
+    const delta = {};
+    ['PTS', 'REB', 'AST', 'PRA', 'MIN'].forEach(function (k) {
+      delta[k] = (wAvg[k] != null && season[k] != null) ? iiRound(wAvg[k] - season[k]) : null;
+    });
+    const lineInfo = lines[p.id] || null;
+    let prop = null;
+    if (lineInfo && lineInfo.line != null) {
+      const key = lineInfo.stat;
+      const hitVals = withoutRows.map(function (r) { return r[key]; }).filter(function (v) { return v != null; });
+      const hits = hitVals.filter(function (v) { return v >= lineInfo.line; }).length;
+      prop = {
+        stat: key, label: lineInfo.label || key, line: lineInfo.line, source: 'DraftKings',
+        hits: hits, of: hitVals.length,
+        hitRate: hitVals.length ? Math.round((hits / hitVals.length) * 100) : null
+      };
+    } else {
+      /* No book line posted yet: fall back to the same median-of-last-ten
+         model line props.js uses, and label its source as model. */
+      const key = season.PTS != null ? 'PTS' : (season.PRA != null ? 'PRA' : (season.REB != null ? 'REB' : (season.AST != null ? 'AST' : '')));
+      const recent = key ? allRows.slice(0, 10).map(function (r) { return r[key]; }).filter(function (v) { return v != null; }) : [];
+      if (recent.length >= 3) {
+        const sorted = recent.slice().sort(function (a, b) { return a - b; });
+        const mid = Math.floor(sorted.length / 2);
+        const med = sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+        const line = Math.max(0.5, Math.round(med * 2) / 2);
+        const hitVals = withoutRows.map(function (r) { return r[key]; }).filter(function (v) { return v != null; });
+        const hits = hitVals.filter(function (v) { return v >= line; }).length;
+        prop = {
+          stat: key, label: key, line: line, source: 'model',
+          hits: hits, of: hitVals.length,
+          hitRate: hitVals.length ? Math.round((hits / hitVals.length) * 100) : null
+        };
+      }
+    }
+    const r = rosterById[p.id] || {};
+    rows.push({
+      id: String(p.id), name: r.name || p.name || '', pos: p.pos || r.pos || '', jersey: r.jersey || p.jersey || '',
+      headshot: r.headshot || p.headshot || null,
+      games: withoutRows.length, season: season, without: wAvg, delta: delta, prop: prop,
+      startedMissed: !!p.starter, boxMinutes: p.minutes != null ? iiRound(p.minutes) : null,
+      _order: p.order, _minutes: p.minutes, _isSamePos: samePos(p)
+    });
+  });
+
+  const poolRep = rows.filter(function (r) { return r._isSamePos; });
+  const repList = (poolRep.length ? poolRep : rows).slice().sort(function (a, b) {
+    return (b.startedMissed ? 1 : 0) - (a.startedMissed ? 1 : 0) ||
+      ((b.delta.MIN != null ? b.delta.MIN : -999) - (a.delta.MIN != null ? a.delta.MIN : -999)) ||
+      (b._minutes || 0) - (a._minutes || 0) || a._order - b._order;
+  });
+  let repl = repList[0] || null;
+  if (!repl) {
+    const rawRep = picked.filter(samePos)[0] || picked.filter(function (p) { return p.starter; })[0] || picked[0];
+    if (rawRep) {
+      const r = rosterById[rawRep.id] || {};
+      focus.replacement = {
+        id: String(rawRep.id), name: r.name || rawRep.name || '', pos: rawRep.pos || r.pos || '',
+        jersey: r.jersey || rawRep.jersey || '', headshot: r.headshot || rawRep.headshot || null,
+        games: 0, started: !!rawRep.starter, deltaMin: null, withoutMin: null
+      };
+    }
+  }
+  const marked = {};
+  if (repl) {
+    marked[repl.id] = 1;
+    focus.replacement = {
+      id: repl.id, name: repl.name, pos: repl.pos, jersey: repl.jersey, headshot: repl.headshot,
+      games: repl.games, started: repl.startedMissed,
+      deltaMin: repl.delta.MIN, withoutMin: repl.without.MIN
+    };
+  }
+
+  function impactScore(r) {
+    return (r.delta.PRA || 0) * 1.0 + (r.delta.PTS || 0) * 0.6 + (r.delta.MIN || 0) * 0.25 + (r.without.PTS || 0) * 0.04;
+  }
+  const teammates = rows.filter(function (r) {
+    return r.without.PTS != null || r.without.REB != null || r.without.AST != null;
+  }).sort(function (a, b) { return impactScore(b) - impactScore(a); }).slice(0, 4);
+  focus.teammates = teammates.map(function (r) {
+    return {
+      id: r.id, name: r.name, pos: r.pos, jersey: r.jersey, headshot: r.headshot,
+      teamAbbr: teamMeta.abbr || '', teamName: teamMeta.name || teamMeta.full || '',
+      games: r.games, season: r.season, without: r.without, delta: r.delta, prop: r.prop,
+      startedMissed: r.startedMissed, isReplacement: !!marked[r.id]
+    };
+  });
+  return focus;
+}
+
+async function apiInjuryImpact(query) {
+  const lg = BY_ID[query.league];
+  if (!lg) throw httpError(400, 'unknown league');
+  const teamId = String(query.team || query.id || '').trim();
+  if (!teamId) throw httpError(400, 'missing team');
+  const eventRaw = String(query.event || '').trim();
+  const eventId = /^\d{1,16}$/.test(eventRaw) ? eventRaw : '';
+  const wanted = String(query.player || '').trim();
+  const key = 'injuryimpact:' + lg.id + ':' + teamId + ':' + eventId + ':' + wanted;
+  return cached(key, 120000, async function () {
+    const disc = await cached('injurydisc:' + lg.id + ':' + teamId, 180000, function () {
+      return iiDiscovery(lg, teamId);
+    });
+    const ev = eventId || disc.defaultEventId || '';
+    const players = disc.players || [];
+    const sel = players.filter(function (p) { return p.id === wanted; })[0] || players[0] || null;
+    let focus = null;
+    if (sel) {
+      focus = await cached('injuryfocus:' + lg.id + ':' + teamId + ':' + sel.id + ':' + ev, 120000, function () {
+        return iiFocus(lg, disc, sel, ev);
+      });
+    }
+    return {
+      league: lg.id, team: disc.meta, eventId: ev || null,
+      players: players.map(iiCandidateSummary), selected: sel ? sel.id : null, focus: focus
+    };
+  });
+}
+
 /* ------------------------------------------------------------------- router */
 
 const ROUTES = {
@@ -5138,6 +5628,7 @@ const ROUTES = {
   '/api/board': apiBoard,
   '/api/game': apiGame,
   '/api/team': apiTeam,
+  '/api/injury-impact': apiInjuryImpact,
   '/api/entity': apiEntity,
   '/api/matchup': apiMatchup,
   '/api/odds': apiOdds,

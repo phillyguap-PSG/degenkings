@@ -109,6 +109,13 @@ var DK = (function () {
     team: function (league, id, light) {
       return get('/api/team?league=' + encodeURIComponent(league) + '&id=' + encodeURIComponent(id) + (light ? '&light=1' : ''), 24000);
     },
+    /* Real with/without splits and teammate deltas from team schedules and
+       player game logs. The server builds the sample before it answers. */
+    injuryImpact: function (league, teamId, eventId, playerId) {
+      return get('/api/injury-impact?league=' + encodeURIComponent(league) + '&team=' + encodeURIComponent(teamId) +
+        (eventId ? '&event=' + encodeURIComponent(eventId) : '') +
+        (playerId ? '&player=' + encodeURIComponent(playerId) : ''), 30000);
+    },
     /* Past meetings are read from both teams' schedules and priced through
        the server's closing-line cache, which is a slower first read than a
        single game sheet. */
