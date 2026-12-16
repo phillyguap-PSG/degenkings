@@ -2,14 +2,46 @@
    Everything score/odds/stat related now comes from /api (see live.js).
    These are the app's own books list, ticker copy and sample community content. */
 
+/* Sportsbook links. On phones, OPEN and TAIL launch the book's own app rather
+   than its mobile website. appScheme is a verified custom scheme; appLink is a
+   verified iOS Universal Link / Android App Link host; iosApp and androidApp
+   are the official store listings used when the app is not installed. */
 var BOOKS = [
-  { id: 'dk', short: 'DK', name: 'DraftKings', color: '#22e1ff', url: 'https://sportsbook.draftkings.com' },
-  { id: 'fd', short: 'FD', name: 'FanDuel', color: '#25e07d', url: 'https://www.fanduel.com/sportsbook' },
-  { id: 'czr', short: 'CZR', name: 'Caesars', color: '#8b6bff', url: 'https://www.caesars.com/sportsbook' },
-  { id: 'novig', short: 'NV', name: 'Novig', color: '#b06bff', url: 'https://novig.com' },
-  { id: 'mgm', short: 'MGM', name: 'BetMGM', color: '#ffc53d', url: 'https://sports.betmgm.com' },
-  { id: 'poly', short: 'POLY', name: 'Polymarket', color: '#2d9cdb', url: 'https://polymarket.com' },
-  { id: 'kalshi', short: 'KALSHI', name: 'Kalshi', color: '#16c79a', url: 'https://kalshi.com' }
+  { id: 'dk', short: 'DK', name: 'DraftKings', color: '#22e1ff', url: 'https://sportsbook.draftkings.com',
+    appScheme: 'dksb://home', appLink: 'https://sportsbook.draftkings.com/',
+    iosApp: 'https://apps.apple.com/us/app/draftkings-sports-casino/id1375031369',
+    androidApp: 'https://play.google.com/store/apps/details?id=com.draftkings.sportsbook',
+    androidPackage: 'com.draftkings.sportsbook' },
+  { id: 'fd', short: 'FD', name: 'FanDuel', color: '#25e07d', url: 'https://www.fanduel.com/sportsbook',
+    appScheme: '', appLink: 'https://sportsbook.fanduel.com/',
+    iosApp: 'https://apps.apple.com/us/app/fanduel-sportsbook-casino/id1413721906',
+    androidApp: 'https://play.google.com/store/apps/details?id=com.fanduel.sportsbook',
+    androidPackage: 'com.fanduel.sportsbook' },
+  { id: 'czr', short: 'CZR', name: 'Caesars', color: '#8b6bff', url: 'https://www.caesars.com/sportsbook',
+    appScheme: 'williamhillus://', appLink: '',
+    iosApp: 'https://apps.apple.com/us/app/caesars-sportsbook-casino/id1413099571',
+    androidApp: 'https://play.google.com/store/apps/details?id=com.williamhill.us.nj.sports',
+    androidPackage: 'com.williamhill.us.nj.sports' },
+  { id: 'novig', short: 'NV', name: 'Novig', color: '#b06bff', url: 'https://novig.com',
+    appScheme: 'novigapp://', appLink: '',
+    iosApp: 'https://apps.apple.com/us/app/novig-prediction-market/id6443958997',
+    androidApp: 'https://play.google.com/store/apps/details?id=us.novig.app',
+    androidPackage: 'us.novig.app' },
+  { id: 'mgm', short: 'MGM', name: 'BetMGM', color: '#ffc53d', url: 'https://sports.betmgm.com',
+    appScheme: 'playmgmsportswrp://', appLink: '',
+    iosApp: 'https://apps.apple.com/us/app/betmgm-sportsbook-casino/id1430875409',
+    androidApp: 'https://play.google.com/store/apps/details?id=com.playmgm.nj.sports',
+    androidPackage: 'com.playmgm.nj.sports' },
+  { id: 'poly', short: 'POLY', name: 'Polymarket', color: '#2d9cdb', url: 'https://polymarket.com',
+    appScheme: '', appLink: 'https://polymarket.us/',
+    iosApp: 'https://apps.apple.com/us/app/polymarket/id6648798962',
+    androidApp: 'https://play.google.com/store/apps/details?id=com.polymarket.android',
+    androidPackage: 'com.polymarket.android' },
+  { id: 'kalshi', short: 'KALSHI', name: 'Kalshi', color: '#16c79a', url: 'https://kalshi.com',
+    appScheme: '', appLink: 'https://kalshi.com/',
+    iosApp: 'https://apps.apple.com/us/app/kalshi/id1632713844',
+    androidApp: 'https://play.google.com/store/apps/details?id=com.kalshi.mobile',
+    androidPackage: 'com.kalshi.mobile' }
 ];
 
 var TICKER = [

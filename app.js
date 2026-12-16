@@ -2128,15 +2128,15 @@
       (t.done
         ? '<div class="xfer-done"><div class="xfer-done-k">LEGS COPIED FOR ' + esc(bk.name.toUpperCase()) + '</div>' +
             '<div class="xfer-done-t">Legs copied · ' + stakeAmountText(stake) + ' · ' + (complete ? esc(oddsLine(toAmerican(dec))) : 'check the book\'s price') + '</div>' +
-            '<div class="xfer-done-s">Paste them into ' + esc(bk.name) + ' — books do not accept prefilled slips from a link.</div></div>' +
+            '<div class="xfer-done-s">Paste them into ' + esc(bk.name) + '. On a phone, OPEN launches the app when it is installed; books do not accept prefilled slips from a link.</div></div>' +
           '<div class="wrap" style="margin-top:10px;display:flex;gap:8px">' +
-            '<a class="btn primary" style="flex:1" href="' + esc(bk.url) + '" target="_blank" rel="noopener noreferrer">OPEN ' + esc(bk.name.toUpperCase()) + '</a>' +
+            '<button class="btn primary" style="flex:1" data-action="open-book-app" data-v="' + esc(bk.id) + '">' + esc(bookOpenLabel(bk)) + '</button>' +
             '<button class="btn" data-action="close-sheet">DONE</button></div>'
         : '<div class="wrap" style="margin-top:12px;display:flex;gap:8px">' +
             '<button class="btn" style="flex:1" data-action="tail-copy">COPY LEGS</button>' +
             '<button class="btn primary" style="flex:1" data-action="tail-confirm">TAIL &amp; OPEN ' + esc(bk.short) + '</button></div>') +
       '<div class="wrap" style="margin-top:12px"><p class="muted" style="font-size:10px;line-height:1.5;margin:0">' +
-        'Prices are the live market feed, not a quote from ' + esc(bk.name) + '. A sportsbook cannot be pre-filled from a website, so tailing copies the legs and opens the book for you to place them.</p></div>';
+        'Prices are the live market feed, not a quote from ' + esc(bk.name) + '. Tailing copies the legs; on a phone OPEN launches the ' + esc(bk.name) + ' app when installed so you can place them.</p></div>';
 
     openSheet(shell('Tail this slip', esc(bk.name) + ' · live prices', body));
     if (y) {
@@ -3127,7 +3127,7 @@
       else desc = 'No public live odds feed was found. Open the book to see its current odds before you place a bet.';
       return '<div class="trend-row"><div><div class="trend-name">' + esc(b.name) + '</div>' +
         '<div class="trend-meta">' + desc + '</div></div>' +
-        '<a class="btn sm" href="' + esc(b.url) + '" target="_blank" rel="noopener noreferrer">OPEN</a></div>';
+        '<button class="btn sm" data-action="open-book-app" data-v="' + esc(b.id) + '">' + esc(bookOpenLabel(b, true)) + '</button></div>';
     }).join('');
     var body = '<div class="wrap" style="padding-bottom:6px"><p class="muted" style="font-size:11px;line-height:1.5;margin:0">DegenKings takes no wagers. Slip overall odds use real feed prices only and never guess a missing price; TAIL copies your legs and opens your book so you can check its odds and place the bet.</p></div>' + rows;
     state.sheet = { type: 'book-odds' };
@@ -3471,8 +3471,8 @@
                   : '') +
               '</div>' +
               '<div class="wrap" style="margin-top:10px;display:flex;gap:8px">' +
-                '<a class="btn primary" style="flex:1" href="' + esc(bk.url) + '" target="_blank" rel="noopener noreferrer">OPEN ' +
-                  esc(bk.name.toUpperCase()) + '</a>' +
+                '<button class="btn primary" style="flex:1" data-action="open-book-app" data-v="' + esc(bk.id) + '">' +
+                  esc(bookOpenLabel(bk)) + '</button>' +
                 '<button class="btn" data-action="close-sheet">DONE</button>' +
               '</div>'
             : '<div class="wrap" style="margin-top:10px"><button class="btn wide primary" data-action="transfer-confirm">' +
@@ -3481,7 +3481,7 @@
         : '<div class="wrap" style="margin-top:12px"><div class="empty" style="padding:16px">None of these legs are offered on ' +
             esc(bk.name) + '. Pick another book above.</div></div>') +
       '<div class="wrap" style="margin-top:12px"><p class="muted" style="font-size:10px;line-height:1.5;margin:0">' +
-        'DraftKings legs keep their real DraftKings price. Prop legs keep the posted price from the book they were added from. On another book DegenKings copies the leg and you check its line and odds there; prices with no real feed are never shown as that book\'s odds. Open the book to place the legs it carries.</p></div>';
+        'DraftKings legs keep their real DraftKings price. Prop legs keep the posted price from the book they were added from. On another book DegenKings copies the leg and you check its line and odds there; prices with no real feed are never shown as that book\'s odds. On a phone, OPEN launches the book\'s app when installed to place the legs it carries.</p></div>';
 
     openSheet(shell('Tail slip', esc(t.slip.legs.length) + ' legs · ' + esc(bk.name), body));
     if (y) {
@@ -10705,6 +10705,77 @@
     return BOOKS[0];
   }
 
+  /* Phone browsers get the book's native app, never the mobile website.
+     Verified custom schemes are tried first, then Android App Links through
+     an intent with a Play Store fallback, then iOS Universal Links. When an
+     app is not installed, the official store listing is the fallback. */
+  function appPlatform() {
+    var ua = navigator.userAgent || '';
+    if (/iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) return 'ios';
+    if (/Android/i.test(ua)) return 'android';
+    return '';
+  }
+  function bookOpenLabel(book, short) {
+    var platform = appPlatform();
+    if (!platform) return short ? 'OPEN' : 'OPEN ' + book.name.toUpperCase();
+    return short ? 'OPEN APP' : 'OPEN ' + book.name.toUpperCase() + ' APP';
+  }
+  function bookStoreUrl(book, platform) {
+    return platform === 'ios' ? book.iosApp : book.androidApp;
+  }
+  function androidAppIntent(book) {
+    var m = String(book.appLink || '').match(/^https?:\/\/(.+)$/i);
+    if (!m || !book.androidPackage || !book.androidApp) return '';
+    return 'intent://' + m[1] + '#Intent;scheme=https;package=' + book.androidPackage +
+      ';S.browser_fallback_url=' + encodeURIComponent(book.androidApp) + ';end';
+  }
+  var appLaunch = null;
+  function stopAppLaunch() {
+    if (!appLaunch) return;
+    clearTimeout(appLaunch.timer);
+    document.removeEventListener('visibilitychange', appLaunch.onVisibility);
+    window.removeEventListener('pagehide', appLaunch.onLeave);
+    appLaunch = null;
+  }
+  function launchBookApp(bookId) {
+    var book = bookOf(bookId || state.book);
+    var platform = appPlatform();
+    if (!platform) {
+      window.open(book.url, '_blank', 'noopener');
+      return;
+    }
+    stopAppLaunch();
+    var store = bookStoreUrl(book, platform);
+    var target = '';
+    var wait = 2200;
+    if (book.appScheme) {
+      target = book.appScheme;
+    } else if (platform === 'android' && book.appLink && book.androidPackage) {
+      target = androidAppIntent(book);
+      wait = 1800;
+    } else if (book.appLink) {
+      target = book.appLink;
+      wait = 1100;
+    }
+    if (!target) {
+      if (store) window.location.href = store;
+      return;
+    }
+    var launch = {};
+    launch.onVisibility = function () { if (document.hidden) stopAppLaunch(); };
+    launch.onLeave = function () { stopAppLaunch(); };
+    launch.timer = setTimeout(function () {
+      if (appLaunch !== launch) return;
+      stopAppLaunch();
+      if (store) window.location.href = store;
+    }, wait);
+    appLaunch = launch;
+    document.addEventListener('visibilitychange', launch.onVisibility);
+    window.addEventListener('pagehide', launch.onLeave);
+    toast('Opening ' + book.name + ' app');
+    try { window.location.href = target; } catch (e) { stopAppLaunch(); if (store) window.location.href = store; }
+  }
+
   function openBooks() {
     var body = '<div class="wrap" style="padding-bottom:6px"><p class="muted" style="font-size:11.5px;margin:0 0 12px">' +
       'Preferred book. Where the feed carries odds from several books, this one is shown first.</p></div>' +
@@ -10716,8 +10787,8 @@
           (b.id === state.book ? '<span class="badge b-green">ACTIVE</span>' : '<span class="badge b-neu">USE</span>') +
         '</button>';
       }).join('') +
-      '<div class="wrap" style="margin-top:10px"><a class="btn wide primary" href="' + esc(bookOf(state.book).url) +
-        '" target="_blank" rel="noopener noreferrer">OPEN ' + esc(bookOf(state.book).name.toUpperCase()) + '</a></div>';
+      '<div class="wrap" style="margin-top:10px"><button class="btn wide primary" data-action="open-book-app" data-v="' +
+        esc(bookOf(state.book).id) + '">' + esc(bookOpenLabel(bookOf(state.book))) + '</button></div>';
     state.sheet = { type: 'books' };
     openSheet(shell('Sportsbooks', 'Odds provider', body));
   }
@@ -11244,7 +11315,10 @@
         if (state.sheet && state.sheet.type === 'ufc') loadUfc(state.sheet);
         break;
       case 'open-book-site':
-        window.open(bookOf(state.book).url, '_blank', 'noopener');
+        launchBookApp(state.book);
+        break;
+      case 'open-book-app':
+        launchBookApp(v);
         break;
       case 'today-status':
         state.today.status = v;
@@ -11754,6 +11828,7 @@
           tailState.slip.tails = d.tails;
         }).catch(function () {});
         renderTail(true);
+        if (appPlatform()) launchBookApp(tailState.book);
         break;
       }
       case 'post-slip': {
@@ -12297,6 +12372,7 @@
           toast(carried.length
             ? 'Legs copied for ' + tfBook.name
             : 'No legs carried by ' + tfBook.name);
+          if (appPlatform()) launchBookApp(tf.book);
         }
         break;
       case 'notif-save':
