@@ -242,7 +242,7 @@ input,select{font:inherit;color:inherit}
   background:var(--panel);border:1px solid var(--line-2);border-radius:12px;
 }
 .search-input .ic{width:17px;height:17px;color:var(--muted-2);flex:none}
-.search-input input{flex:1;min-width:0;background:none;border:0;outline:none;font-size:13px;color:var(--txt)}
+.search-input input{flex:1;min-width:0;background:none;border:0;outline:none;font-size:16px;color:var(--txt)}
 .search-input input::placeholder{color:var(--muted-2)}
 .search-go{
   flex:none;width:44px;height:42px;border-radius:12px;display:grid;place-items:center;
@@ -331,7 +331,7 @@ input,select{font:inherit;color:inherit}
 .select-wrap select{
   width:100%;height:38px;padding:0 30px 0 11px;border-radius:11px;
   background:var(--panel);border:1px solid var(--line-2);appearance:none;-webkit-appearance:none;
-  font-size:12px;font-weight:800;color:var(--txt);outline:none;
+  font-size:16px;font-weight:800;color:var(--txt);outline:none;
 }
 .select-wrap::after{content:"";position:absolute;right:12px;top:50%;width:7px;height:7px;border-right:1.8px solid var(--muted);border-bottom:1.8px solid var(--muted);transform:translateY(-70%) rotate(45deg);pointer-events:none}
 .board{margin:10px 14px 0;border-radius:14px;overflow:hidden;border:1px solid var(--line);background:linear-gradient(180deg,var(--panel),var(--bg-2))}
@@ -568,7 +568,7 @@ input,select{font:inherit;color:inherit}
 .textarea{
   width:100%;margin-top:10px;padding:10px 11px;border-radius:11px;resize:vertical;min-height:86px;
   background:rgba(0,0,0,.3);border:1px solid var(--line-2);color:var(--txt);
-  font:inherit;font-size:13px;line-height:1.45;outline:none;
+  font:inherit;font-size:16px;line-height:1.45;outline:none;
 }
 .textarea::placeholder{color:var(--muted-2)}
 .textarea:focus{border-color:rgba(34,225,255,.5)}
@@ -580,7 +580,7 @@ input,select{font:inherit;color:inherit}
 .dk-input{
   width:100%;margin-top:8px;padding:9px 11px;border-radius:11px;
   background:rgba(0,0,0,.3);border:1px solid var(--line-2);color:var(--txt);
-  font:inherit;font-size:12px;outline:none;
+  font:inherit;font-size:16px;outline:none;
 }
 .dk-input::placeholder{color:var(--muted-2)}
 .dk-input:focus{border-color:rgba(37,224,125,.5)}
@@ -1329,7 +1329,7 @@ body{
   height:48px;border-radius:15px;background:var(--panel);
   border:1px solid var(--line-2);padding:0 14px;gap:9px;
 }
-.search-input input{font-size:13.5px}
+.search-input input{font-size:16px}
 .search-input .ic{width:17px;height:17px;color:var(--muted-2)}
 .search-go{
   flex:none;width:auto;min-width:86px;padding:0 17px;
@@ -1568,7 +1568,7 @@ body{
 .search-card input{
   flex:1;height:46px;border-radius:13px;padding:0 14px;
   background:var(--bg-2);border:1px solid var(--line-2);
-  font-size:12.5px;color:#fff;outline:none;
+  font-size:16px;color:#fff;outline:none;
 }
 .search-card input::placeholder{color:var(--muted-2)}
 .search-card .find{
@@ -3246,7 +3246,7 @@ button.fx-hist:active{background:rgba(255,255,255,.05)}
    SLIP HUB — DegenKings Sportsbook board
    ============================================================ */
 .hub-tabs{display:flex;gap:6px;margin:6px 14px 12px;padding:4px;border-radius:13px;background:rgba(255,255,255,.04);border:1px solid var(--line)}
-.hub-tabs button{flex:1;min-height:36px;padding:0 8px;border:0;border-radius:9px;background:transparent;color:var(--muted);font:inherit;font-size:9.5px;font-weight:900;letter-spacing:.06em;line-height:1.2}
+.hub-tabs button{flex:1;min-height:40px;padding:0 8px;border:0;border-radius:9px;background:transparent;color:var(--muted);font:inherit;font-size:9.5px;font-weight:900;letter-spacing:.06em;line-height:1.2}
 .hub-tabs button.on{background:var(--grad-soft);color:#fff;box-shadow:inset 0 0 0 1px rgba(34,225,255,.35)}
 .hub-note{margin:0 14px 10px;font-size:10.5px;line-height:1.5;font-weight:700;color:var(--muted)}
 .hub-updated{display:inline-block;margin-left:4px;color:var(--cyan);font-weight:900}
@@ -3369,7 +3369,7 @@ button.fx-hist:active{background:rgba(255,255,255,.05)}
 .dk-sel i{flex:none;font-style:normal;font-size:10px;font-weight:900;color:var(--gold);font-variant-numeric:tabular-nums}
 .dk-sel.on i{color:#fff}
 .dk-sheet{display:flex;flex-direction:column;gap:6px}
-.dk-search{width:100%;min-height:42px;border-radius:11px;border:1px solid var(--line-2);background:#0b111c;color:var(--txt);font:inherit;font-size:12px;font-weight:700;padding:0 12px;outline:none}
+.dk-search{width:100%;min-height:42px;border-radius:11px;border:1px solid var(--line-2);background:#0b111c;color:var(--txt);font:inherit;font-size:16px;font-weight:700;padding:0 12px;outline:none}
 .dk-search:focus{border-color:rgba(34,225,255,.55)}
 .dk-cats{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding-bottom:2px;margin:2px 0}
 .dk-cats::-webkit-scrollbar{display:none}
@@ -4026,7 +4026,7 @@ input, textarea, select{-webkit-tap-highlight-color:transparent}
 .em-sb-dot{flex:none;color:#ffe600;font-size:12px}
 .em-sb-statwrap{position:relative;display:inline-flex;min-width:0;flex:1}
 .em-sb-statwrap::after{content:"▾";position:absolute;right:6px;top:50%;transform:translateY(-50%);font-size:9px;font-weight:900;color:#00f0ff;pointer-events:none}
-.em-sb-stat{width:100%;max-width:150px;height:30px;padding:0 18px 0 7px;border-radius:8px;background:rgba(0,240,255,.08);border:1px solid rgba(0,240,255,.34);color:#00f0ff;font:inherit;font-size:10px;font-weight:900;text-overflow:ellipsis;appearance:none;-webkit-appearance:none}
+.em-sb-stat{width:100%;max-width:150px;height:30px;padding:0 18px 0 7px;border-radius:8px;background:rgba(0,240,255,.08);border:1px solid rgba(0,240,255,.34);color:#00f0ff;font:inherit;font-size:16px;font-weight:900;text-overflow:ellipsis;appearance:none;-webkit-appearance:none}
 .em-sb-stat option{background:#0a101a;color:#fff}
 .em-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 
@@ -4090,7 +4090,7 @@ input, textarea, select{-webkit-tap-highlight-color:transparent}
 /* Import / Convert Slip */
 .si-wrap{display:flex;flex-direction:column;gap:8px;min-width:0}
 .si-intro{margin:0;font-size:10px;line-height:1.5;font-weight:700;color:#8fa1b8}
-.si-input{display:block;width:100%;box-sizing:border-box;min-height:92px;resize:vertical;padding:9px 10px;border-radius:11px;border:1px solid rgba(0,240,255,.26);background:#080d16;color:#eaf2ff;font:inherit;font-size:11px;font-weight:700;line-height:1.45;outline:none}
+.si-input{display:block;width:100%;box-sizing:border-box;min-height:92px;resize:vertical;padding:9px 10px;border-radius:11px;border:1px solid rgba(0,240,255,.26);background:#080d16;color:#eaf2ff;font:inherit;font-size:16px;font-weight:700;line-height:1.45;outline:none}
 .si-input:focus{border-color:#00f0ff;box-shadow:0 0 0 1px rgba(0,240,255,.25)}
 .si-input::placeholder{color:#5f7189}
 .si-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
@@ -4208,7 +4208,7 @@ input, textarea, select{-webkit-tap-highlight-color:transparent}
 .sd-compare-go{font-size:6.8px;font-weight:900;letter-spacing:.04em;color:#39ff88;line-height:1.2;margin-top:2px}
 .sd-stakes .pill{min-width:0}
 .stake-custom-inline{margin-top:8px}
-.stake-custom-inline .stake-input{height:40px;font-size:14px}
+.stake-custom-inline .stake-input{height:40px;font-size:16px}
 .em-sm-pick-main.em-sm-pick-link{appearance:none;-webkit-appearance:none;display:block;width:100%;min-width:0;min-height:40px;margin:0;padding:0;border:0;background:transparent;font:inherit;color:inherit;text-align:left;cursor:pointer;touch-action:manipulation}
 .em-sm-pick-main .em-sm-pick-label{display:block}
 .em-sm-pick-main .em-sm-pick-meta,.em-sm-pick-main .em-sm-tags{display:flex}
