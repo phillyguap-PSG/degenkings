@@ -258,19 +258,38 @@ var DK = (function () {
      the client gives up first and a slow day looks like an empty one. A picked
      date gets the server 15s per league plus 4s for the odds fill, so the
      board call is given 30s. */
-  function get(url, timeout) {
+  /* A dropped connection, timeout or short 5xx/rate-limit answer usually
+     clears at once, so retry those once before a sheet shows an HTTP error. */
+  function retryableGetError(err) {
+    if (!err) return false;
+    if (err.status) return err.status === 408 || err.status === 429 || err.status >= 500;
+    return err.name === 'AbortError' || err.name === 'TypeError' || err.name === 'SyntaxError';
+  }
+
+  function getOnce(url, timeout) {
     var limit = timeout || 14000;
     var ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     var timer = setTimeout(function () { if (ctl) ctl.abort(); }, limit);
     return fetch(url, { signal: ctl ? ctl.signal : undefined, headers: { accept: 'application/json' } })
       .then(function (r) {
         if (!r.ok) return r.json().catch(function () { return {}; }).then(function (b) {
-          throw new Error((b && b.error) || ('HTTP ' + r.status));
+          var err = new Error((b && b.error) || ('HTTP ' + r.status));
+          err.status = r.status;
+          throw err;
         });
         return r.json();
       })
       .then(function (data) { clearTimeout(timer); return data; })
       .catch(function (err) { clearTimeout(timer); throw err; });
+  }
+
+  function get(url, timeout) {
+    return getOnce(url, timeout).catch(function (err) {
+      if (!retryableGetError(err)) throw err;
+      return new Promise(function (resolve) { setTimeout(resolve, 300); }).then(function () {
+        return getOnce(url, timeout);
+      });
+    });
   }
 
   function post(url, payload, timeout) {

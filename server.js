@@ -143,6 +143,7 @@ function edgeRefused(err) {
    the front door is tried again immediately. */
 const MIRROR_HOLD_MS = 10 * 60 * 1000;
 let mirrorUntil = 0;
+let mirrorLoggedAt = 0;
 
 function mirrorOf(url) {
   return String(url).split('//site.api.espn.com/').join('//' + ESPN_MIRROR_HOST + '/');
@@ -166,7 +167,10 @@ async function fetchJson(url, timeout) {
   } catch (err) {
     if (!canMirror || !edgeRefused(err)) throw err;
     mirrorUntil = Date.now() + MIRROR_HOLD_MS;
-    console.log('[fetch] front door refused (' + String((err && err.message) || err) + '), using the mirror for 10 minutes');
+    if (Date.now() - mirrorLoggedAt > MIRROR_HOLD_MS) {
+      mirrorLoggedAt = Date.now();
+      console.log('[fetch] ESPN front door busy; using mirror for 10 minutes');
+    }
     return await fetchOnce(mirror, timeout);
   }
 }
@@ -1299,10 +1303,11 @@ async function apiBoard(query) {
     const byId = {};
     (wx || []).forEach(function (r) { if (r && r.weather) byId[r.id] = r.weather; });
     events.forEach(function (e) { if (!e.weather && byId[e.id]) e.weather = byId[e.id]; });
-    /* Says what the conditions phase cost on this board, so a slow slate can be
-       told apart from a slow upstream feed. */
-    console.log('[wx] ' + Object.keys(byId).length + '/' + wxWanted.length +
-      ' readings in ' + (Date.now() - wxAt) + 'ms');
+    /* Only report a slow weather phase; a normal 0ms lookup is not an error
+       and repeating it on every poll filled the server log. */
+    const wxCost = Date.now() - wxAt;
+    if (wxCost > 1500) console.log('[wx] ' + Object.keys(byId).length + '/' + wxWanted.length +
+      ' readings in ' + wxCost + 'ms');
   }
 
   /* Live games first, then up next, then finals. Inside each group the league
@@ -2793,6 +2798,7 @@ async function apiPlayer(query) {
   return cached(key, 300000, async function () {
     const base = 'https://site.web.api.espn.com/apis/common/v3/sports/' + lg.sport + '/' + lg.slug + '/athletes/' + encodeURIComponent(id);
     const out = { id: id, league: lg.id, labels: [], seasons: [], totals: null, games: null, gameLabels: [], bio: null };
+    let statsOk = false, logOk = false;
 
     /* 1. Season averages / splits */
     try {
@@ -2812,6 +2818,7 @@ async function apiPlayer(query) {
         };
       }) : [];
       out.totals = totCat ? { labels: totCat.labels || [], stats: totCat.totals || [] } : null;
+      statsOk = true;
     } catch (e) {
       out.statsError = e.message;
     }
@@ -2896,12 +2903,28 @@ async function apiPlayer(query) {
         }).filter(function (g) { return g.stats && g.stats.length; });
         if (!out.games.length) out.games = null;
       }
+      logOk = true;
     } catch (e) {
       out.logError = e.message;
     }
 
     if (!out.seasons.length && !(out.games && out.games.length)) {
-      throw new Error('no stats published for this athlete');
+      if (!statsOk || !logOk) {
+        throw new Error(out.statsError || out.logError || 'no stats published for this athlete');
+      }
+      /* A rostered player can have no published averages or game log yet.
+         That is an empty page, not a server error. Keep the bio and team so
+         the player sheet and the team link still work. */
+      out.noStats = true;
+      try {
+        const bio = await fetchJson(base, 9000);
+        const a = (bio && bio.athlete) || {};
+        out.displayName = a.displayName || a.fullName || '';
+        out.position = (a.position && a.position.abbreviation) || '';
+        out.jersey = a.jersey || '';
+        out.headshot = (a.headshot && a.headshot.href) || '';
+        out.teamId = (a.team && a.team.id) ? String(a.team.id) : '';
+      } catch (e) {}
     }
     return out;
   });
@@ -3669,23 +3692,44 @@ function dkRefId(ref, kind) {
   return m ? m[1] : '';
 }
 
+/* A missing status means a network failure, timeout or broken JSON. Those and
+   a brief 403/408/429/5xx are worth one retry; other answers are final. */
+function dkRetryable(err) {
+  const status = err && err.status;
+  return !status || status === 403 || status === 408 || status === 429 || status >= 500;
+}
+
 /* A 404 from the core feed means "this event has no DraftKings prop card",
    which is an empty answer rather than a server error. */
 async function dkJson(url, timeout) {
-  const res = await fetch(url, {
-    headers: {
-      'user-agent': UA,
-      'accept': 'application/json, text/plain, */*',
-      'accept-language': 'en-US,en;q=0.9',
-      'referer': 'https://www.espn.com/'
-    },
-    signal: AbortSignal.timeout(timeout || 12000)
-  });
-  if (res.status === 404) return null;
-  if (!res.ok) throw new Error('DraftKings feed unavailable (HTTP ' + res.status + ')');
-  const text = await res.text();
-  if (text.charAt(0) !== '{' && text.charAt(0) !== '[') throw new Error('DraftKings feed returned non-JSON');
-  return JSON.parse(text);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(url, {
+        headers: {
+          'user-agent': UA,
+          'accept': 'application/json, text/plain, */*',
+          'accept-language': 'en-US,en;q=0.9',
+          'referer': 'https://www.espn.com/'
+        },
+        signal: AbortSignal.timeout(timeout || 12000)
+      });
+      if (res.status === 404) return null;
+      if (!res.ok) {
+        const err = new Error('DraftKings feed unavailable (HTTP ' + res.status + ')');
+        err.status = res.status;
+        throw err;
+      }
+      const text = await res.text();
+      if (text.charAt(0) !== '{' && text.charAt(0) !== '[') throw new Error('DraftKings feed returned non-JSON');
+      return JSON.parse(text);
+    } catch (err) {
+      if (attempt === 0 && dkRetryable(err)) {
+        await new Promise(function (resolve) { setTimeout(resolve, 250); });
+        continue;
+      }
+      throw err;
+    }
+  }
 }
 
 async function dkPropItems(lg, game) {
@@ -5091,7 +5135,7 @@ async function apiEntity(query) {
     const p = await apiPlayer({ league: lg.id, id: id, log: '82', name: query.name || '' });
     const seasons = (p.seasons || []).filter(function (s) { return s && s.teamId; });
     const cur = seasons.length ? seasons[seasons.length - 1] : null;
-    const teamId = cur ? String(cur.teamId) : '';
+    const teamId = String((cur && cur.teamId) || p.teamId || '');
     let team = { id: teamId, abbr: '', name: '', full: '', logo: '', color: '' };
     let upcoming = [];
     let rp = null;
@@ -5106,10 +5150,10 @@ async function apiEntity(query) {
     }
     return {
       kind: 'player', league: lg.id, id: id,
-      name: (rp && rp.name) || query.name || ('Player ' + id),
+      name: (rp && rp.name) || p.displayName || query.name || ('Player ' + id),
       short: (rp && rp.short) || '',
-      position: (rp && rp.pos) || (cur && cur.position) || '',
-      jersey: (rp && rp.jersey) || '', headshot: (rp && rp.headshot) || '',
+      position: (rp && rp.pos) || (cur && cur.position) || p.position || '',
+      jersey: (rp && rp.jersey) || p.jersey || '', headshot: (rp && rp.headshot) || p.headshot || '',
       team: team, upcoming: upcoming, event: upcoming[0] || null,
       gameSeason: p.gameSeason || ''
     };
