@@ -695,8 +695,8 @@
     var totalMoved = openT != null && o.total != null && openT !== o.total;
     var liveTag = '<span class="badge ' + (isLive ? 'b-mag' : 'b-cyan') + '">' +
       (isLive ? 'LIVE ODDS' : isFinal ? 'CLOSING' : 'PRE-GAME') + '</span>';
-    var spreadV = linkTeam(ev.away.id, ev.away.abbr, ev.league) + ' ' + oddsLine(o.awaySpread) +
-      ' / ' + linkTeam(ev.home.id, ev.home.abbr, ev.league) + ' ' + oddsLine(o.homeSpread);
+    var spreadV = esc(ev.away.abbr) + ' ' + oddsLine(o.awaySpread) +
+      ' / ' + esc(ev.home.abbr) + ' ' + oddsLine(o.homeSpread);
     var spreadSub = oddsLine(o.awaySpreadOdds) + ' / ' + oddsLine(o.homeSpreadOdds);
     var totalV = o.total != null ? 'O/U ' + o.total : '—';
     var totalSub = 'Over ' + oddsLine(o.overOdds) + ' / Under ' + oddsLine(o.underOdds);
@@ -708,14 +708,14 @@
         marketBox('Total', totalV, totalSub,
           totalMoved ? (o.total > openT ? 'var(--red)' : 'var(--green)') : '') +
         marketBox('Moneyline', oddsLine(o.awayML) + ' / ' + oddsLine(o.homeML),
-          linkTeam(ev.away.id, ev.away.abbr, ev.league) + ' / ' + linkTeam(ev.home.id, ev.home.abbr, ev.league)) +
+          esc(ev.away.abbr) + ' / ' + esc(ev.home.abbr)) +
       '</div>' +
       '<div class="open-row">' +
-        '<span>OPEN</span><b>' + linkTeam(ev.away.id, ev.away.abbr, ev.league) + ' ' + oddsLine(openA) + '</b>' +
+        '<span>OPEN</span><b>' + esc(ev.away.abbr) + ' ' + oddsLine(openA) + '</b>' +
         '<b>' + (openT != null ? 'O/U ' + openT : '—') + '</b>' +
         '<b>' + oddsLine(o.open && o.open.awayML) + ' / ' + oddsLine(o.open && o.open.homeML) + '</b>' +
         '<span>' + (isLive ? 'LIVE' : 'NOW') + '</span>' +
-        '<b>' + linkTeam(ev.away.id, ev.away.abbr, ev.league) + ' ' + oddsLine(o.awaySpread) + '</b>' +
+        '<b>' + esc(ev.away.abbr) + ' ' + oddsLine(o.awaySpread) + '</b>' +
         '<b>' + (o.total != null ? 'O/U ' + o.total : '—') + '</b>' +
         '<b>' + oddsLine(o.awayML) + ' / ' + oddsLine(o.homeML) + '</b>' +
       '</div>';
@@ -907,8 +907,8 @@
           (live ? '<span class="live-dot"></span>' : '') + esc(DK.clockLabel(ev.status)) + '</div>' +
       '</div>' +
       '<div class="gc-body"><div>' +
-        teamRow(ev.away, ev.home.score, live || final, ev.league) +
-        teamRow(ev.home, ev.away.score, live || final, ev.league) +
+        teamRow(ev.away, ev.home.score, live || final) +
+        teamRow(ev.home, ev.away.score, live || final) +
       '</div></div>' +
       (wx || ev.broadcast || ev.note || ev.venue
         ? '<div class="gc-meta">' +
@@ -921,8 +921,8 @@
       oddsRow(ev) +
       lineGradeHTML(ev) +
       '<div class="wp-wrap">' +
-        '<div class="wp-label"><span>' + linkTeam(ev.away.id, ev.away.abbr, ev.league) + ' ' + awayP +
-          '%</span><span>WIN PROBABILITY</span><span>' + linkTeam(ev.home.id, ev.home.abbr, ev.league) + ' ' + homeP + '%</span></div>' +
+        '<div class="wp-label"><span>' + esc(ev.away.abbr) + ' ' + awayP +
+          '%</span><span>WIN PROBABILITY</span><span>' + esc(ev.home.abbr) + ' ' + homeP + '%</span></div>' +
         '<div class="wp-bar"><div class="wp-a" style="width:' + awayP + '%"></div><div class="wp-b" style="width:' + homeP + '%"></div></div>' +
         '<canvas class="wp-canvas" data-id="' + esc(ev.id) + '" data-chart="card"></canvas>' +
       '</div>' +
@@ -936,11 +936,10 @@
     '</article>';
   }
 
-  function teamRow(t, oppScore, showScore, league) {
+  function teamRow(t, oppScore, showScore) {
     var win = showScore && t.score != null && oppScore != null && t.score > oppScore;
     var ls = (t.linescores || []).filter(function (v) { return v != null; });
-    return '<button class="team-row team-row-btn" data-action="open-team" data-id="' + esc(t.id) + '" data-abbr="' + esc(t.abbr) +
-        '" data-league="' + esc(league) + '" data-name="' + esc(t.name || t.abbr) + '">' +
+    return '<div class="team-row">' +
       logoImg(t.logo, 'team-logo-img', t.abbr) +
       '<span class="team-name">' + esc(t.name || t.abbr) +
         (t.record ? '<span class="team-rec">' + esc(t.record) + '</span>' : '') + '</span>' +
@@ -948,7 +947,7 @@
       (ls.length ? '<span class="linescore">' + ls.join(' · ') + '</span>' : '') +
       '<span class="team-score ' + (showScore ? (win ? 'win' : 'lose') : 'lose') + '">' +
         (showScore && t.score != null ? t.score : '–') + '</span>' +
-    '</button>';
+    '</div>';
   }
 
   /* ------------------------------------------------------------- DAY STEPPER */
@@ -1922,8 +1921,8 @@
         return '<div class="trend-row" data-action="open-game" data-game="' + esc(ev.id) +
           '" data-league="' + esc(league) + '" data-gtab="players"' +
           ' data-name="' + esc(ev.away.abbr + ' at ' + ev.home.abbr) + '">' +
-          '<div><div class="trend-name">' + linkTeam(ev.away.id, ev.away.abbr, league) + ' @ ' +
-            linkTeam(ev.home.id, ev.home.abbr, league) + '</div>' +
+          '<div><div class="trend-name">' + esc(ev.away.abbr) + ' @ ' +
+            esc(ev.home.abbr) + '</div>' +
           '<div class="trend-meta">' + esc(DK.clockLabel(ev.status)) + '</div></div>' +
           '<span class="badge b-cyan">BOX SCORE</span></div>';
       }).join('');
@@ -3700,9 +3699,26 @@
 
   function openTransfer(slip) {
     if (!slip || !slip.legs || !slip.legs.length) { toast('That slip has no legs'); return; }
-    state.transfer = { slip: slip, book: state.book, stake: slip.stake || 100, customStake: false, customText: '', done: false };
+    state.slipDrawer.open = false;
+    state.slipDrawer.clearOpen = false;
+    state.slipDrawer.conflict = null;
+    renderSlipDrawer();
+    state.transfer = { slip: slip, book: state.book, stake: slip.stake || 100, customStake: false, customText: '', done: false, activeSlip: !!slip.activeSlip };
     state.sheet = { type: 'transfer' };
     renderTransfer();
+  }
+
+  /* The active slip's Tail sheet uses the same selected-book combined total as
+     the bet slip drawer when every leg is carried by that book. */
+  function transferBookTotal(t, carried) {
+    if (!t || !t.activeSlip || !t.slip || !carried || !carried.length) return null;
+    if (carried.length !== t.slip.legs.length) return null;
+    ensureBookOdds();
+    var totals = slipBookTotals(t.slip.legs);
+    var id = bookOf(t.book).id;
+    var sel = null;
+    totals.forEach(function (x) { if (x.id === id) sel = x; });
+    return sel && sel.complete && sel.dec ? sel : null;
   }
 
   function renderTransfer(keepScroll) {
@@ -3715,7 +3731,9 @@
     var rows = t.slip.legs.map(function (l) { return { leg: l, ok: legAvailable(l, bk.id) }; });
     var avail = rows.filter(function (r) { return r.ok; }).map(function (r) { return r.leg; });
     var skipped = rows.filter(function (r) { return !r.ok; });
-    var dec = combinedDecimal(avail);
+    var bookTotal = transferBookTotal(t, avail);
+    var dec = bookTotal ? bookTotal.dec : combinedDecimal(avail);
+    var est = !!(bookTotal && bookTotal.estimated);
     var stake = t.stake == null ? 100 : Number(t.stake);
     var pays = avail.length && stake > 0 ? stake * dec : 0;
 
@@ -3754,9 +3772,10 @@
       stakeChoicesHTML({ stake: stake, custom: t.customStake, customText: t.customText, action: 'transfer-stake', target: 'transfer', inputId: 'transferStakeInput', rowStyle: 'margin-top:8px' }) +
       (avail.length
         ? '<div class="xfer-sum">' +
-            '<div><span class="xfer-k">Odds</span><b style="color:var(--gold)">' + esc(oddsLine(toAmerican(dec))) + '</b></div>' +
+            '<div><span class="xfer-k">' + (est ? 'EST. Odds' : 'Odds') + (bookTotal ? ' · ' + esc(bk.short) : '') + '</span><b style="color:var(--gold)">' + esc(oddsLine(toAmerican(dec))) + '</b></div>' +
             '<div><span class="xfer-k">' + (stake > 0 ? stakeAmountText(stake) + ' pays' : 'Enter stake') + '</span><b style="color:var(--green)">' + (stake > 0 ? '$' + pays.toFixed(2) : '—') + '</b></div>' +
           '</div>' +
+          (est ? '<div class="wrap" style="margin-top:8px"><p class="muted" style="font-size:10px;line-height:1.5;margin:0">EST uses marked close estimates for ' + esc(bk.name) + ', not a real book quote.</p></div>' : '') +
           (t.done
             ? '<div class="xfer-done">' +
                 '<div class="xfer-done-k">LEGS COPIED FOR ' + esc(bk.short) + '</div>' +
@@ -4110,11 +4129,13 @@
       bo.errors[league] = null;
       bo.leagues[league] = d || { events: [], books: [] };
       renderSlipDrawer();
+      if (state.sheet && state.sheet.type === 'transfer' && state.transfer && state.transfer.activeSlip) renderTransfer(true);
     }).catch(function (err) {
       bo.loading[league] = false;
       bo.at[league] = Date.now();
       bo.errors[league] = (err && err.message) || 'Multi-book odds unavailable';
       renderSlipDrawer();
+      if (state.sheet && state.sheet.type === 'transfer' && state.transfer && state.transfer.activeSlip) renderTransfer(true);
     });
   }
   function ensureBookOdds() {
@@ -4248,8 +4269,8 @@
     if (!wsum) return null;
     return probToOdds((sum / wsum) * (1 + bookMargin(targetId, propFamily, category)));
   }
-  function slipBookTotals() {
-    var legs = state.slip.legs || [];
+  function slipBookTotals(legsArg) {
+    var legs = legsArg || state.slip.legs || [];
     var bo = state.bookOdds;
     var hub = state.slipHub;
     var mainLeagues = slipBookLeagues(legs);
@@ -5995,7 +6016,15 @@
       '</div>';
     }).join('');
     var complete = priced === legs.length && legs.length > 0;
-    var pays = complete && stake > 0 ? stake * dec : 0;
+    var bookTotals = slipBookTotals();
+    var selTotal = null;
+    bookTotals.forEach(function (t) { if (t.id === state.book) selTotal = t; });
+    var selBookDec = (selTotal && selTotal.complete && selTotal.dec) ? selTotal.dec : null;
+    var summaryDec = selBookDec != null ? selBookDec : (complete ? dec : null);
+    var summaryComplete = summaryDec != null;
+    var summaryEst = selBookDec != null ? !!selTotal.estimated : hasEst;
+    var summaryOdds = selBookDec != null ? selTotal.odds : (complete ? toAmerican(dec) : null);
+    var pays = summaryComplete && stake > 0 ? stake * summaryDec : 0;
     var body = slipConflictHTML() + '<div class="sd-list">' + rows + '</div>' +
       (livePriced < legs.length
         ? '<p class="sd-note">' + (legs.length - livePriced) + ' leg' + (legs.length - livePriced === 1 ? ' shows' : 's show') +
@@ -6003,14 +6032,14 @@
         : '') +
       stakeChoicesHTML({ stake: stake, custom: state.slip.customStake, customText: state.slip.customText, action: 'slip-stake', target: 'slip', inputId: 'slipStakeInput', rowClass: 'sd-stakes', alwaysCustom: true }) +
       '<div class="sd-sum">' +
-        '<div><span class="xfer-k">' + (hasEst ? 'EST. TOTAL ODDS' : 'TOTAL ODDS') + '</span><b style="color:var(--gold)">' +
-          (complete ? esc(oddsLine(toAmerican(dec))) : '—') + '</b></div>' +
+        '<div><span class="xfer-k">' + (summaryEst ? 'EST. TOTAL ODDS' : 'TOTAL ODDS') + (selBookDec != null ? ' · ' + esc(selTotal.short) : '') + '</span><b style="color:var(--gold)">' +
+          (summaryComplete ? esc(oddsLine(summaryOdds)) : '—') + '</b></div>' +
         '<div><span class="xfer-k">' + (stake > 0 ? stakeAmountText(stake) + ' pays' : 'Enter stake') + '</span><b style="color:var(--green)">' +
-          (complete && stake > 0 ? '$' + pays.toFixed(2) : '—') + '</b></div>' +
+          (summaryComplete && stake > 0 ? '$' + pays.toFixed(2) : '—') + '</b></div>' +
       '</div>' +
       slipPayoutComparatorHTML() +
       slipBookOddsHTML() +
-      (hasEst ? '<p class="sd-note">Model prop lines and assumed -110 odds are estimates, not sportsbook offers.</p>' : '');
+      (summaryEst ? '<p class="sd-note">Model prop lines and assumed -110 odds are estimates, not sportsbook offers.</p>' : '');
     var foot = '<div class="sd-save-row">' +
         '<button class="btn sm" type="button" data-action="slip-save-later">SAVE FOR LATER</button>' +
         (state.savedSlips.length ? '<button class="btn sm" type="button" data-action="open-saved-slips">SAVED SLIPS (' + state.savedSlips.length + ')</button>' : '') +
@@ -6243,8 +6272,8 @@
       rail.setAttribute('aria-label', 'Open bet slip, ' + legs.length + (legs.length === 1 ? ' leg' : ' legs'));
       if (slipRailPrevCount !== null && legs.length > slipRailPrevCount && hasLegs) {
         pulseSlipRail(rail);
-        /* The drawer slides in on every add, so replay the pulse on the rail
-           when the reader closes it again. */
+        /* The open drawer can cover the rail, so replay the pulse when the
+           reader closes it again. */
         slipRailRepulse = open;
       } else if (!open && slipRailRepulse && hasLegs) {
         pulseSlipRail(rail);
@@ -6263,7 +6292,14 @@
         var p = now && now.price != null ? now.price : l.odds;
         if (p != null) { n++; dec *= toDecimal(p); }
       });
-      railOdds.textContent = legs.length && n === legs.length ? oddsLine(toAmerican(dec)) : (legs.length ? 'OPEN' : '—');
+      var railText = legs.length && n === legs.length ? oddsLine(toAmerican(dec)) : (legs.length ? 'OPEN' : '—');
+      if (legs.length) {
+        var railTotals = slipBookTotals();
+        var railSel = null;
+        railTotals.forEach(function (t) { if (t.id === state.book) railSel = t; });
+        if (railSel && railSel.complete && railSel.dec) railText = oddsLine(railSel.odds);
+      }
+      railOdds.textContent = railText;
     }
   }
 
@@ -6287,8 +6323,8 @@
         '<p class="sec-sub">Tap for lines, box score and win probability</p></div></div>' +
         (DK.store.events.filter(function (e) { return e.status.state !== 'final'; }).slice(0, 6).map(function (ev) {
           return '<div class="trend-row" data-action="open-game" data-game="' + esc(ev.id) + '" data-league="' + esc(ev.league) + '" data-gtab="stats">' +
-            '<div><div class="trend-name">' + linkTeam(ev.away.id, ev.away.abbr, ev.league) + ' @ ' +
-              linkTeam(ev.home.id, ev.home.abbr, ev.league) + '</div>' +
+            '<div><div class="trend-name">' + esc(ev.away.abbr) + ' @ ' +
+              esc(ev.home.abbr) + '</div>' +
             '<div class="trend-meta">' + esc(DK.clockLabel(ev.status)) + ' · ' +
               (ev.odds && ev.odds.total != null ? 'O/U ' + ev.odds.total : 'no line') + '</div></div>' +
             '<span class="badge b-cyan">' + leagueLogo(ev.league, 'chip') + esc(lgOf(ev.league).name) + '</span></div>';
@@ -6407,7 +6443,6 @@
         var b = x.bet;
         var pctW = x.s.ev && x.s.ev.status.state === 'final' ? 100 : x.s.ev && x.s.ev.status.state === 'live' ? 62 : 18;
         var betLeague = x.s.ev ? x.s.ev.league : 'nba';
-        var tId = b.team ? teamIdFor(betLeague, b.team) : null;
         return '<article class="bet"' + (x.s.ev
           ? ' data-action="open-game" data-game="' + esc(x.s.ev.id) + '" data-league="' + esc(betLeague) + '" data-gtab="stats"'
           : '') + '>' +
@@ -6417,7 +6452,7 @@
           '</div>' +
           '<div class="bet-bar"><i style="width:' + pctW + '%;background:' + x.s.tone + '"></i></div>' +
           '<div class="bet-meta" style="margin-top:6px;color:' + x.s.tone + '">' + esc(x.s.label) +
-            (b.team ? ' · ' + linkTeam(tId, b.team, betLeague, 'muted') : '') + '</div>' +
+            (b.team ? ' · ' + esc(b.team) : '') + '</div>' +
         '</article>';
       }).join('') : '<div class="empty">Nothing in this bucket.</div>');
   }
@@ -6933,8 +6968,8 @@
      the two teams, the players, the trends and the table. Each page holds its
      own small pills, so a page never grows into one long scroll. */
   var GAME_TABS = [
-    ['matchup', 'MATCHUP'], ['market', 'MARKET &amp; TRENDS'], ['team', 'TEAM ANALYTICS'],
-    ['players', 'PLAYER DATA'], ['trends', 'TRENDS'], ['standings', 'STANDINGS'],
+    ['matchup', 'MATCHUP'], ['market', 'TEAM BETS'], ['team', 'TEAM STATS'],
+    ['players', 'BOX SCORE'], ['trends', 'TRENDS'], ['standings', 'STANDINGS'],
     ['slips', 'MY SLIP']
   ];
   /* A link saved before the pages were renamed still opens the right page. */
@@ -6944,11 +6979,11 @@
   };
   var GAME_SUBS = {
     matchup: [['h2h', 'Head to head'], ['ai', 'AI read']],
-    market: [['ats', 'Against the Spread (ATS)'], ['tot', 'Totals (O/U)'], ['mv', 'Lines &amp; odds']],
+    market: [['mv', 'Moneyline &amp; Odds'], ['ats', 'Spread (ATS)'], ['tot', 'Totals (O/U)']],
     players: [['qb', 'QB'], ['rb', 'RB'], ['wr', 'WR/TE'], ['def', 'DEF / K'], ['tr', 'Trends']],
     standings: [['conf', 'Conference'], ['div', 'Division'], ['play', 'Playoff Picture']]
   };
-  var GAME_SUB_DEFAULT = { matchup: 'h2h', market: 'ats', players: 'qb', standings: 'conf' };
+  var GAME_SUB_DEFAULT = { matchup: 'h2h', market: 'mv', players: 'qb', standings: 'conf' };
   /* The timeframe sits under the head on every page. TEAM ANALYTICS reads it,
      so a tap there always shows the window that was picked. */
   var GAME_TF = ['L5', 'L10', 'Season', 'H2H', 'Home/Away'];
@@ -7350,9 +7385,15 @@
       sub: opts.sub || '',
       players: opts.players || null,
       list: null,
+      selKey: null,
+      selPid: '',
+      pdata: {},
+      pdataLoading: {},
+      pdataErr: {},
+      gsel: {},
+      sliders: {},
       cat: 'all',
       q: '',
-      limit: 10,
       loading: true,
       error: null
     };
@@ -7635,7 +7676,6 @@
         toast('Same market already on the slip — choose Swap or Keep Existing');
         return;
       }
-      openSlipDrawer();
       hubTick();
       showSlipUndoToast(leg.market + ' added at ' + (side === 'under' ? (pd.dk.underText || oddsLine(leg.odds)) : (pd.dk.overText || oddsLine(leg.odds))) + ' · DraftKings price', propSnap);
       render();
@@ -7714,6 +7754,319 @@
     return cards;
   }
 
+  function propValidSel(sel) {
+    return !!(sel && sel.odds != null && isFinite(Number(sel.odds)) && Number(sel.odds) !== 0);
+  }
+
+  function propMarketName(type) {
+    var key = emStatKeyFromType(type);
+    var names = {
+      PTS: 'Points', AST: 'Assists', REB: 'Rebounds', '3PM': '3-Pointers',
+      STL: 'Steals', BLK: 'Blocks', TO: 'Turnovers',
+      PRA: 'Pts + Reb + Ast', 'P+A': 'Pts + Ast', 'P+R': 'Pts + Reb',
+      'A+R': 'Ast + Reb', 'STL+BLK': 'Stl + Blk', TD: 'Touchdowns',
+      REC: 'Receptions', RECYDS: 'Rec Yards', PASS: 'Pass Yards', RUSH: 'Rush Yards'
+    };
+    if (names[key]) return names[key];
+    var t = dkMarketLabel(type, 'props').replace(/^Total\s+/i, '').replace(/\s+/g, ' ').trim();
+    return t || String(type || 'Prop');
+  }
+
+  function propShortType(type) {
+    var key = emStatKeyFromType(type);
+    var shorts = {
+      PTS: 'PTS', AST: 'AST', REB: 'REB', '3PM': '3PM', STL: 'STL', BLK: 'BLK',
+      TO: 'TO', PRA: 'PRA', 'P+A': 'P+A', 'P+R': 'P+R', 'A+R': 'A+R',
+      'STL+BLK': 'STL+BLK', TD: 'TD', REC: 'REC', RECYDS: 'REC YDS',
+      PASS: 'PASS YDS', RUSH: 'RUSH YDS'
+    };
+    return shorts[key] || propMarketName(type).toUpperCase();
+  }
+
+  function propCardPreview(card) {
+    var bits = [], seen = {};
+    propMarketOrder(card.ou).forEach(function (g) {
+      if (bits.length >= 3 || seen[g.type]) return;
+      var lt = g.lineText || (g.line != null ? String(g.line) : '');
+      if (!lt) return;
+      seen[g.type] = 1;
+      bits.push(propShortType(g.type) + ' ' + lt);
+    });
+    if (!bits.length) {
+      var ms = (card.ms || []).length;
+      bits.push(ms ? ms + ' milestone market' + (ms === 1 ? '' : 's') : 'No O/U lines posted');
+    }
+    return bits.join(' · ');
+  }
+
+  function propCardCounts(card) {
+    var c = { ou: 0, ms: 0, sp: 0, all: 0 };
+    card.ou.forEach(function (g) { (g.selections || []).forEach(function (sel) { if (propValidSel(sel)) c.ou += 1; }); });
+    card.ms.forEach(function (g) { (g.selections || []).forEach(function (sel) { if (propValidSel(sel)) c.ms += 1; }); });
+    card.sp.forEach(function (it) { if (it && propValidSel(it.sel)) c.sp += 1; });
+    c.all = c.ou + c.ms + c.sp;
+    return c;
+  }
+
+  function propSlipBtn(ev, g, sel, label, cls, ariaLabel) {
+    var key = 'dk:' + ev.id + ':' + g.key + ':' + sel.key;
+    var on = false;
+    state.slip.legs.forEach(function (l) { if (l.key === key) on = true; });
+    var oddsTxt = sel.text || oddsLine(sel.odds);
+    return '<button class="mk dk-sel ' + (cls || 'pp-ou-btn') + (on ? ' on' : '') + '" type="button"' +
+      ' data-action="slip-dk-add" data-game="' + esc(ev.id) + '" data-league="' + esc(ev.league) +
+      '" data-market="' + esc(g.key) + '" data-sel="' + esc(sel.key) +
+      '" aria-pressed="' + (on ? 'true' : 'false') + '" aria-label="' + esc(ariaLabel || (label + ' at ' + oddsTxt)) + '">' +
+      '<span class="dk-sel-l">' + esc(label) + '</span><i>' + esc(oddsTxt) + '</i></button>';
+  }
+
+  function propLoadLog(s, pid) {
+    pid = String(pid || '');
+    if (!s || !pid) return;
+    if (!s.pdata) s.pdata = {};
+    if (!s.pdataLoading) s.pdataLoading = {};
+    if (!s.pdataErr) s.pdataErr = {};
+    if (s.pdata[pid] || s.pdataLoading[pid] || s.pdataErr[pid]) return;
+    s.pdataLoading[pid] = true;
+    DK.API.player(s.league, pid, 10).then(function (d) {
+      s.pdataLoading[pid] = false;
+      s.pdata[pid] = d || { error: true };
+      if (state.sheet === s && s.type === 'props' && String(s.selPid || '') === pid) renderProps(true);
+    }).catch(function () {
+      s.pdataLoading[pid] = false;
+      s.pdataErr[pid] = true;
+      if (state.sheet === s && s.type === 'props' && String(s.selPid || '') === pid) renderProps(true);
+    });
+  }
+
+  function propLogPosition(log) {
+    if (!log) return '';
+    if (log.position) return String(log.position);
+    var seasons = log.seasons || [];
+    for (var i = seasons.length - 1; i >= 0; i--) {
+      if (seasons[i] && seasons[i].position) return String(seasons[i].position);
+    }
+    return '';
+  }
+
+  function propHitReadout(s, pid, type, line, side, odds, milestone) {
+    var log = s.pdata && s.pdata[String(pid)];
+    if (!log) {
+      if (s.pdataLoading && s.pdataLoading[String(pid)]) return { hit: null, of: null, text: 'LOADING GAME LOG…' };
+      return { hit: null, of: null, text: 'HIT — · EDGE —' };
+    }
+    if (log.error) return { hit: null, of: null, text: 'HIT — · EDGE —' };
+    if (/1st|2nd|3rd|4th|quarter|half|period|qtr/i.test(String(type || ''))) {
+      return { hit: null, of: null, text: 'SPLIT — · EDGE —' };
+    }
+    var key = emStatKeyFromType(type);
+    if (!key) return { hit: null, of: null, text: 'HIT — · EDGE —' };
+    var rows = emPlayerRows({ playerData: log, entity: { position: propLogPosition(log) } }, key);
+    var ln = Number(line);
+    if (!rows.length || !isFinite(ln)) return { hit: null, of: null, text: 'HIT — · EDGE —' };
+    var hit = 0;
+    rows.forEach(function (r) {
+      if (side === 'under') { if (r.v < ln) hit += 1; }
+      else if (milestone ? r.v >= ln : r.v > ln) hit += 1;
+    });
+    var of = rows.length;
+    var pct = Math.round((hit / of) * 100);
+    var implied = (window.PROPS && PROPS.noVigImpliedProb) ? PROPS.noVigImpliedProb(odds) : null;
+    var edge = implied != null && isFinite(implied) ? Math.round((pct / 100 - implied) * 1000) / 10 : null;
+    var txt = 'HIT ' + hit + '/' + of + ' (' + pct + '%)';
+    if (edge != null) txt += ' · EDGE ' + (edge >= 0 ? '+' : '') + edge + '%';
+    return { hit: hit, of: of, pct: pct, edge: edge, text: txt };
+  }
+
+  function propOuRowHTML(card, g, s) {
+    var sels = (g.selections || []).filter(propValidSel);
+    if (!sels.length) return '';
+    var over = null, under = null;
+    sels.forEach(function (sel) {
+      var k = String(sel.key || sel.label || '').toLowerCase();
+      if (k.indexOf('under') >= 0) under = sel;
+      else if (k.indexOf('over') >= 0) over = sel;
+    });
+    if (!over && !under) { over = sels[0] || null; under = sels[1] || null; }
+    var lineTxt = g.lineText ? String(g.lineText) : (g.line != null ? String(g.line) : '');
+    var title = propMarketName(g.type);
+    var ln = g.line != null ? Number(g.line) : emParseThreshold(lineTxt);
+    var hit = propHitReadout(s, card.pid, g.type, ln, 'over', over && over.odds, false);
+    var hitTxt = hit && hit.hit != null ? 'HIT ' + hit.hit + '/' + hit.of : '';
+    return '<div class="pp-ou-row">' +
+      '<div class="pp-ou-info"><div class="pp-ou-name"><b>' + esc(title) + '</b>' +
+        (lineTxt ? '<span>' + esc(lineTxt) + '</span>' : '') + '</div>' +
+        (hitTxt ? '<em class="pp-ou-hit">' + esc(hitTxt) + '</em>' : '') + '</div>' +
+      '<div class="pp-ou-acts">' +
+        (over ? propSlipBtn(card.ev, g, over, 'OVER', 'pp-ou-btn', 'Over ' + lineTxt + ' ' + title + ' at ' + (over.text || oddsLine(over.odds))) : '') +
+        (under ? propSlipBtn(card.ev, g, under, 'UNDER', 'pp-ou-btn', 'Under ' + lineTxt + ' ' + title + ' at ' + (under.text || oddsLine(under.odds))) : '') +
+      '</div></div>';
+  }
+
+  function propMilestoneTitle(g) {
+    var raw = String(g.type || 'Milestones').replace(/\s+/g, ' ').trim();
+    if (/milestone/i.test(raw)) return raw;
+    return (dkMarketLabel(raw, 'milestones') || raw) + ' Milestones';
+  }
+
+  function propMilestoneSels(g) {
+    return (g.selections || []).filter(propValidSel).map(function (sel) {
+      var ln = sel.line != null && isFinite(Number(sel.line)) ? Number(sel.line) : emParseThreshold(sel.lineText || sel.label);
+      return {
+        key: sel.key, label: sel.label || sel.lineText || '', line: ln,
+        odds: Number(sel.odds), text: sel.text || oddsLine(sel.odds)
+      };
+    }).filter(function (sel) { return sel.key != null && isFinite(sel.odds); }).sort(function (a, b) {
+      var al = a.line == null ? Infinity : a.line;
+      var bl = b.line == null ? Infinity : b.line;
+      return al - bl;
+    });
+  }
+
+  function propMilestoneDefault(card, g, sels, slideKey, s) {
+    if (s.gsel && typeof s.gsel[slideKey] === 'number') {
+      return Math.max(0, Math.min(sels.length - 1, Math.round(s.gsel[slideKey])));
+    }
+    if (emIsFullGame(g.type)) {
+      var key = emStatKeyFromType(g.type);
+      var main = null;
+      (card.ou || []).forEach(function (og) {
+        if (main != null || emStatKeyFromType(og.type) !== key) return;
+        var n = Number(og.line);
+        if (isFinite(n)) main = n;
+      });
+      if (main != null) {
+        var best = 0, bestD = Infinity;
+        sels.forEach(function (sel, i) {
+          if (sel.line == null || !isFinite(sel.line)) return;
+          var d = Math.abs(sel.line - main);
+          if (d < bestD) { bestD = d; best = i; }
+        });
+        return best;
+      }
+    }
+    return Math.floor((sels.length - 1) / 2);
+  }
+
+  function propSliderLabel(info, sel) {
+    return (sel.label || sel.lineText || '') + (info.abbr ? ' ' + info.abbr : '');
+  }
+
+  function propMilestoneSliderHTML(card, g, s) {
+    var sels = propMilestoneSels(g);
+    if (!sels.length) return '';
+    var title = propMilestoneTitle(g);
+    var abbr = emStatKeyFromType(g.type);
+    var slideKey = 'ms|' + card.gid + '|' + g.key;
+    var multi = sels.length > 1;
+    var idx = multi ? propMilestoneDefault(card, g, sels, slideKey, s) : 0;
+    var sel = sels[idx];
+    var ln = sel.line;
+    var oddsTxt = sel.text || oddsLine(sel.odds);
+    var valTxt = propSliderLabel({ abbr: abbr }, sel);
+    var hit = propHitReadout(s, card.pid, g.type, ln, 'over', sel.odds, true);
+    var pct = multi ? (idx / (sels.length - 1)) * 100 : 0;
+    if (multi) {
+      s.sliders = s.sliders || {};
+      s.sliders[slideKey] = {
+        pid: String(card.pid), gid: String(card.gid), market: g.key,
+        type: g.type, abbr: abbr, sels: sels
+      };
+    }
+    var legKey = 'dk:' + card.gid + ':' + g.key + ':' + sel.key;
+    var on = false;
+    state.slip.legs.forEach(function (l) { if (l.key === legKey) on = true; });
+    var btn = '<button class="mk dk-sel pp-add' + (on ? ' on' : '') + '" type="button"' +
+      ' data-action="slip-dk-add" data-game="' + esc(card.gid) + '" data-league="' + esc(card.ev.league || s.league) +
+      '" data-market="' + esc(g.key) + '" data-sel="' + esc(sel.key) + '" aria-pressed="' + (on ? 'true' : 'false') +
+      '" aria-label="Add ' + esc(valTxt + ' at ' + oddsTxt + ' to slip') + '">' +
+      '<span data-pp-add-label>+ SLIP</span><b data-pp-add-odds>' + esc(oddsTxt) + '</b></button>';
+    var head = '<div class="pp-slide-head"><b>' + esc(title) + '</b><span>' + sels.length + ' line' + (sels.length === 1 ? '' : 's') + '</span></div>' +
+      '<div class="pp-slide-read"><div><span class="pp-slide-k">THRESHOLD</span><b data-pp-val>' + esc(valTxt) + '</b></div>' +
+        '<div class="pp-slide-oddsbox"><span class="pp-slide-k">DK ODDS</span><b data-pp-odds>' + esc(oddsTxt) + '</b></div></div>' +
+      '<div class="pp-slide-hit" data-pp-hit>' + esc(hit.text) + '</div>';
+    if (!multi) {
+      return '<div class="pp-slide pp-slide-single" data-pp-slide="' + esc(slideKey) + '">' + head + btn + '</div>';
+    }
+    return '<div class="pp-slide" data-pp-slide="' + esc(slideKey) + '">' + head +
+      '<div class="pp-slider"><div class="pp-track" aria-hidden="true"><i data-pp-fill style="width:' + pct.toFixed(1) + '%"></i></div>' +
+        '<input class="pp-range" type="range" min="0" max="' + (sels.length - 1) + '" step="1" value="' + idx +
+        '" aria-label="Scrub ' + esc(title) + ' threshold" aria-valuetext="' + esc(valTxt + ' at ' + oddsTxt) + '" /></div>' +
+      '<div class="pp-slide-scale"><span>' + esc(sels[0].label) + '</span><span>' + esc(sels[sels.length - 1].label) + '</span></div>' +
+      btn + '</div>';
+  }
+
+  function propSliderApply(s, wrap, idx) {
+    var slideKey = wrap.getAttribute('data-pp-slide');
+    var info = s.sliders && s.sliders[slideKey];
+    if (!info || !info.sels.length) return;
+    idx = Math.max(0, Math.min(info.sels.length - 1, Math.round(Number(idx) || 0)));
+    if (!s.gsel) s.gsel = {};
+    s.gsel[slideKey] = idx;
+    var sel = info.sels[idx];
+    var ln = sel.line;
+    var odds = Number(sel.odds);
+    var oddsTxt = sel.text || oddsLine(odds);
+    var valTxt = propSliderLabel(info, sel);
+    var hit = propHitReadout(s, info.pid, info.type, ln, 'over', odds, true);
+    var range = wrap.querySelector('.pp-range');
+    if (range) {
+      range.value = String(idx);
+      range.setAttribute('value', String(idx));
+      range.setAttribute('aria-valuetext', valTxt + ' at ' + oddsTxt);
+    }
+    var val = wrap.querySelector('[data-pp-val]');
+    if (val) val.textContent = valTxt;
+    var oddsEl = wrap.querySelector('[data-pp-odds]');
+    if (oddsEl) oddsEl.textContent = oddsTxt;
+    var hitEl = wrap.querySelector('[data-pp-hit]');
+    if (hitEl) hitEl.textContent = hit.text;
+    var fill = wrap.querySelector('[data-pp-fill]');
+    if (fill) fill.style.width = (info.sels.length > 1 ? (idx / (info.sels.length - 1)) * 100 : 0).toFixed(1) + '%';
+    var btn = wrap.querySelector('.pp-add');
+    if (btn) {
+      btn.setAttribute('data-sel', sel.key);
+      btn.setAttribute('data-market', info.market);
+      btn.setAttribute('data-game', info.gid);
+      var legKey = 'dk:' + info.gid + ':' + info.market + ':' + sel.key;
+      var on = false;
+      state.slip.legs.forEach(function (l) { if (l.key === legKey) on = true; });
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      btn.setAttribute('aria-label', 'Add ' + valTxt + ' at ' + oddsTxt + ' to slip');
+      var lab = btn.querySelector('[data-pp-add-label]');
+      if (lab) lab.textContent = '+ SLIP';
+      var oo = btn.querySelector('[data-pp-add-odds]');
+      if (oo) oo.textContent = oddsTxt;
+    }
+  }
+
+  function propFocusValue(v) {
+    return String(v == null ? '' : v).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  }
+
+  function propFocusSelector(el) {
+    if (!el || !el.getAttribute) return '';
+    if (el.classList && el.classList.contains('pp-player-name')) return '.pp-player-name';
+    if (el.id) return '#' + el.id.replace(/([^\w-])/g, '\\$1');
+    if (el.classList && el.classList.contains('pp-range')) {
+      var wrap = el.closest ? el.closest('[data-pp-slide]') : null;
+      var slide = wrap ? wrap.getAttribute('data-pp-slide') : '';
+      return slide ? '[data-pp-slide="' + propFocusValue(slide) + '"] .pp-range' : '';
+    }
+    var act = el.getAttribute('data-action') || '';
+    if (!act) return '';
+    var sel = '[data-action="' + propFocusValue(act) + '"]';
+    if (act === 'prop-cat') sel += '[data-v="' + propFocusValue(el.getAttribute('data-v') || '') + '"]';
+    else if (act === 'prop-player') sel += '[data-key="' + propFocusValue(el.getAttribute('data-key') || '') + '"]';
+    else if (act === 'slip-dk-add') {
+      sel += '[data-game="' + propFocusValue(el.getAttribute('data-game') || '') + '"]' +
+        '[data-market="' + propFocusValue(el.getAttribute('data-market') || '') + '"]' +
+        '[data-sel="' + propFocusValue(el.getAttribute('data-sel') || '') + '"]';
+    }
+    return sel;
+  }
+
   function renderProps(keepScroll) {
     var s = state.sheet;
     if (!s || s.type !== 'props') return;
@@ -7724,9 +8077,10 @@
     if (!s.loading && !s.error) {
       cards = dkPlayerCards(s);
       cards.forEach(function (c) {
-        c.ou.forEach(function (g) { counts.ou += (g.selections || []).length; });
-        c.ms.forEach(function (g) { counts.ms += (g.selections || []).length; });
-        counts.sp += c.sp.length;
+        var cc = propCardCounts(c);
+        counts.ou += cc.ou;
+        counts.ms += cc.ms;
+        counts.sp += cc.sp;
       });
       counts.all = counts.ou + counts.ms + counts.sp;
     }
@@ -7738,116 +8092,93 @@
     } else if (s.error) {
       body = '<div class="banner" style="margin:12px 14px">' + esc(s.error) +
         ' <button class="btn sm" data-action="props-retry">RETRY</button></div>';
+    } else if (!cards.length) {
+      body = '<div class="empty">No DraftKings player props are posted for this game right now.<br>' +
+        '<span style="font-size:11px">ESPN has no DraftKings player prop, alternate or milestone markets for this game yet. Check again closer to game time.</span></div>';
     } else {
-      var q = String(s.q || '').trim().toLowerCase();
-      var cat = s.cat || 'all';
-      var chips = '<div class="chip-row dk-cats">' + [
-        ['all', 'ALL', counts.all], ['ou', 'OVER / UNDER', counts.ou],
-        ['ms', 'ALTERNATES & MILESTONES', counts.ms], ['sp', 'PLAYER SPECIALS', counts.sp]
-      ].map(function (c) {
-        return '<button class="pill' + (cat === c[0] ? ' active' : '') + '" data-action="prop-cat" data-v="' + c[0] + '">' +
-          esc(c[1]) + (c[2] ? ' ' + c[2] : '') + '</button>';
-      }).join('') + '</div>';
-
-      var outCards = [];
-      cards.forEach(function (card) {
-        var nameHay = (card.name + ' ' + card.team + ' ' + card.number).toLowerCase();
-        var nameHit = !q || nameHay.indexOf(q) >= 0;
-        var rows = [];
-        function rowMatches(hay) { return !q || nameHit || hay.indexOf(q) >= 0; }
-        var bets = 0;
+      var selCard = null;
+      var selKey = s.selKey || '';
+      if (selKey) cards.forEach(function (c) { if (!selCard && c.key === selKey) selCard = c; });
+      if (!selCard && s.scope === 'player' && s.players && s.players[0]) {
+        var autoPid = String(s.players[0].id);
+        cards.forEach(function (c) { if (!selCard && String(c.pid) === autoPid) selCard = c; });
+      }
+      if (!selCard) {
+        var q = String(s.q || '').trim().toLowerCase();
+        var shownCards = cards.filter(function (card) {
+          if (!q) return true;
+          var hay = (card.name + ' ' + card.team + ' ' + card.number + ' ' + propCardPreview(card)).toLowerCase();
+          return hay.indexOf(q) >= 0;
+        });
+        var rows = shownCards.map(function (card) {
+          var tag = playerTag(card.number, card.team);
+          return '<button class="pp-prow" type="button" data-action="prop-player" data-key="' + esc(card.key) +
+              '" data-player="' + esc(card.pid) + '" data-league="' + esc(s.league) + '">' +
+            '<span class="pp-pav" aria-hidden="true">' + esc(initials(card.name || '?')) + '</span>' +
+            '<span class="pp-pmain"><span class="pp-ptop"><b>' + esc(card.name) + '</b>' +
+              (tag ? '<em>' + esc(tag) + '</em>' : '') + '</span>' +
+              '<span class="pp-pprev">' + esc(propCardPreview(card)) + '</span></span>' +
+            '<span class="pp-pgo" aria-hidden="true">›</span></button>';
+        }).join('');
+        body = '<div class="pp-list-wrap">' +
+          '<p class="pp-note">Pick a player first. Their DraftKings lines and milestones open next.</p>' +
+          '<input id="propSearch" class="dk-search" type="search" placeholder="Search players" value="' + esc(s.q || '') +
+            '" autocomplete="off" aria-label="Search players" />' +
+          '<div class="pp-meta">' + cards.length + ' player' + (cards.length === 1 ? '' : 's') + ' · ' + counts.all +
+            ' DraftKings bets' + (s.dkUpdated ? ' · priced ' + esc(hubStamp(s.dkUpdated)) : '') + ' · refreshes every 15s</div>' +
+          '<div class="pp-list">' + (rows || '<div class="empty">No players match that search.</div>') + '</div></div>';
+      } else {
+        s.selKey = selCard.key;
+        s.selPid = String(selCard.pid);
+        propLoadLog(s, s.selPid);
+        var cc = propCardCounts(selCard);
+        var cat = s.cat || 'all';
+        var chips = '<div class="pp-cats" role="group" aria-label="Filter player props">' + [
+          ['all', 'ALL', cc.all], ['ou', 'O/U', cc.ou],
+          ['ms', 'MILESTONES', cc.ms], ['sp', 'SPECIALS', cc.sp]
+        ].map(function (c) {
+          return '<button class="pill' + (cat === c[0] ? ' active' : '') + '" type="button" aria-pressed="' + (cat === c[0] ? 'true' : 'false') + '" data-action="prop-cat" data-v="' + c[0] + '">' +
+            esc(c[1]) + (c[2] ? ' ' + c[2] : '') + '</button>';
+        }).join('') + '</div>';
+        var sec = [];
         if (cat === 'all' || cat === 'ou') {
-          propMarketOrder(card.ou).forEach(function (g) {
-            var lineTxt = g.lineText ? String(g.lineText) : (g.line != null ? String(g.line) : '');
-            var title = dkMarketLabel(g.type, g.category) || g.type;
-            var sels = (g.selections || []).filter(function (sel) {
-              return sel && sel.odds != null && isFinite(Number(sel.odds)) && Number(sel.odds) !== 0;
-            });
-            if (!sels.length) return;
-            var hay = (title + ' ' + g.type + ' ' + lineTxt + ' over under').toLowerCase();
-            if (!rowMatches(hay)) return;
-            rows.push('<div class="dk-mk">' +
-              '<div class="dk-mk-head"><div><div class="dk-mk-title">' + esc(title) +
-                (lineTxt ? ' · ' + esc(lineTxt) : '') + '</div>' +
-                '<div class="dk-mk-sub">Over / Under</div></div></div>' +
-              '<div class="dk-mk-sels">' + sels.map(function (sel) {
-                return dkOfferBtn(card.ev, g, sel, (sel.label || '') + (lineTxt ? ' ' + lineTxt : ''));
-              }).join('') + '</div></div>');
-            bets += sels.length;
-          });
+          var ouRows = propMarketOrder(selCard.ou).map(function (g) { return propOuRowHTML(selCard, g, s); }).join('');
+          if (ouRows) {
+            sec.push('<div class="pp-sec"><div class="pp-sec-head"><b>OVER / UNDER</b><span>' +
+              selCard.ou.length + ' line' + (selCard.ou.length === 1 ? '' : 's') + '</span></div><div class="pp-ou-list">' + ouRows + '</div></div>');
+          }
         }
         if (cat === 'all' || cat === 'ms') {
-          card.ms.forEach(function (g) {
-            var title = dkMarketLabel(g.type, 'milestones') || g.type;
-            var fullTitle = /milestone/i.test(title) ? title : title + ' Milestones';
-            var sels = (g.selections || []).filter(function (sel) {
-              return sel && sel.odds != null && isFinite(Number(sel.odds)) && Number(sel.odds) !== 0;
-            }).slice().sort(function (a, b) {
-              var al = a.line != null && isFinite(Number(a.line)) ? Number(a.line) : Infinity;
-              var bl = b.line != null && isFinite(Number(b.line)) ? Number(b.line) : Infinity;
-              return al - bl;
-            });
-            if (!sels.length) return;
-            var hay = (fullTitle + ' ' + g.type + ' milestone alternate ' + sels.map(function (x) { return x.label || x.lineText || ''; }).join(' ')).toLowerCase();
-            if (!rowMatches(hay)) return;
-            rows.push('<div class="dk-mk">' +
-              '<div class="dk-mk-head"><div><div class="dk-mk-title">' + esc(fullTitle) + '</div>' +
-                '<div class="dk-mk-sub">Alternate lines · ' + sels.length + ' threshold' + (sels.length === 1 ? '' : 's') + ' · tap one to add</div></div></div>' +
-              '<div class="dk-mk-sels" style="grid-template-columns:repeat(3,minmax(0,1fr))">' + sels.map(function (sel) {
-                return dkOfferBtn(card.ev, g, sel, sel.label || sel.lineText || '');
-              }).join('') + '</div></div>');
-            bets += sels.length;
+          s.sliders = {};
+          var msList = selCard.ms.slice().sort(function (a, b) {
+            return (emIsFullGame(a.type) ? 0 : 1) - (emIsFullGame(b.type) ? 0 : 1);
           });
+          var msHtml = msList.map(function (g) { return propMilestoneSliderHTML(selCard, g, s); }).join('');
+          if (msHtml) {
+            sec.push('<div class="pp-sec"><div class="pp-sec-head"><b>ALTERNATE LINES &amp; MILESTONES</b><span>' +
+              msList.length + ' market' + (msList.length === 1 ? '' : 's') + '</span></div><div class="pp-slides">' + msHtml + '</div></div>');
+          }
         }
         if (cat === 'all' || cat === 'sp') {
-          card.sp.forEach(function (it) {
+          var spRows = selCard.sp.map(function (it) {
             var g = it.g, sel = it.sel;
-            if (!sel || sel.odds == null || !isFinite(Number(sel.odds)) || Number(sel.odds) === 0) return;
+            if (!propValidSel(sel)) return '';
             var title = g.type || 'Player special';
-            var hay = (title + ' special yes').toLowerCase();
-            if (!rowMatches(hay)) return;
-            rows.push('<div class="dk-mk">' +
-              '<div class="dk-mk-head"><div><div class="dk-mk-title">' + esc(title) + '</div>' +
-                '<div class="dk-mk-sub">Player special</div></div></div>' +
-              '<div class="dk-mk-sels" style="grid-template-columns:1fr">' +
-                dkOfferBtn(card.ev, g, sel, 'YES') + '</div></div>');
-            bets += 1;
-          });
+            return '<div class="pp-ou-row"><div class="pp-ou-info"><div class="pp-ou-name"><b>' + esc(title) +
+              '</b></div><em class="pp-ou-hit">Player special</em></div><div class="pp-ou-acts">' +
+              propSlipBtn(selCard.ev, g, sel, '+ SLIP', 'pp-sp-btn', 'Add ' + title + ' at ' + (sel.text || oddsLine(sel.odds)) + ' to slip') +
+              '</div></div>';
+          }).join('');
+          if (spRows) {
+            sec.push('<div class="pp-sec"><div class="pp-sec-head"><b>PLAYER SPECIALS</b><span>' +
+              selCard.sp.length + ' bet' + (selCard.sp.length === 1 ? '' : 's') + '</span></div><div class="pp-ou-list">' + spRows + '</div></div>');
+          }
         }
-        if (!rows.length) return;
-        outCards.push({ card: card, rows: rows, bets: bets });
-      });
-
-      var limitN = s.limit || 10;
-      var shown = outCards.slice(0, limitN);
-      var content;
-      if (!cards.length) {
-        content = '<div class="empty">No DraftKings player props are posted for this game right now.<br>' +
-          '<span style="font-size:11px">ESPN has no DraftKings player prop, alternate or milestone markets for this game yet. Check again closer to game time.</span></div>';
-      } else if (!outCards.length) {
-        content = '<div class="empty">No DraftKings player props match that filter.</div>';
-      } else {
-        content = shown.map(function (x) {
-          var card = x.card;
-          return '<div class="dk-player">' +
-            '<div class="dk-player-head"><div><b>' + esc(card.name) + '</b>' +
-              ((card.number || card.team) ? '<em>' + esc(playerTag(card.number, card.team)) + '</em>' : '') + '</div>' +
-              '<span class="dk-player-n">' + x.bets + ' BET' + (x.bets === 1 ? '' : 'S') + '</span></div>' +
-            x.rows.join('') +
-          '</div>';
-        }).join('') +
-        (outCards.length > shown.length
-          ? '<button class="btn wide dk-more" type="button" data-action="props-more">SHOW MORE PLAYERS (' + (outCards.length - shown.length) + ' LEFT)</button>'
-          : '');
+        var tag = playerTag(selCard.number, selCard.team);
+        body = '<div class="pp-player-bar"><button class="pp-back" type="button" data-action="prop-players" aria-label="Back to players">← Players</button>' +
+          '<div class="pp-player-who"><h2 class="pp-player-name" tabindex="-1">' + esc(selCard.name) + '</h2>' + (tag ? '<em>' + esc(tag) + '</em>' : '') + '</div></div>' +
+          chips + (sec.join('') || '<div class="empty">No player props match that filter.</div>');
       }
-      body = '<p class="hub-note" style="margin:0 0 2px">' +
-          'Every DraftKings player market in the ESPN feed for this game: over/under lines, alternate lines, milestones like 20+ points or 225+ passing yards, and player specials. Tap any price to add it to your slip at the live DraftKings price. DegenKings takes no wagers.</p>' +
-        '<input id="propSearch" class="dk-search" type="search" placeholder="Search player or market" value="' + esc(s.q || '') + '" autocomplete="off" aria-label="Search DraftKings player props" />' +
-        chips +
-        '<div class="hub-prop-src" style="margin:0 0 2px">' + cards.length + ' player' + (cards.length === 1 ? '' : 's') +
-          ' · ' + counts.all + ' DraftKings player bets' +
-          (s.dkUpdated ? ' · priced ' + esc(hubStamp(s.dkUpdated)) : '') + ' · refreshes every 15s</div>' +
-        content;
     }
 
     var html = shell(esc(s.title), esc(s.sub || lgOf(s.league).name + ' · DraftKings player props'),
@@ -7856,12 +8187,15 @@
       openSheet(html);
       return;
     }
-    if (sheetEl.__sig === html) return;
+    if (sheetEl.__sig === html) { s.focusNext = ''; return; }
     var prevBody = sheetEl.querySelector('.sheet-body');
     var y = prevBody ? prevBody.scrollTop : 0;
     var active = document.activeElement;
     var typing = active && active.id === 'propSearch';
     var caret = typing && typeof active.selectionStart === 'number' ? active.selectionStart : null;
+    var restoreSel = (!typing && active && active !== document.body && sheetEl.contains(active)) ? propFocusSelector(active) : '';
+    var focusNext = s.focusNext || '';
+    s.focusNext = '';
     sheetEl.__sig = html;
     sheetEl.innerHTML = html;
     var nb = sheetEl.querySelector('.sheet-body');
@@ -7872,6 +8206,21 @@
         inp.focus();
         if (caret != null) { try { inp.setSelectionRange(caret, caret); } catch (e) {} }
       }
+    } else if (focusNext === 'player') {
+      var ph = sheetEl.querySelector('.pp-player-name');
+      if (ph) { try { ph.focus({ preventScroll: true }); } catch (e) { ph.focus(); } }
+    } else if (focusNext.indexOf('row:') === 0) {
+      var wantKey = focusNext.slice(4);
+      var prs = sheetEl.querySelectorAll('.pp-prow');
+      var targetRow = null;
+      for (var pri = 0; pri < prs.length; pri++) {
+        if (prs[pri].getAttribute('data-key') === wantKey) { targetRow = prs[pri]; break; }
+      }
+      if (!targetRow && prs.length) targetRow = prs[0];
+      if (targetRow) { try { targetRow.focus({ preventScroll: true }); } catch (e) { targetRow.focus(); } }
+    } else if (restoreSel) {
+      var rf = sheetEl.querySelector(restoreSel);
+      if (rf) { try { rf.focus({ preventScroll: true }); } catch (e) { rf.focus(); } }
     }
   }
 
@@ -8032,16 +8381,6 @@
         (cls === 'away' ? mark + ab + sc : sc + ab + mark) +
       '</span>';
     }
-    var headOdds = firstOdds(g, ev);
-    var headLine = '';
-    if (headOdds) {
-      if (headOdds.awaySpread != null || headOdds.total != null) {
-        headLine = 'DraftKings: ' + esc(away.abbr) + ' ' + oddsLine(headOdds.awaySpread) +
-          ' (' + oddsLine(headOdds.awaySpreadOdds) + ')' +
-          (headOdds.total != null ? ' · Total ' + headOdds.total + ' (O ' + oddsLine(headOdds.overOdds) +
-            ' / U ' + oddsLine(headOdds.underOdds) + ')' : '');
-      }
-    }
     var head = '<div class="game-head">' +
         '<h2 class="gh-title">' +
           '<span class="lname" style="color:' + textTint(away) + '" role="button" tabindex="0" data-action="open-team" data-id="' + esc(away.id) +
@@ -8058,7 +8397,6 @@
         '</span>' + (isLive ? freshPillHTML(liveFreshStamp(base || ev), 'gh-fresh') : '') + emEventLockBadge(ev || base) + '</div>' +
         '<div class="gh-score">' + headSide(away, 'away') +
           '<span class="gh-dash">–</span>' + headSide(home, 'home') + '</div>' +
-        (headLine ? '<div class="gh-line">' + headLine + '</div>' : '') +
         '<div class="gh-meta">' + leagueLogo(base.league || s.league, 'xs') +
           '<span>' + esc(L.name) + '</span>' +
           /* The season records sit here, out of the score row, so the two
@@ -8076,10 +8414,6 @@
               (vn ? '<span class="gh-dot">·</span><span>' + esc(vn) + '</span>' : '');
           })() +
         '</div>' +
-        '<div class="gh-note">' + (isLive
-          ? 'Score, drives and box score refresh every 2 seconds while this is open.'
-          : isUp ? 'Lines and matchup detail update with the feed. Tip-off is ' + esc(DK.clockLabel(base.status)) + '.'
-          : 'Final. Lines are the closing numbers and the box score is complete.') + '</div>' +
       '</div>';
 
     var o = firstOdds(g, ev);
@@ -8092,7 +8426,7 @@
     var lTotal = o && o.total;
     var lineCard = '<div class="line-card">' +
         '<div class="lk">' + leagueLogo(base.league || s.league, 'xs') +
-          (isLive ? 'LIVE DRAFTKINGS LINE' : isUp ? 'CURRENT DRAFTKINGS LINE' : 'FINAL LINE · BEFORE ' + esc(startWord(base.league))) +
+          (isLive ? 'TEAM BETS · LIVE DRAFTKINGS LINE' : isUp ? 'TEAM BETS · DRAFTKINGS LINE' : 'TEAM BETS · FINAL LINE · BEFORE ' + esc(startWord(base.league))) +
           (isLive ? '<span class="badge b-green" style="margin-left:auto">UPDATES LIVE</span>' : '') +
           (base.status.state === 'final' && !closeLine
             ? '<span class="lk-flag" style="margin-left:auto">No closing line yet</span>' : '') +
@@ -8131,25 +8465,14 @@
     var wpCard = isLive ? liveProbCard(s, base, ev, g) : preGameCard(base, ev, g, o, L);
     if (isLive && !wpCard) wpCard = '';
 
-    /* DraftKings player props for this matchup: every main line, alternate
-       line, milestone and player special, all at live DraftKings prices. */
-    var propsCard = '<div class="props-cta">' +
-        '<div class="pc-left">' +
-          '<div class="pc-k">DRAFTKINGS PLAYER PROPS</div>' +
-          '<div class="pc-t">Every player line, alternate and milestone</div>' +
-          '<div class="pc-s">Over/under, alternate lines and milestones like 20+ points or 225+ passing yards, at live DraftKings prices.</div>' +
-        '</div>' +
-        '<button class="btn primary pc-go" data-action="open-props" data-game="' + esc(s.id) +
-          '" data-title="' + esc(away.abbr + ' at ' + home.abbr + ' props') +
-          '" data-sub="' + esc(L.name + ' · DraftKings player props') + '">VIEW PROPS</button>' +
-      '</div>';
-
-    /* The compare entry, the conditions, the line, the probability and the
-       props entry belong to MATCHUP, the page that opens first. */
-    var headCards = matchupHubEntry(base, s) + compareEntry(base, s) + conditionsCard(base, ev) + lineCard + wpCard + propsCard;
-    var content = head + timeframeBar(s) + gameNav(s) +
-      '<div class="box-head"><span class="bk">THIS GAME</span>' +
-        '<button class="br" data-action="game-retry">REFRESH</button></div>' +
+    /* MATCHUP opens first, so it starts with three plain shortcuts for the
+       things readers look for: team bets, team stats and player props. The
+       team links and the line card follow them without extra copy. */
+    var hub = matchupHubEntry(base, s);
+    var cmp = compareEntry(base, s);
+    var links = (hub || cmp) ? '<div class="gh-links">' + hub + cmp + '</div>' : '';
+    var headCards = gameGuideHTML(base, s) + links + lineCard + wpCard + conditionsCard(base, ev);
+    var content = head + gameNav(s) +
       (s.error ? '<div class="banner" style="margin:10px 16px">' + esc(s.error) +
         ' <button class="btn sm" data-action="game-retry">RETRY</button></div>' : '') +
       '<div class="gtab-body">' +
@@ -8184,15 +8507,35 @@
     if (nb && !sameSheet) nb.scrollTop = keepScroll ? scrollTop : 0;
   }
 
+  /* Three plain shortcuts at the top of MATCHUP: where the team bets, the
+     team stats and the player props live. */
+  function gameGuideHTML(base, s) {
+    var a = base && base.away, h = base && base.home;
+    if (!a || !h) return '';
+    var lg = base.league || s.league;
+    return '<div class="gguide" role="group" aria-label="Matchup shortcuts">' +
+      '<button type="button" class="gguide-btn" data-action="game-tab" data-v="market" data-sub="mv">' +
+        '<b>TEAM BETS</b><i>Spread · O/U · Moneyline</i><span>VIEW ▸</span></button>' +
+      '<button type="button" class="gguide-btn" data-action="game-tab" data-v="team">' +
+        '<b>TEAM STATS</b><i>Averages · Form · H2H</i><span>VIEW ▸</span></button>' +
+      '<button type="button" class="gguide-btn props" data-action="open-props" data-game="' + esc(s.id) +
+        '" data-league="' + esc(lg) + '" data-title="' + esc(a.abbr + ' at ' + h.abbr + ' props') +
+        '" data-sub="' + esc(lgOf(lg).name + ' · DraftKings player props') +
+        '">' +
+        '<b>PLAYER PROPS</b><i>Individual O/Us · Milestones</i><span>VIEW ▸</span></button>' +
+    '</div>';
+  }
+
   /* v135: Matchup Hub entry on the Matchup page. */
   function matchupHubEntry(base, s) {
     var a = base && base.away, h = base && base.home;
     if (!a || !h || !a.id || !h.id) return '';
     var nm = (a.abbr || 'AWAY') + ' @ ' + (h.abbr || 'HOME');
     return '<button class="lk-entry em-match-cta" type="button" data-action="open-entity-market" data-kind="matchup" data-league="' +
-        esc(base.league || s.league) + '" data-id="' + esc(s.id) + '" data-name="' + esc(nm) + '">' +
+        esc(base.league || s.league) + '" data-id="' + esc(s.id) + '" data-name="' + esc(nm) +
+        '" aria-label="Open Matchup Hub for ' + esc(nm) + '">' +
       '<span class="lk-entry-ic" aria-hidden="true">🎯</span>' +
-      '<span class="lk-entry-t"><b>Matchup Hub</b><i>Smart SGP · both team hubs · live markets</i></span>' +
+      '<span class="lk-entry-t"><b>Matchup Hub</b></span>' +
       '<span class="lk-entry-go">OPEN ▸</span>' +
     '</button>';
   }
@@ -8208,8 +8551,7 @@
         '" data-league="' + esc(base.league || s.league) + '" data-away="' + esc(a.id) +
         '" data-home="' + esc(h.id) + '" aria-label="Compare ' + esc(a.name || a.abbr) + ' and ' + esc(h.name || h.abbr) + ' side by side">' +
       '<span class="lk-entry-ic" aria-hidden="true">⇄</span>' +
-      '<span class="lk-entry-t"><b>Compare</b><i>' + esc(a.abbr) + ' vs ' + esc(h.abbr) +
-        ' · form, market, season</i></span>' +
+      '<span class="lk-entry-t"><b>Compare</b></span>' +
       '<span class="lk-entry-go">OPEN ▸</span>' +
     '</button>';
   }
@@ -9209,7 +9551,7 @@
     var out = gamePills(s, 'market');
     var qp = quickPicksHTML(ev, base);
     var ii = injuryImpactCard(s, base.league || s.league, [base.away, base.home], base.id || s.id);
-    if (sub === 'mv') return out + qp + ii + lineTimelineCard(g, ev, base) + tabLines(s, g, ev, base);
+    if (sub === 'mv') return out + tabLines(s, g, ev, base) + qp + lineTimelineCard(g, ev, base) + ii;
     var hx = hxData(s, base);
     if (!hx.data) return out + qp + ii + hxWait(hx);
     var d = hx.data;
@@ -9325,25 +9667,26 @@
      splits. */
   function tabTeamAnalytics(s, g, ev, base) {
     var tf = gameTf(s);
+    var tfBar = timeframeBar(s);
     var wait = '<div class="skeleton-row"><span></span><span></span><span></span></div>';
     if (tf === 'H2H') {
       var hm = hxData(s, base);
-      if (!hm.data) return hxWait(hm);
-      return h2hMeetingsCard(hm.data, base);
+      if (!hm.data) return tfBar + hxWait(hm);
+      return tfBar + h2hMeetingsCard(hm.data, base);
     }
     var td = teamStats(s, base);
-    if (!td.a || !td.b) return wait;
-    if (tf === 'Home/Away') return splitsCards(td, base);
+    if (!td.a || !td.b) return tfBar + wait;
+    if (tf === 'Home/Away') return tfBar + splitsCards(td, base);
     var which = tf === 'L5' ? 'l5' : tf === 'L10' ? 'l10' : 'season';
     var out = avgCards(td, which, base) ||
       gCard((which === 'season' ? 'Season' : tf) + ' · TEAM AVERAGES',
         gNote('Team averages appear once the team feed has games.'));
-    if (which === 'season') return out;
+    if (which === 'season') return tfBar + out;
     /* The game lists for both teams sit above the averages on L5 and L10, so
        the tap answers how each club played before how it averages. */
     var hx = hxData(s, base);
-    if (!hx.data) return hxWait(hx) + out;
-    return matchupCards(hx.data, which === 'l5' ? 5 : 10, base) + out;
+    if (!hx.data) return tfBar + hxWait(hx) + out;
+    return tfBar + matchupCards(hx.data, which === 'l5' ? 5 : 10, base) + out;
   }
 
   /* The meetings both clubs share, with the line and the total of each. */
@@ -10438,7 +10781,7 @@
         '<span class="gbox-tag" style="color:' + tone + '">' +
           (g.state === 'final' ? (won ? 'W' : 'L') : g.state === 'live' ? 'LIVE' : 'NEXT') + '</span>' +
       '</span>' +
-      '<span class="gbox-opp">' + (g.home ? 'vs ' : '@ ') + linkTeam(g.opp.id, g.opp.abbr || g.opp.name, league) + '</span>' +
+      '<span class="gbox-opp">' + (g.home ? 'vs ' : '@ ') + esc(g.opp.abbr || g.opp.name || '') + '</span>' +
       '<span class="gbox-score">' + esc(score) + '</span>' +
       lineRows +
       '<span class="gbox-date">' + esc(g.date ? new Date(g.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '') + '</span>' +
@@ -10980,7 +11323,7 @@
     if (/receiving yards|rec yards/.test(t)) return 'RECYDS';
     if (/receptions/.test(t)) return 'REC';
     if (/touchdowns|anytime td/.test(t)) return 'TD';
-    if (/points.*rebounds.*assists|pts.*reb.*ast|pra/.test(t)) return 'PRA';
+    if (/pra/.test(t) || (/points|pts/.test(t) && /rebounds|reb/.test(t) && /assists|ast/.test(t))) return 'PRA';
     if (/points.*assists|assists.*points/.test(t)) return 'P+A';
     if (/points.*rebounds|rebounds.*points/.test(t)) return 'P+R';
     if (/assists.*rebounds|rebounds.*assists/.test(t)) return 'A+R';
@@ -13135,6 +13478,7 @@
     DK.API.player(league, id).then(function (data) {
       if (!state.sheet || state.sheet.type !== 'player' || state.sheet.id !== id) return;
       state.sheet.data = data;
+      if (data && data.displayName && (!name || /^Player\s/.test(String(name)))) state.sheet.name = data.displayName;
       renderPlayerSheet();
     }).catch(function (err) {
       if (!state.sheet || state.sheet.type !== 'player') return;
@@ -13176,12 +13520,11 @@
   function playerGameBox(gm, league) {
     var won = /^W/i.test(gm.result || '');
     var tone = gm.result ? (won ? 'var(--green)' : 'var(--red)') : 'var(--cyan)';
-    var oppId = gm.opponent ? teamIdFor(league, gm.opponent) : null;
     return '<div class="gbox" role="button" tabindex="0" data-action="open-game" data-game="' + esc(gm.eventId) +
         '" data-league="' + esc(league) + '" data-gtab="stats"' +
         ' data-name="' + esc(gm.opponent ? 'vs ' + gm.opponent : '') + '">' +
       '<span class="gbox-top"><span class="gbox-tag" style="color:' + tone + '">' + esc(gm.result || '—') + '</span></span>' +
-      '<span class="gbox-opp">' + (gm.opponent ? 'vs ' + linkTeam(oppId, gm.opponent, league) : '—') + '</span>' +
+      '<span class="gbox-opp">' + (gm.opponent ? 'vs ' + esc(gm.opponent) : '—') + '</span>' +
       '<span class="gbox-score">' + esc(gm.score || '') + '</span>' +
       '<span class="gbox-date">' + esc(gm.date ? new Date(gm.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '') + '</span>' +
     '</div>';
@@ -13400,7 +13743,7 @@
       }
     }
 
-    var teamId = current && current.teamId ? String(current.teamId) : '';
+    var teamId = current && current.teamId ? String(current.teamId) : (d.teamId ? String(d.teamId) : '');
     var teamName = teamId ? teamNameFor(s.league, teamId) : '';
     body += '<div class="wrap" style="margin-top:14px;display:flex;gap:8px">' +
       '<button class="btn primary" style="flex:1" data-action="open-player-props" data-id="' + esc(s.id) +
@@ -13513,8 +13856,8 @@
       '<span class="gbox-top">' +
         '<span class="gbox-logos">' + awayMark + homeMark + '</span>' +
         '<span class="gbox-tag" style="color:' + tone + '">' + esc(tag) + '</span></span>' +
-      '<span class="gbox-opp">' + linkTeam(ev.away.id, ev.away.abbr, league) + ' @ ' +
-        linkTeam(ev.home.id, ev.home.abbr, league) + '</span>' +
+      '<span class="gbox-opp">' + esc(ev.away.abbr) + ' @ ' +
+        esc(ev.home.abbr) + '</span>' +
       '<span class="gbox-score">' + (ev.status.state === 'up'
         ? oddsLine(ev.odds ? ev.odds.awaySpread : null)
         : ((ev.away.score == null ? '' : ev.away.score) + '-' + (ev.home.score == null ? '' : ev.home.score))) + '</span>' +
@@ -15680,8 +16023,8 @@
       (live.length ? live.slice(0, 8).map(function (e) {
         return '<div class="trend-row" data-action="open-game" data-game="' + esc(e.id) + '" data-league="' +
           esc(e.league) + '" data-gtab="scout">' +
-          '<div><div class="trend-name">' + linkTeam(e.away.id, e.away.abbr, e.league) + ' ' + (e.away.score == null ? '' : e.away.score) +
-            ' – ' + (e.home.score == null ? '' : e.home.score) + ' ' + linkTeam(e.home.id, e.home.abbr, e.league) + '</div>' +
+          '<div><div class="trend-name">' + esc(e.away.abbr) + ' ' + (e.away.score == null ? '' : e.away.score) +
+            ' – ' + (e.home.score == null ? '' : e.home.score) + ' ' + esc(e.home.abbr) + '</div>' +
           '<div class="trend-meta">' + esc(DK.clockLabel(e.status)) + '</div></div>' +
           '<span class="badge b-mag">LIVE</span></div>';
       }).join('') : '<div class="empty">No games in play right now.</div>') +
@@ -15692,8 +16035,8 @@
         var d = o.awaySpread - o.open.awaySpread;
         return '<div class="trend-row" data-action="open-game" data-game="' + esc(e.id) + '" data-league="' +
           esc(e.league) + '" data-gtab="stats">' +
-          '<div><div class="trend-name">' + linkTeam(e.away.id, e.away.abbr, e.league) + ' @ ' +
-            linkTeam(e.home.id, e.home.abbr, e.league) + '</div>' +
+          '<div><div class="trend-name">' + esc(e.away.abbr) + ' @ ' +
+            esc(e.home.abbr) + '</div>' +
           '<div class="trend-meta">' + esc(oddsLine(o.open.awaySpread)) + ' → ' + esc(oddsLine(o.awaySpread)) +
             ' · O/U ' + esc(o.total) + '</div></div>' +
           '<span class="trend-val ' + (d > 0 ? 'arrow-up' : 'arrow-down') + '" style="font-size:12px">' +
@@ -16275,6 +16618,10 @@
       case 'game-tab':
         if (state.sheet && state.sheet.type === 'game') {
           state.sheet.tab = gameTab(v);
+          if (el.dataset.sub) {
+            state.sheet.gsub = state.sheet.gsub || {};
+            state.sheet.gsub[state.sheet.tab] = el.dataset.sub;
+          }
           renderGameSheet(true);
         }
         break;
@@ -16481,16 +16828,32 @@
       case 'open-prop':
         openPropDetail(el.dataset.player, el.dataset.label, el.dataset.id, el.dataset.game);
         break;
+      case 'prop-player': {
+        var psel = state.sheet;
+        if (psel && psel.type === 'props') {
+          psel.selKey = el.dataset.key || '';
+          psel.selPid = el.dataset.player || '';
+          psel.cat = 'all';
+          psel.focusNext = 'player';
+          if (psel.pdataErr && psel.selPid) delete psel.pdataErr[psel.selPid];
+          renderProps();
+        }
+        break;
+      }
+      case 'prop-players':
+        if (state.sheet && state.sheet.type === 'props') {
+          var backKey = state.sheet.selKey || '';
+          state.sheet.selKey = null;
+          state.sheet.selPid = '';
+          state.sheet.q = '';
+          state.sheet.cat = 'all';
+          state.sheet.focusNext = backKey ? 'row:' + backKey : '';
+          renderProps();
+        }
+        break;
       case 'prop-cat':
         if (state.sheet && state.sheet.type === 'props') {
           state.sheet.cat = el.dataset.v || 'all';
-          state.sheet.limit = 10;
-          renderProps(true);
-        }
-        break;
-      case 'props-more':
-        if (state.sheet && state.sheet.type === 'props') {
-          state.sheet.limit = (state.sheet.limit || 10) + 10;
           renderProps(true);
         }
         break;
@@ -16729,7 +17092,6 @@
         var rSnap = slipSnapshot();
         var rRes = addSlipLegGuard(rLeg);
         if (rRes === 'added') {
-          openSlipDrawer();
           showSlipUndoToast('Added · ' + bookOf(rBook).name + ' ' + oddsLine(rOdds), rSnap);
         } else if (rRes === 'removed') {
           showSlipUndoToast('Removed from slip', rSnap);
@@ -17109,7 +17471,6 @@
         var xSnap = slipSnapshot();
         var xRes = addSlipLegGuard(xLeg);
         if (xRes === 'added') {
-          openSlipDrawer();
           loadXMarkets(xev2, xb, true);
           showSlipUndoToast('Added · ' + bookOf(xb).name + ' ' + (xs2.text || oddsLine(xOdds)), xSnap);
         } else if (xRes === 'removed') {
@@ -17168,7 +17529,6 @@
         var dkSnap = slipSnapshot();
         var dkRes = addSlipLegGuard(dkLeg);
         if (dkRes === 'added') {
-          openSlipDrawer();
           loadHubProps(dkEv, true, true);
           showSlipUndoToast('Added · DraftKings ' + (dkMs.text || oddsLine(dkOdds)), dkSnap);
         } else if (dkRes === 'removed') {
@@ -17213,7 +17573,6 @@
         var fSnap = slipSnapshot();
         var fRes = addSlipLegGuard(fLeg);
         if (fRes === 'added') {
-          openSlipDrawer();
           loadHubFutures(fLg, true);
           showSlipUndoToast('Added · DraftKings future ' + (fSel.text || oddsLine(fOdds)), fSnap);
         } else if (fRes === 'removed') {
@@ -17286,7 +17645,6 @@
         var propSnap2 = slipSnapshot();
         var propRes = addSlipLegGuard(propLeg);
         if (propRes === 'added') {
-          openSlipDrawer();
           loadHubProps(propEv, true, true);
           showSlipUndoToast('Added · DraftKings price ' + oddsLine(propOdds), propSnap2);
         } else if (propRes === 'removed') {
@@ -17310,7 +17668,6 @@
         var sSnap = slipSnapshot();
         var sRes = addSlipLegGuard(sLeg);
         if (sRes === 'added') {
-          openSlipDrawer();
           hubEnsureDetails();
           showSlipUndoToast(sLeg.market + ' added', sSnap);
         } else if (sRes === 'removed') {
@@ -17331,7 +17688,6 @@
         var saSnap = slipSnapshot();
         var saRes = addSlipLegGuard(saPick);
         if (saRes === 'added') {
-          openSlipDrawer();
           showSlipUndoToast('Added · ' + (saPick.market || 'Smart pick'), saSnap);
         } else if (saRes === 'removed') {
           showSlipUndoToast('Removed from slip', saSnap);
@@ -17349,7 +17705,7 @@
         var slSnap = slipSnapshot();
         var slMerge = mergeSmartPicks(ssl.smart.picks);
         var slAdded = slMerge.added, slConflict = slMerge.conflict;
-        if (slAdded || slConflict) openSlipDrawer();
+        if (slConflict) openSlipDrawer();
         render();
         refreshAddSheets();
         if (slConflict && slAdded) showSlipUndoToast('Added ' + slAdded + ' leg' + (slAdded === 1 ? '' : 's') + ' · choose Swap or Keep Existing', slSnap);
@@ -17711,7 +18067,8 @@
           capper: 'you',
           handle: '@degenking_rj',
           stake: state.slip.stake,
-          legs: state.slip.legs.slice()
+          legs: state.slip.legs.slice(),
+          activeSlip: true
         });
         break;
       case 'slip-tail-post': {
@@ -17748,7 +18105,8 @@
           state.transfer.done = true;
           copySlip(tf.slip);
           if (carried.length) {
-            var dec2 = combinedDecimal(carried);
+            var tfTotal = transferBookTotal(tf, carried);
+            var dec2 = tfTotal ? tfTotal.dec : combinedDecimal(carried);
             state.tickets.unshift({
               at: Date.now(),
               book: tfBook.id,
@@ -17841,7 +18199,6 @@
     }
     if (e.target && e.target.id === 'propSearch' && state.sheet && state.sheet.type === 'props') {
       state.sheet.q = e.target.value;
-      state.sheet.limit = 10;
       renderProps(true);
     }
   });
@@ -17859,6 +18216,15 @@
     s.line = rung.line;
     s.lineManual = Math.abs(rung.line - view.ctx.mainLine) >= 0.01;
     renderEntityMarketSheet(true);
+  });
+
+  document.addEventListener('input', function (e) {
+    if (!e.target || !e.target.classList || !e.target.classList.contains('pp-range')) return;
+    var s = state.sheet;
+    if (!s || s.type !== 'props') return;
+    var wrap = e.target.closest ? e.target.closest('[data-pp-slide]') : null;
+    if (!wrap) return;
+    propSliderApply(s, wrap, Number(e.target.value) || 0);
   });
 
   /* v135: tap and horizontal swipe on the right-edge slip handle. The rail
@@ -18196,9 +18562,10 @@
     'player-tab': 1,
     'post-slip': 1,
     'prop-cat': 1,
+    'prop-player': 1,
+    'prop-players': 1,
     'prop-quick-add': 1,
     'props-all': 1,
-    'props-more': 1,
     'props-retry': 1,
     'refresh': 1,
     'saved-slip-load': 1,
