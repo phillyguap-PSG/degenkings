@@ -4302,7 +4302,7 @@ body.has-update-banner .slip-rail{top:calc(43% + var(--dk-update-shift,88px))}
 .pp-ou-name{display:flex;align-items:baseline;gap:5px;min-width:0}
 .pp-ou-name b{font-size:12.5px;font-weight:900;color:#f2f7ff;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pp-ou-name span{flex:none;font-size:12.5px;font-weight:900;color:var(--gold);font-variant-numeric:tabular-nums}
-.pp-ou-hit{font-style:normal;font-size:12px;font-weight:900;letter-spacing:.02em;color:var(--muted-2);line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.pp-ou-hit{font-style:normal;font-size:12px;font-weight:900;letter-spacing:.01em;color:var(--muted-2);line-height:1.3;white-space:normal;overflow:visible;text-overflow:clip;font-variant-numeric:tabular-nums}
 .pp-ou-acts{display:flex;align-items:center;gap:4px;flex:none}
 .pp-ou-btn{width:auto!important;min-width:68px;min-height:40px;height:40px;padding:0 7px!important;flex:none;gap:4px!important;justify-content:center!important}
 .pp-ou-btn .dk-sel-l{font-size:10px;letter-spacing:.02em;color:var(--muted)}
@@ -4320,7 +4320,7 @@ body.has-update-banner .slip-rail{top:calc(43% + var(--dk-update-shift,88px))}
 .pp-slide-read b{display:block;font-size:14px;font-weight:900;color:var(--gold);line-height:1.2;font-variant-numeric:tabular-nums;white-space:nowrap}
 .pp-slide-oddsbox{text-align:right;flex:none}
 .pp-slide-oddsbox b{color:#fff}
-.pp-slide-hit{font-size:12px;font-weight:900;letter-spacing:.01em;color:#b8c7db;line-height:1.35;margin-top:2px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pp-slide-hit{font-size:12px;font-weight:900;letter-spacing:.01em;color:#b8c7db;line-height:1.35;margin-top:2px;font-variant-numeric:tabular-nums;white-space:normal;overflow:visible;text-overflow:clip}
 .pp-slider{position:relative;height:40px;display:flex;align-items:center;margin:1px 0 0;touch-action:pan-y}
 .pp-track{position:absolute;left:0;right:0;top:50%;height:6px;margin-top:-3px;border-radius:99px;background:rgba(255,255,255,.09);border:1px solid var(--line);overflow:hidden;pointer-events:none}
 .pp-track i{display:block;height:100%;width:0;border-radius:99px;background:var(--grad)}

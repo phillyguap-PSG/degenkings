@@ -108,12 +108,17 @@ var PROPS = (function () {
     return rows.slice();
   }
 
-  /* No-vig fair probability and +EV edge (v134). Proportional no-vig
-     normalization across the two sides, then EV at the book's decimal odds. */
-  function noVigImpliedProb(odds) {
+  /* Break-even probability for one posted price. It includes the book margin,
+     so callers must label it as break-even, not as a no-vig probability. */
+  function breakEvenProb(odds) {
     var o = Number(odds);
     if (!isFinite(o) || o === 0) return null;
     return o < 0 ? Math.abs(o) / (Math.abs(o) + 100) : 100 / (o + 100);
+  }
+  /* Kept for existing callers that still use the v134 name. This is the raw
+     implied probability of one price; use calcNoVigEdge for two-sided no-vig. */
+  function noVigImpliedProb(odds) {
+    return breakEvenProb(odds);
   }
   function oddsDecimal(odds) {
     var o = Number(odds);
@@ -126,8 +131,8 @@ var PROPS = (function () {
     return (f * dec - 1) * 100;
   }
   function calcNoVigEdge(sideOdds, oppOdds, bookOdds) {
-    var si = noVigImpliedProb(sideOdds);
-    var oi = noVigImpliedProb(oppOdds);
+    var si = breakEvenProb(sideOdds);
+    var oi = breakEvenProb(oppOdds);
     if (si == null || oi == null || si + oi <= 0) return null;
     var fairProb = si / (si + oi);
     var dec = oddsDecimal(bookOdds);
@@ -1012,6 +1017,7 @@ var PROPS = (function () {
     generateSmartSlip: generateSmartSlip,
     calcNoVigEdge: calcNoVigEdge,
     evFromFair: evFromFair,
+    breakEvenProb: breakEvenProb,
     noVigImpliedProb: noVigImpliedProb,
     closeLimit: closeLimit,
     minutesCutoff: minutesCutoff,

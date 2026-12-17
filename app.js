@@ -7849,21 +7849,29 @@
     return '';
   }
 
-  function propHitReadout(s, pid, type, line, side, odds, milestone) {
+  function propNoVigProb(odds, oppOdds) {
+    if (odds == null || oppOdds == null || !window.PROPS || !PROPS.calcNoVigEdge) return null;
+    var nv = PROPS.calcNoVigEdge(odds, oppOdds, odds);
+    return nv && nv.fairProb != null && isFinite(nv.fairProb) ? nv.fairProb : null;
+  }
+
+  function propHitReadout(s, pid, type, line, side, odds, milestone, oppOdds) {
+    var fair = propNoVigProb(odds, oppOdds);
+    var edgeWord = fair != null ? 'NO-VIG EDGE' : 'BE EDGE';
     var log = s.pdata && s.pdata[String(pid)];
     if (!log) {
       if (s.pdataLoading && s.pdataLoading[String(pid)]) return { hit: null, of: null, text: 'LOADING GAME LOG…' };
-      return { hit: null, of: null, text: 'HIT — · EDGE —' };
+      return { hit: null, of: null, text: 'HIT — · ' + edgeWord + ' —' };
     }
-    if (log.error) return { hit: null, of: null, text: 'HIT — · EDGE —' };
+    if (log.error) return { hit: null, of: null, text: 'HIT — · ' + edgeWord + ' —' };
     if (/1st|2nd|3rd|4th|quarter|half|period|qtr/i.test(String(type || ''))) {
-      return { hit: null, of: null, text: 'SPLIT — · EDGE —' };
+      return { hit: null, of: null, text: 'SPLIT — · ' + edgeWord + ' —' };
     }
     var key = emStatKeyFromType(type);
-    if (!key) return { hit: null, of: null, text: 'HIT — · EDGE —' };
+    if (!key) return { hit: null, of: null, text: 'HIT — · ' + edgeWord + ' —' };
     var rows = emPlayerRows({ playerData: log, entity: { position: propLogPosition(log) } }, key);
     var ln = Number(line);
-    if (!rows.length || !isFinite(ln)) return { hit: null, of: null, text: 'HIT — · EDGE —' };
+    if (!rows.length || !isFinite(ln)) return { hit: null, of: null, text: 'HIT — · ' + edgeWord + ' —' };
     var hit = 0;
     rows.forEach(function (r) {
       if (side === 'under') { if (r.v < ln) hit += 1; }
@@ -7871,11 +7879,15 @@
     });
     var of = rows.length;
     var pct = Math.round((hit / of) * 100);
-    var implied = (window.PROPS && PROPS.noVigImpliedProb) ? PROPS.noVigImpliedProb(odds) : null;
+    var implied = fair;
+    if (implied == null && window.PROPS && PROPS.breakEvenProb) implied = PROPS.breakEvenProb(odds);
     var edge = implied != null && isFinite(implied) ? Math.round((pct / 100 - implied) * 1000) / 10 : null;
     var txt = 'HIT ' + hit + '/' + of + ' (' + pct + '%)';
-    if (edge != null) txt += ' · EDGE ' + (edge >= 0 ? '+' : '') + edge + '%';
-    return { hit: hit, of: of, pct: pct, edge: edge, text: txt };
+    if (edge != null) txt += ' · ' + edgeWord + ' ' + (edge >= 0 ? '+' : '') + edge + '%';
+    return {
+      hit: hit, of: of, pct: pct, edge: edge, edgeLabel: edgeWord,
+      edgeKind: fair != null ? 'no-vig' : 'be', text: txt
+    };
   }
 
   function propOuRowHTML(card, g, s) {
@@ -7891,8 +7903,8 @@
     var lineTxt = g.lineText ? String(g.lineText) : (g.line != null ? String(g.line) : '');
     var title = propMarketName(g.type);
     var ln = g.line != null ? Number(g.line) : emParseThreshold(lineTxt);
-    var hit = propHitReadout(s, card.pid, g.type, ln, 'over', over && over.odds, false);
-    var hitTxt = hit && hit.hit != null ? 'HIT ' + hit.hit + '/' + hit.of : '';
+    var hit = propHitReadout(s, card.pid, g.type, ln, 'over', over && over.odds, false, under && under.odds);
+    var hitTxt = hit && hit.hit != null ? hit.text : '';
     return '<div class="pp-ou-row">' +
       '<div class="pp-ou-info"><div class="pp-ou-name"><b>' + esc(title) + '</b>' +
         (lineTxt ? '<span>' + esc(lineTxt) + '</span>' : '') + '</div>' +
@@ -7923,9 +7935,50 @@
     });
   }
 
+  function propMilestoneMatch(sels, key, line, label) {
+    var i;
+    if (key != null && key !== '') {
+      for (i = 0; i < sels.length; i++) if (String(sels[i].key) === String(key)) return i;
+    }
+    if (line != null && isFinite(Number(line))) {
+      var ln = Number(line);
+      for (i = 0; i < sels.length; i++) {
+        if (sels[i].line != null && isFinite(Number(sels[i].line)) && Math.abs(Number(sels[i].line) - ln) < 1e-9) return i;
+      }
+    }
+    if (label != null && label !== '') {
+      for (i = 0; i < sels.length; i++) if (String(sels[i].label) === String(label)) return i;
+    }
+    return -1;
+  }
+
+  function propMilestoneNearest(sels, line) {
+    if (line == null || !isFinite(Number(line))) return -1;
+    var ln = Number(line), best = -1, bestD = Infinity;
+    sels.forEach(function (sel, i) {
+      if (sel.line == null || !isFinite(Number(sel.line))) return;
+      var d = Math.abs(Number(sel.line) - ln);
+      if (d < bestD - 1e-9) { bestD = d; best = i; }
+    });
+    return best;
+  }
+
   function propMilestoneDefault(card, g, sels, slideKey, s) {
-    if (s.gsel && typeof s.gsel[slideKey] === 'number') {
-      return Math.max(0, Math.min(sels.length - 1, Math.round(s.gsel[slideKey])));
+    var stored = s.gsel && s.gsel[slideKey];
+    if (stored != null) {
+      var savedKey = null, savedLine = null, savedLabel = null;
+      if (typeof stored === 'object') {
+        if (stored.key != null) savedKey = stored.key;
+        if (stored.line != null) savedLine = stored.line;
+        if (stored.label != null) savedLabel = stored.label;
+      } else {
+        savedKey = stored;
+        if (isFinite(Number(stored))) savedLine = Number(stored);
+      }
+      var savedIdx = propMilestoneMatch(sels, savedKey, savedLine, savedLabel);
+      if (savedIdx >= 0) return savedIdx;
+      var nearIdx = propMilestoneNearest(sels, savedLine);
+      if (nearIdx >= 0) return nearIdx;
     }
     if (emIsFullGame(g.type)) {
       var key = emStatKeyFromType(g.type);
@@ -8001,9 +8054,9 @@
     var info = s.sliders && s.sliders[slideKey];
     if (!info || !info.sels.length) return;
     idx = Math.max(0, Math.min(info.sels.length - 1, Math.round(Number(idx) || 0)));
-    if (!s.gsel) s.gsel = {};
-    s.gsel[slideKey] = idx;
     var sel = info.sels[idx];
+    if (!s.gsel) s.gsel = {};
+    s.gsel[slideKey] = { key: sel.key, line: sel.line, label: sel.label };
     var ln = sel.line;
     var odds = Number(sel.odds);
     var oddsTxt = sel.text || oddsLine(odds);
