@@ -3356,7 +3356,7 @@ button.fx-hist:active{background:rgba(255,255,255,.05)}
 .hub-mk-info{display:flex;flex-direction:column;gap:1px;min-width:0}
 .hub-mk-count{font-size:9px;font-weight:800;color:var(--muted-2);letter-spacing:.02em}
 .hub-mk-acts{display:flex;gap:6px;flex:none;flex-wrap:wrap;justify-content:flex-end}
-.hub-mk-acts .btn.sm{min-height:32px;padding:0 9px;font-size:9px}
+.hub-mk-acts .btn.sm{min-height:40px;height:40px;padding:0 10px;font-size:9px}
 .hub-prop-odds .dk-sel{justify-content:space-between;text-align:left;padding:7px 8px;font-size:9.5px}
 .hub-fut-list{display:flex;flex-direction:column;gap:9px;margin-top:10px}
 .hub-fut-group{border:1px solid var(--line);border-radius:13px;background:rgba(255,255,255,.035);padding:9px}
@@ -4338,3 +4338,30 @@ body.has-update-banner .slip-rail{top:calc(43% + var(--dk-update-shift,88px))}
 .pp-add b{font-style:normal;font-size:12.5px;font-weight:900;color:var(--gold);font-variant-numeric:tabular-nums}
 .pp-add.on{border-color:#ffe600!important;box-shadow:inset 0 0 0 1px rgba(255,230,0,.3)}
 .pp-add.on b{color:#fff}
+
+/* ============================================================
+   v141 · SCROLL MEMORY, ONE-SHOT LINE MOVES & RECOVERY CARDS
+   Palette: #39ff88 (up) · #ff9e2c (down) · #00f0ff (live) ·
+   #ffe600 (focus). Static surfaces; no looping animation and
+   no backdrop blur.
+   ============================================================ */
+/* Reserved inline slot stops a price button from shifting when an arrow
+   appears. The arrow runs one fade and is removed by the cleanup timer. */
+.lm-slot{display:inline-block;width:10px;height:1em;line-height:1;text-align:center;vertical-align:-.05em;flex:none;overflow:hidden;font-variant-numeric:tabular-nums}
+.lm-arrow{display:inline-block;font-size:9px;font-weight:900;line-height:1;animation:dkLineMoveFade 1.5s ease-out 1 both;font-variant-numeric:tabular-nums}
+.lm-arrow.up{color:#39ff88}
+.lm-arrow.down{color:#ff9e2c}
+@keyframes dkLineMoveFade{0%{opacity:1}65%{opacity:1}100%{opacity:0}}
+
+/* Empty-state and offline recovery card on the obsidian shell. */
+.recovery-card{margin:12px 14px;padding:14px 13px 13px;border-radius:14px;border:1px solid rgba(0,240,255,.24);background:radial-gradient(260px 150px at 100% 0%,rgba(0,240,255,.09),transparent 68%),radial-gradient(220px 150px at 0% 100%,rgba(255,158,44,.07),transparent 70%),linear-gradient(160deg,#101725,#080c15);box-shadow:inset 0 1px 0 rgba(255,255,255,.04);min-width:0;max-width:100%;font-variant-numeric:tabular-nums}
+.dk-sheet[data-props-sheet] .recovery-card{margin:10px 0 6px}
+.hub-prop-list .recovery-card{margin:0}
+.recovery-kicker{font-size:9px;font-weight:900;letter-spacing:.11em;color:#00f0ff;text-transform:uppercase;line-height:1.2}
+.recovery-title{font-size:14px;font-weight:900;line-height:1.25;color:#fff;margin-top:5px;overflow-wrap:anywhere}
+.recovery-copy{margin:6px 0 0;font-size:12px;font-weight:700;line-height:1.5;color:#b8c7db;overflow-wrap:anywhere}
+.recovery-detail{margin:7px 0 0;padding:7px 9px;border-radius:9px;border:1px solid rgba(255,158,44,.26);background:rgba(255,158,44,.07);font-size:11px;font-weight:800;line-height:1.4;color:#ffbe7a;overflow-wrap:anywhere}
+.recovery-stamp{margin:7px 0 0;font-size:10.5px;font-weight:800;line-height:1.35;color:#97a4bb;font-variant-numeric:tabular-nums}
+.recovery-retry{display:inline-flex;align-items:center;justify-content:center;min-height:40px;height:40px;margin-top:11px;padding:0 18px;border-radius:10px;border:1px solid rgba(57,255,136,.42);background:linear-gradient(150deg,rgba(57,255,136,.16),rgba(0,240,255,.08));color:#eafff5;font-size:12px;font-weight:900;letter-spacing:.03em;touch-action:manipulation}
+.recovery-retry:focus-visible{outline:2px solid var(--mint);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){.lm-arrow{animation:none}}

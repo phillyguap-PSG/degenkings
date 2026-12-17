@@ -573,6 +573,142 @@ var DK = (function () {
     });
   }
 
+  /* ------------------------------------------- one-shot line-move tracker */
+  /* v142: compare each 15s odds snapshot with the previous one. A moved price
+     or line gets a short direction flag that the UI fades out once. Nothing
+     here loops and nothing changes an API price.
+     DraftKings prop keys carry the line (ou|props|id|type|24.5) and milestone
+     selection keys carry the threshold (l:20+). Track them by a stable identity
+     that drops those values, then write the move under the current raw key so
+     the newly rendered line still finds its arrow. */
+  var LINE_MOVE_MS = 1500;
+  var oddsPrev = {};
+  var lineMoves = {};
+
+  function lineMoveKey(scope, groupKey, selKey) {
+    return String(scope || '') + '|' + String(groupKey || '') + '|' + String(selKey || '');
+  }
+  function lineMoveNum(v) {
+    if (v == null || v === '') return null;
+    if (typeof v === 'string') {
+      var s = v.replace(/\+$/, '').trim();
+      if (!/^[+-]?\d+(?:\.\d+)?$/.test(s)) return null;
+      v = s;
+    }
+    var n = Number(v);
+    return isFinite(n) ? n : null;
+  }
+  function lineMoveDir(prev, next) {
+    if (!prev || !next) return '';
+    if (prev.line != null && next.line != null && Number(prev.line) !== Number(next.line)) {
+      return Number(next.line) > Number(prev.line) ? 'up' : 'down';
+    }
+    if (prev.odds != null && next.odds != null && Number(prev.odds) !== Number(next.odds)) {
+      return Number(next.odds) > Number(prev.odds) ? 'up' : 'down';
+    }
+    return '';
+  }
+  function trackLineMoveMap(scope, values) {
+    scope = String(scope || '');
+    if (!scope || !values) return;
+    var prev = oddsPrev[scope];
+    if (prev) {
+      var now = Date.now();
+      Object.keys(values).forEach(function (k) {
+        var cur = values[k];
+        var dir = lineMoveDir(prev[k], cur);
+        if (!dir) return;
+        var outKey = cur && cur.raw ? cur.raw : k;
+        lineMoves[scope + '|' + outKey] = { dir: dir, at: now };
+      });
+    }
+    oddsPrev[scope] = values;
+  }
+  function lineMoveGroupBase(g) {
+    var key = String(g && g.key != null ? g.key : '');
+    var line = lineMoveNum(g && g.line);
+    if (line == null) return key;
+    var parts = key.split('|');
+    if (parts.length > 1) {
+      var tail = lineMoveNum(parts[parts.length - 1]);
+      if (tail != null && Math.abs(tail - line) < 1e-9) return parts.slice(0, -1).join('|');
+    }
+    return key;
+  }
+  function trackDkOdds(scope, groups) {
+    if (!groups || !groups.length) return;
+    var map = {};
+    groups.forEach(function (g) {
+      if (!g || g.key == null) return;
+      var rawBase = String(g.key);
+      var base = lineMoveGroupBase(g);
+      var groupLine = lineMoveNum(g.line);
+      var sels = Array.isArray(g.selections) ? g.selections : [];
+      var isMs = g.format === 'milestone' || g.category === 'milestones' || /^ms\|/.test(rawBase);
+      var rankOf = null;
+      if (isMs) {
+        rankOf = {};
+        var order = [];
+        sels.forEach(function (sel, i) {
+          if (!sel || sel.key == null) return;
+          var ln = lineMoveNum(sel.line);
+          if (ln == null) ln = lineMoveNum(sel.lineText != null ? sel.lineText : sel.label);
+          if (ln == null && sel.key != null) ln = lineMoveNum(String(sel.key).replace(/^l:/, ''));
+          order.push({ i: i, line: ln });
+        });
+        order.sort(function (a, b) {
+          var al = a.line == null ? Infinity : a.line;
+          var bl = b.line == null ? Infinity : b.line;
+          if (al !== bl) return al - bl;
+          return a.i - b.i;
+        });
+        order.forEach(function (o, rank) { rankOf[o.i] = rank; });
+      }
+      sels.forEach(function (sel, i) {
+        if (!sel || sel.key == null) return;
+        var odds = lineMoveNum(sel.odds);
+        var line = groupLine;
+        if (line == null) line = lineMoveNum(sel.line);
+        if (line == null && isMs) line = lineMoveNum(sel.lineText != null ? sel.lineText : sel.label);
+        if (line == null && isMs && sel.key != null) line = lineMoveNum(String(sel.key).replace(/^l:/, ''));
+        if (odds == null && line == null) return;
+        var selIdentity = isMs ? ('r:' + rankOf[i]) : String(sel.key);
+        map[base + '|' + selIdentity] = {
+          odds: odds, line: line, raw: rawBase + '|' + String(sel.key)
+        };
+      });
+    });
+    trackLineMoveMap(scope, map);
+  }
+  function trackMainOdds(gid, o) {
+    if (!o) return;
+    function num(v) { return v != null && v !== '' && isFinite(Number(v)) ? Number(v) : null; }
+    var map = {};
+    function put(key, odds, line) {
+      var od = num(odds), ln = num(line);
+      if (od != null || ln != null) map['main|' + key] = { odds: od, line: ln };
+    }
+    put('ml|away', o.awayML, null);
+    put('ml|home', o.homeML, null);
+    put('spread|away', o.awaySpreadOdds, o.awaySpread);
+    put('spread|home', o.homeSpreadOdds, o.homeSpread);
+    put('total|over', o.overOdds, o.total);
+    put('total|under', o.underOdds, o.total);
+    trackLineMoveMap(String(gid || ''), map);
+  }
+  function lineMoveFor(scope, groupKey, selKey) {
+    var m = lineMoves[lineMoveKey(scope, groupKey, selKey)];
+    if (!m) return '';
+    if (Date.now() - m.at >= LINE_MOVE_MS) { delete lineMoves[lineMoveKey(scope, groupKey, selKey)]; return ''; }
+    return m.dir;
+  }
+  function pruneLineMoves() {
+    var now = Date.now();
+    Object.keys(lineMoves).forEach(function (k) {
+      if (now - lineMoves[k].at >= LINE_MOVE_MS) delete lineMoves[k];
+    });
+  }
+
   /* ---------------------------------------------------------------- selectors */
   function findEvent(id) {
     for (var i = 0; i < store.events.length; i++) if (store.events[i].id === id) return store.events[i];
@@ -724,6 +860,11 @@ var DK = (function () {
     loadMatchup: loadMatchup,
     loadPlayer: loadPlayer,
     loadEntity: loadEntity,
+    trackDkOdds: trackDkOdds,
+    trackMainOdds: trackMainOdds,
+    lineMoveFor: lineMoveFor,
+    pruneLineMoves: pruneLineMoves,
+    lineMoveMs: LINE_MOVE_MS,
     findEvent: findEvent,
     eventsFor: eventsFor,
     liveCountFor: liveCountFor,

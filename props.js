@@ -996,6 +996,62 @@ var PROPS = (function () {
     return result;
   }
 
+  /* v141: wording for empty-state and offline recovery cards. The UI adds
+     the Retry button and keeps every message explicit about what is missing. */
+  function recoveryState(opts) {
+    opts = opts || {};
+    var kind = opts.kind || 'props';
+    var offline = !!opts.offline;
+    var err = opts.error ? String(opts.error) : '';
+    var last = opts.lastKnown != null ? opts.lastKnown : opts.lastAt;
+    var stamp = '';
+    if (last) {
+      var ms = typeof last === 'number' ? last : (/^\d+$/.test(String(last)) ? Number(last) : new Date(last).getTime());
+      if (isFinite(ms) && ms > 0) {
+        try {
+          stamp = 'Last known fetch: ' + new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+        } catch (e) { stamp = ''; }
+      }
+    }
+    var title = 'Props are not available right now';
+    var body = 'The DraftKings player props feed has no posted markets for this game yet. Main lines and the rest of the board are still available.';
+    if (offline) {
+      title = 'You are offline';
+      body = 'Live feeds need a connection. Previously shown prices may be out of date; reconnect and retry.';
+    } else if (kind === 'board') {
+      if (err) {
+        title = 'Today board did not load';
+        body = 'The schedule and odds feeds did not answer. Your slip is unchanged; retry to fetch the latest games.';
+      } else {
+        title = 'No games on the board right now';
+        body = 'The feed has no games scheduled in the next few days for the leagues we track. Retry to check again.';
+      }
+    } else if (kind === 'markets') {
+      if (err) {
+        title = 'Game markets did not load';
+        body = 'The market feed for this game is temporarily unavailable. Main lines already shown stay on screen; retry for the latest props.';
+      } else {
+        title = 'No posted markets for this game';
+        body = 'This game has no prop, milestone, special or team markets with a live quote right now. Main lines are still live.';
+      }
+    } else if (kind === 'futures') {
+      if (err) {
+        title = 'Futures did not load';
+        body = 'The DraftKings futures feed for this league did not answer. Retry to fetch the latest prices.';
+      } else {
+        title = 'No futures posted for this league';
+        body = 'DraftKings has no season futures posted for this league right now. Retry to check again.';
+      }
+    } else if (kind === 'entity') {
+      title = 'Market hub did not load';
+      body = 'The player or team feed for this hub is temporarily unavailable. Retry to fetch the logs and markets again.';
+    } else if (err) {
+      title = 'Player props did not load';
+      body = 'The DraftKings player props feed is temporarily unavailable. Your slip is unchanged; retry to fetch the latest lines.';
+    }
+    return { title: title, body: body, error: offline ? '' : err, stamp: stamp, offline: offline };
+  }
+
   /* Sort best-first, keeping one entry per player per stat. */
   function rank(list) {
     var seen = {};
@@ -1016,6 +1072,7 @@ var PROPS = (function () {
     parseImportedSlip: parseImportedSlip,
     generateSmartSlip: generateSmartSlip,
     calcNoVigEdge: calcNoVigEdge,
+    recoveryState: recoveryState,
     evFromFair: evFromFair,
     breakEvenProb: breakEvenProb,
     noVigImpliedProb: noVigImpliedProb,
