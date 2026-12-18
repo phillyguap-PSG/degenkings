@@ -29,10 +29,22 @@
 }
 
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-html,body{margin:0;padding:0}
+/* The page must never be wider than the phone: iPhone WebKit picks its
+   minimum pinch-zoom scale from the document's real content width, so any
+   off-screen layer that spills past the right edge lets the whole page zoom
+   out below 100% (pixelated text, oversensitive scrolling). Clip the root on
+   both axes; inner horizontal scrollers still scroll inside their own boxes. */
+html,body{margin:0;padding:0;max-width:100%;overflow-x:hidden;overflow-x:clip}
 html{-webkit-text-size-adjust:100%}
 /* the splash owns the screen while it is up: no scrollbar, no rubber band */
 html:has(.splash){overflow:hidden}
+/* Every phone form field stays at 16px so iOS never auto-zooms on focus. */
+@media (max-width:820px){
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  select, textarea { font-size:16px !important; }
+}
+/* Long names, legs and posts wrap instead of widening a sheet or the page. */
+#main, .sheet-body, .sd-body, .toast, .wrap { overflow-wrap:anywhere; }
 body{
   background:
     radial-gradient(900px 520px at 12% -10%, rgba(34,225,255,.10), transparent 62%),
@@ -407,7 +419,7 @@ input,select{font:inherit;color:inherit}
 .bet-bar i{display:block;height:100%;border-radius:99px;background:var(--grad)}
 
 /* ---------- sheet / modal ---------- */
-.sheet-root{position:fixed;inset:0;z-index:80;display:none}
+.sheet-root{position:fixed;inset:0;z-index:80;display:none;overflow:hidden}
 .sheet-root.open{display:block}
 .sheet-backdrop{position:absolute;inset:0;background:rgba(4,6,12,.82)}
 .sheet{
@@ -425,10 +437,10 @@ input,select{font:inherit;color:inherit}
 .sheet-grab{width:38px;height:4px;border-radius:99px;background:rgba(255,255,255,.22);margin:8px auto 0}
 .sheet-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px 8px}
 .sheet-head-main{flex:1;min-width:0}
-.sheet-back{width:40px;height:40px;border-radius:10px;display:grid;place-items:center;background:var(--panel-2);border:1px solid var(--line-2);color:var(--muted);font-size:22px;line-height:1;flex:none;touch-action:manipulation}
+.sheet-back{width:40px;height:40px;border-radius:10px;display:grid;place-items:center;background:var(--panel-2);border:1px solid var(--line-2);color:var(--muted);font-size:22px;line-height:1;flex:none;touch-action:pan-x pan-y}
 .sheet-title{font-size:14.5px;font-weight:900;letter-spacing:.02em}
 .sheet-x{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;background:rgba(255,255,255,.06);border:1px solid var(--line-2);flex:none}
-.sheet-body{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior-y:contain;padding:0 0 20px}
+.sheet-body{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior-y:contain;padding:0 0 20px}
 
 .subnav{display:flex;gap:6px;overflow-x:auto;padding:4px 14px 10px;scrollbar-width:none;position:sticky;top:0;z-index:2;background:linear-gradient(180deg,#0d1320,#0d1320 70%,rgba(13,19,32,.9))}
 .subnav::-webkit-scrollbar{display:none}
@@ -1862,20 +1874,24 @@ body{
 
 /* roster rows */
 .roster-team{margin:14px 16px 0}
-.roster-head{display:flex;align-items:center;gap:8px;padding:10px 0 9px}
-.roster-toggle{width:100%;min-height:44px;background:transparent;border:0;text-align:left;cursor:pointer}
-.roster-toggle:focus-visible{outline:2px solid var(--cyan);outline-offset:2px;border-radius:6px}
+.roster-head{display:flex;align-items:center;gap:6px;padding:4px 0 5px;min-height:44px}
 .roster-head .rk{
-  font-size:8px;font-weight:900;letter-spacing:.1em;padding:2px 6px;border-radius:5px;
+  flex:none;font-size:8px;font-weight:900;letter-spacing:.1em;padding:2px 6px;border-radius:5px;
   background:rgba(255,255,255,.08);color:var(--muted);
 }
-.roster-head .rn{font-size:12.5px;font-weight:900;letter-spacing:.06em;color:#fff;flex:1}
-.roster-head .rc{font-size:8.5px;font-weight:900;letter-spacing:.08em;color:var(--muted-2)}
+.roster-head .roster-team-link{flex:1;min-width:0;display:flex;align-items:center;gap:6px;min-height:44px;padding:0;background:transparent;border:0;color:#fff;font:inherit;text-align:left;cursor:pointer;touch-action:pan-x pan-y}
+.roster-team-link .rn-t{min-width:0;font-size:12.5px;font-weight:900;letter-spacing:.06em;color:#fff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.roster-team-link .rn-go{flex:none;font-size:7.5px;font-weight:900;letter-spacing:.06em;color:#00f0ff;border:1px solid rgba(0,240,255,.36);background:rgba(0,240,255,.08);border-radius:6px;padding:3px 5px;text-shadow:0 0 7px rgba(0,240,255,.4)}
+.roster-team-link:active .rn-t{color:var(--mint)}
+.roster-team-link:focus-visible{outline:2px solid var(--cyan);outline-offset:2px;border-radius:6px}
+.roster-toggle{width:auto;flex:none;min-height:40px;padding:0 2px 0 6px;background:transparent;border:0;text-align:right;cursor:pointer;font-size:8.5px;font-weight:900;letter-spacing:.08em;color:var(--muted-2);touch-action:pan-x pan-y}
+.roster-toggle:focus-visible{outline:2px solid var(--cyan);outline-offset:2px;border-radius:6px}
 /* Compact player cards: a whole box score has to fit a phone, so the name row
-   and the number tiles sit tight. */
+   and the number tiles sit tight. The tiles carry a neon rim and glow. */
 .player-card{
-  border-radius:9px;background:rgba(255,255,255,.035);
-  border:1px solid var(--line);padding:5px 7px;margin-bottom:4px;
+  border-radius:10px;background:linear-gradient(160deg,rgba(0,240,255,.075),rgba(7,10,18,.55));
+  border:1px solid rgba(0,240,255,.34);padding:5px 7px;margin-bottom:5px;
+  box-shadow:0 0 10px rgba(0,240,255,.14),inset 0 1px 0 rgba(255,255,255,.05);
 }
 .pc-top{display:flex;align-items:center;gap:5px;margin-bottom:3px}
 .pc-name{font-size:10.5px;font-weight:900;color:#fff}
@@ -1901,11 +1917,18 @@ body{
 .pcg-n{font-size:8.5px;font-weight:700;color:var(--muted-2)}
 .pc-stat{
   display:flex;flex-direction:column;justify-content:center;
-  border-radius:5px;padding:2px 1px;text-align:center;line-height:1;
-  background:rgba(111,227,245,.09);border:1px solid rgba(111,227,245,.18);
+  border-radius:6px;padding:3px 1px;text-align:center;line-height:1;
+  background:linear-gradient(180deg,rgba(0,240,255,.18),rgba(126,242,192,.06));
+  border:1px solid rgba(0,240,255,.48);
+  box-shadow:0 0 8px rgba(0,240,255,.2),inset 0 0 7px rgba(0,240,255,.12);
 }
-.pc-stat b{display:block;font-size:9.5px;font-weight:900;color:#fff;font-variant-numeric:tabular-nums;line-height:1.05}
-.pc-stat em{display:block;font-style:normal;font-size:6.5px;font-weight:900;letter-spacing:.02em;color:var(--muted-2);text-transform:uppercase;line-height:1.25}
+.pc-stat:nth-child(3n+2){
+  border-color:rgba(126,242,192,.52);
+  background:linear-gradient(180deg,rgba(126,242,192,.18),rgba(0,240,255,.05));
+  box-shadow:0 0 8px rgba(126,242,192,.2),inset 0 0 7px rgba(126,242,192,.12);
+}
+.pc-stat b{display:block;font-size:9.5px;font-weight:900;color:#f2feff;font-variant-numeric:tabular-nums;line-height:1.05;text-shadow:0 0 7px rgba(0,240,255,.55)}
+.pc-stat em{display:block;font-style:normal;font-size:6.5px;font-weight:900;letter-spacing:.02em;color:#9fe9ff;text-transform:uppercase;line-height:1.25}
 
 
 /* game sheet close button + story placeholder. The button floats over the
@@ -2809,9 +2832,16 @@ body{
 .splash-bar i{
   display:block;height:100%;width:100%;border-radius:3px;
   background:linear-gradient(90deg,var(--gold),#7ef2a8 26%,var(--cyan) 58%,var(--violet) 80%,var(--magenta));
-  transform-origin:0 50%;
+  transform-origin:0 50%;transform:scaleX(0);
   animation:splash-load .9s cubic-bezier(.5,0,.2,1) .1s both;
 }
+/* app.js freezes the CSS clock with splash-hold before the first paint, then
+   starts splash-go on the next painted frame. The base animation above stays
+   as the no-script fallback, so the splash can never stay stuck on screen. */
+.splash.splash-hold{animation:none;opacity:1;visibility:visible;pointer-events:auto}
+.splash.splash-hold .splash-bar i{animation:none;transform:scaleX(0)}
+.splash.splash-go{animation:splash-out .5s ease 1.8s forwards}
+.splash.splash-go .splash-bar i{animation:splash-load .9s cubic-bezier(.5,0,.2,1) .12s both}
 
 @keyframes splash-load{from{transform:scaleX(0)}to{transform:scaleX(1)}}
 @keyframes splash-out{
@@ -2820,7 +2850,10 @@ body{
 
 @media (prefers-reduced-motion: reduce){
   .splash{animation:splash-out .2s linear 1.2s forwards}
-  .splash-bar i{animation:none}
+  .splash-bar i{animation:none;transform:scaleX(1)}
+  .splash.splash-hold .splash-bar i{animation:none;transform:scaleX(0)}
+  .splash.splash-go{animation:splash-out .25s linear 1.5s forwards}
+  .splash.splash-go .splash-bar i{animation:none;transform:scaleX(1)}
 }
 
 /* ============================================================
@@ -2836,7 +2869,7 @@ body{
   border-bottom:2px solid transparent}
 /* Matchup landing shortcuts: team bets, team stats and player props. */
 .gguide{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin:12px 16px 0}
-.gguide-btn{display:flex;flex-direction:column;align-items:flex-start;gap:3px;min-width:0;min-height:76px;padding:10px 9px;border-radius:13px;border:1px solid rgba(111,227,245,.3);background:linear-gradient(160deg,rgba(111,227,245,.09),rgba(7,10,18,.55));color:#fff;font:inherit;text-align:left;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.gguide-btn{display:flex;flex-direction:column;align-items:flex-start;gap:3px;min-width:0;min-height:76px;padding:10px 9px;border-radius:13px;border:1px solid rgba(111,227,245,.3);background:linear-gradient(160deg,rgba(111,227,245,.09),rgba(7,10,18,.55));color:#fff;font:inherit;text-align:left;cursor:pointer;touch-action:pan-x pan-y;-webkit-tap-highlight-color:transparent}
 .gguide-btn b{font-size:10px;font-weight:900;letter-spacing:.05em;color:var(--cyan);line-height:1.2}
 .gguide-btn i{display:block;font-style:normal;font-size:9px;font-weight:700;line-height:1.3;color:var(--muted)}
 .gguide-btn span{margin-top:auto;padding-top:4px;font-size:8.5px;font-weight:900;letter-spacing:.05em;color:var(--gold)}
@@ -3284,8 +3317,10 @@ button.fx-hist:active{background:rgba(255,255,255,.05)}
 /* ============================================================
    SIDE BET SLIP DRAWER
    ============================================================ */
-.slip-drawer-root{position:fixed;inset:0;z-index:90;pointer-events:none}
-.slip-rail{position:absolute;right:0;top:43%;z-index:3;transform:translate3d(0,-50%,0);pointer-events:auto;touch-action:manipulation;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;width:44px;min-width:44px;padding:8px 4px 8px 5px;border-radius:13px 0 0 13px;background:radial-gradient(80px 70px at 100% 0%,rgba(255,79,163,.18),transparent 65%),linear-gradient(160deg,#142236,#0b111d);border:1px solid rgba(111,227,245,.38);border-right:0;color:#fff;font:inherit;box-shadow:-8px 6px 20px rgba(0,0,0,.38),0 0 0 1px rgba(111,227,245,.08);transition:opacity .22s cubic-bezier(.22,1,.36,1),transform .26s cubic-bezier(.22,1,.36,1);will-change:transform,opacity}
+/* overflow:hidden clips the closed drawer's off-screen slide transform here,
+   so it can never widen the document and trigger WebKit zoom-out. */
+.slip-drawer-root{position:fixed;inset:0;z-index:90;pointer-events:none;overflow:hidden}
+.slip-rail{position:absolute;right:0;top:43%;z-index:3;transform:translate3d(0,-50%,0);pointer-events:auto;touch-action:pan-x pan-y;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;width:44px;min-width:44px;padding:8px 4px 8px 5px;border-radius:13px 0 0 13px;background:radial-gradient(80px 70px at 100% 0%,rgba(255,79,163,.18),transparent 65%),linear-gradient(160deg,#142236,#0b111d);border:1px solid rgba(111,227,245,.38);border-right:0;color:#fff;font:inherit;box-shadow:-8px 6px 20px rgba(0,0,0,.38),0 0 0 1px rgba(111,227,245,.08);transition:opacity .22s cubic-bezier(.22,1,.36,1),transform .26s cubic-bezier(.22,1,.36,1)}
 .slip-rail.has-legs{border-color:rgba(255,210,74,.6);box-shadow:-8px 6px 22px rgba(0,0,0,.42),0 0 0 1px rgba(255,210,74,.14)}
 .slip-rail .sr-chev{font-size:15px;line-height:1;font-weight:900;color:var(--cyan);margin-bottom:1px}
 .slip-rail .sr-icon{display:grid;place-items:center;width:16px;height:16px;color:var(--txt);opacity:.9}
@@ -3296,10 +3331,13 @@ button.fx-hist:active{background:rgba(255,255,255,.05)}
 .slip-rail.has-legs .sr-count{background:var(--grad);border-color:transparent;color:#070a12}
 .slip-rail.pulse .sr-count{animation:slipRailPulse .55s ease-out 1}
 @keyframes slipRailPulse{0%{transform:scale(1)}35%{transform:scale(1.42)}100%{transform:scale(1)}}
-.slip-drawer-root.open .slip-rail{opacity:0;transform:translate3d(20px,-50%,0);pointer-events:none}
-.slip-drawer{position:absolute;top:0;right:0;bottom:calc(var(--tabbar-h) + var(--safe-b));z-index:2;width:min(330px,84vw);display:flex;flex-direction:column;background:radial-gradient(340px 220px at 105% -6%,rgba(255,210,74,.18),transparent 62%),radial-gradient(300px 260px at -12% 104%,rgba(126,242,192,.12),transparent 65%),linear-gradient(180deg,#0e1522,#080c15);border-left:1px solid rgba(255,210,74,.42);box-shadow:-12px 0 32px rgba(0,0,0,.55),-1px 0 0 rgba(126,242,192,.28);transform:translate3d(102%,0,0);opacity:0;visibility:hidden;transition:transform .3s cubic-bezier(.22,1,.36,1);pointer-events:none;padding-top:var(--safe-t);overflow:hidden;will-change:transform}
+.slip-drawer-root.open .slip-rail{opacity:0;transform:translate3d(0,-50%,0);pointer-events:none}
+/* display:none while closed keeps the panel out of layout completely, so its
+   hidden off-screen position can never widen the document on iPhone. */
+.slip-drawer{position:absolute;top:0;right:0;bottom:calc(var(--tabbar-h) + var(--safe-b));z-index:2;width:min(330px,84vw);display:none;flex-direction:column;background:radial-gradient(340px 220px at 105% -6%,rgba(255,210,74,.18),transparent 62%),radial-gradient(300px 260px at -12% 104%,rgba(126,242,192,.12),transparent 65%),linear-gradient(180deg,#0e1522,#080c15);border-left:1px solid rgba(255,210,74,.42);box-shadow:-12px 0 32px rgba(0,0,0,.55),-1px 0 0 rgba(126,242,192,.28);transform:translate3d(0,0,0);opacity:0;visibility:hidden;pointer-events:none;padding-top:var(--safe-t);overflow:hidden}
+@keyframes slipDrawerIn{from{opacity:.35;transform:translate3d(0,0,0)}to{opacity:1;transform:translate3d(0,0,0)}}
 .slip-drawer::before{content:"";position:absolute;left:0;right:0;top:0;height:3px;background:var(--grad);z-index:2;pointer-events:none}
-.slip-drawer-root.open .slip-drawer{transform:translate3d(0,0,0);opacity:1;visibility:visible;pointer-events:auto}
+.slip-drawer-root.open .slip-drawer{display:flex;transform:translate3d(0,0,0);opacity:1;visibility:visible;pointer-events:auto;animation:slipDrawerIn .24s cubic-bezier(.22,1,.36,1)}
 .sd-head{display:flex;align-items:center;gap:8px;padding:12px 12px 10px;border-bottom:1px solid rgba(255,210,74,.24);background:linear-gradient(180deg,rgba(255,210,74,.12),rgba(13,20,32,.96) 72%);flex:none}
 .sd-title{flex:1;min-width:0}
 .sd-k{font-size:8.5px;font-weight:900;letter-spacing:.13em;color:var(--cyan);text-shadow:0 0 10px rgba(111,227,245,.45)}
@@ -3307,7 +3345,7 @@ button.fx-hist:active{background:rgba(255,255,255,.05)}
 .sd-sub{font-size:9.5px;font-weight:700;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sd-btn{width:32px;height:32px;border-radius:9px;display:grid;place-items:center;background:rgba(255,255,255,.06);border:1px solid var(--line-2);color:var(--txt);font:inherit;font-size:15px;font-weight:900;flex:none}
 .sd-x{color:#ffb3bc;border-color:rgba(255,92,110,.35);background:rgba(255,92,110,.08)}
-.sd-body{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior-y:contain;padding:10px 10px 12px}
+.sd-body{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior-y:contain;padding:10px 10px 12px}
 .sd-foot{flex:none;padding:10px 12px 12px;border-top:1px solid rgba(255,210,74,.24);background:linear-gradient(180deg,#0d1420,#0a101a)}
 .sd-empty{padding:18px 8px;text-align:center}
 .sd-empty-k{font-size:10px;font-weight:900;letter-spacing:.1em;color:var(--gold);text-shadow:0 0 10px rgba(255,210,74,.35)}
@@ -3423,15 +3461,14 @@ button.fx-hist:active{background:rgba(255,255,255,.05)}
   .fx-tape-row{grid-template-columns:minmax(0,1fr) 78px minmax(0,1fr)}
 }
 
-/* Phone zoom guard. A double tap must not zoom the page, and iPhone Safari
-   magnifies the whole page when a text field under 16px gets focus and can
-   leave it magnified, which looks soft and pans too fast. Form text is 16px
-   on iPhone so the page stays at its real size. */
-html{touch-action:manipulation}
-@supports (-webkit-touch-callout: none){
-  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not([type="submit"]),
-  textarea, select{font-size:16px !important}
-}
+/* Phone zoom guard. Pinch and double-tap zoom are blocked so the page cannot
+   stay magnified, soft and panning too fast. Every text field is 16px in
+   every browser, not only behind an iOS-only feature query, because Safari
+   and Android browsers magnify the page when a smaller field gets focus. */
+html, body{touch-action:pan-x pan-y}
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not([type="submit"]),
+textarea, select{font-size:16px !important}
+input[type="range"], .em-range{touch-action:pan-y}
 
 /* OTHER custom stake + overall odds by book */
 .stake-row{flex-wrap:nowrap !important;gap:5px !important;overflow:visible !important}
@@ -3545,7 +3582,7 @@ html{touch-action:manipulation}
 .em-hint{font-size:9.5px;color:var(--muted-2);font-weight:700;margin:5px 0 8px}
 .em-plot-scroll{overflow-x:auto;border-radius:12px;background:var(--panel);border:1px solid var(--line);padding:8px 6px 6px;scrollbar-width:thin}
 .em-plot{position:relative;padding:0 2px}
-.em-thresh{position:absolute;left:0;right:0;top:0;height:0;border-top:2px dashed var(--gold);z-index:3;pointer-events:none;display:block;transform:translate3d(0,0,0);transition:transform .28s cubic-bezier(.22,1,.36,1);will-change:transform}
+.em-thresh{position:absolute;left:0;right:0;top:0;height:0;border-top:2px dashed var(--gold);z-index:3;pointer-events:none;display:block;transform:translate3d(0,0,0);transition:transform .28s cubic-bezier(.22,1,.36,1)}
 .em-thresh em{position:absolute;right:1px;top:-19px;font-style:normal;font-size:8.5px;font-weight:900;letter-spacing:.02em;color:#070a12;background:var(--grad);padding:2px 6px;border-radius:5px;white-space:nowrap}
 .em-bcols{display:flex;align-items:flex-end;gap:6px;padding-top:19px}
 .em-bcol{flex:1;min-width:29px;display:flex;flex-direction:column;align-items:stretch}
@@ -3568,7 +3605,7 @@ html{touch-action:manipulation}
 .em-stepmid b{display:block;font-size:12px;font-weight:900;color:var(--gold);margin-top:2px;font-variant-numeric:tabular-nums}
 .em-steptop{display:flex;align-items:center;justify-content:space-between;gap:6px}
 .em-stepval{display:block;white-space:nowrap;font-variant-numeric:tabular-nums}
-.em-range{-webkit-appearance:none;appearance:none;width:100%;height:30px;margin:4px 0 0;padding:0;background:transparent;cursor:pointer;touch-action:manipulation}
+.em-range{-webkit-appearance:none;appearance:none;width:100%;height:30px;margin:4px 0 0;padding:0;background:transparent;cursor:pointer;touch-action:pan-x pan-y}
 .em-range:focus{outline:none}
 .em-range:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 3px rgba(126,242,192,.55)}
 .em-range::-webkit-slider-runnable-track{height:6px;border-radius:99px;background:linear-gradient(90deg,rgba(255,210,74,.32),rgba(255,255,255,.1));border:1px solid var(--line)}
@@ -3585,10 +3622,10 @@ html{touch-action:manipulation}
 .em-livebooks .em-card-head{align-items:flex-start}
 .em-livebooks .em-card-head>div{min-width:0}
 .em-side-toggle{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;padding:3px;border-radius:10px;background:var(--panel-2);border:1px solid var(--line);flex:none}
-.em-side-btn{min-height:34px;min-width:56px;padding:0 8px;border-radius:8px;border:0;background:transparent;color:var(--muted);font:inherit;font-size:9px;font-weight:900;letter-spacing:.03em;touch-action:manipulation}
+.em-side-btn{min-height:34px;min-width:56px;padding:0 8px;border-radius:8px;border:0;background:transparent;color:var(--muted);font:inherit;font-size:9px;font-weight:900;letter-spacing:.03em;touch-action:pan-x pan-y}
 .em-side-btn.on{background:var(--grad);color:#070a12}
 .em-livegrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin-top:9px}
-.em-livecard{appearance:none;font:inherit;color:var(--txt);text-align:left;min-width:0;min-height:82px;padding:9px;border-radius:12px;background:var(--panel-2);border:1px solid var(--line);display:flex;flex-direction:column;gap:4px;cursor:pointer;touch-action:manipulation}
+.em-livecard{appearance:none;font:inherit;color:var(--txt);text-align:left;min-width:0;min-height:82px;padding:9px;border-radius:12px;background:var(--panel-2);border:1px solid var(--line);display:flex;flex-direction:column;gap:4px;cursor:pointer;touch-action:pan-x pan-y}
 .em-livecard.is-best{border-color:rgba(255,210,74,.55);background:linear-gradient(180deg,rgba(255,210,74,.08),var(--panel-2))}
 .em-livecard.on{border-color:rgba(126,242,192,.65)}
 .em-livecard.is-off{cursor:default;opacity:.78}
@@ -3671,7 +3708,7 @@ html{touch-action:manipulation}
 }
 
 /* v130: persistent slip rail, backdrop, inline clear guardrail, hub fit */
-.slip-drawer-backdrop{position:absolute;left:0;right:0;top:0;bottom:calc(var(--tabbar-h) + var(--safe-b));width:100%;margin:0;padding:0;border:0;background:rgba(3,6,13,.66);opacity:0;visibility:hidden;pointer-events:none;cursor:pointer;transition:opacity .24s cubic-bezier(.22,1,.36,1),visibility .24s;-webkit-tap-highlight-color:transparent;will-change:opacity}
+.slip-drawer-backdrop{position:absolute;left:0;right:0;top:0;bottom:calc(var(--tabbar-h) + var(--safe-b));width:100%;margin:0;padding:0;border:0;background:rgba(3,6,13,.66);opacity:0;visibility:hidden;pointer-events:none;cursor:pointer;transition:opacity .24s cubic-bezier(.22,1,.36,1),visibility .24s;-webkit-tap-highlight-color:transparent}
 .slip-drawer-root.open .slip-drawer-backdrop{opacity:1;visibility:visible;pointer-events:auto}
 .sd-save-row{flex-wrap:wrap}
 .sd-save-row .sd-clear-link{flex:0 0 auto;min-width:64px;border-color:rgba(255,90,95,.5);background:rgba(255,90,95,.1);color:#ff9a9d}
@@ -3713,22 +3750,22 @@ html{touch-action:manipulation}
 .em-hstat,.em-bookcard,.em-lrow,.em-viewtoggle{box-shadow:none}
 .em-lrow.is-active{box-shadow:none;border-color:rgba(126,242,192,.52)}
 .em-simtrack i{border:2px solid var(--bg);box-shadow:0 0 0 1px rgba(126,242,192,.42)}
-.em-stepbtn{width:44px;height:44px;font-size:22px;touch-action:manipulation;-webkit-user-select:none;user-select:none;transition:transform .12s cubic-bezier(.22,1,.36,1),background-color .12s}
+.em-stepbtn{width:44px;height:44px;font-size:22px;touch-action:pan-x pan-y;-webkit-user-select:none;user-select:none;transition:transform .12s cubic-bezier(.22,1,.36,1),background-color .12s}
 .em-stepbtn:active{transform:scale(.94)}
-.em-pill{height:40px;padding:0 12px;touch-action:manipulation}
+.em-pill{height:40px;padding:0 12px;touch-action:pan-x pan-y}
 .em-stat-pill{padding:0 12px}
-.em-mini{height:40px;min-width:40px;padding:0 10px;touch-action:manipulation}
-.em-vbtn{height:44px;touch-action:manipulation}
-.em-back{width:40px;height:40px;font-size:22px;touch-action:manipulation}
-.em-cta{height:40px;padding:0 12px;font-size:11px;touch-action:manipulation}
-.em-deep-pill{height:40px;padding:0 12px;touch-action:manipulation}
-.em-reset{min-height:40px;padding:0 10px;touch-action:manipulation}
-.em-odds-btn,.em-lrow-r .em-odds-btn{min-height:44px;touch-action:manipulation}
-.mk{min-height:40px;touch-action:manipulation}
-.dk-sel{min-height:44px;touch-action:manipulation}
-.sheet-x{width:40px;height:40px;touch-action:manipulation}
-.sd-btn{width:40px;height:40px;touch-action:manipulation}
-.sd-leg-x{width:28px;height:28px;position:relative;touch-action:manipulation}
+.em-mini{height:40px;min-width:40px;padding:0 10px;touch-action:pan-x pan-y}
+.em-vbtn{height:44px;touch-action:pan-x pan-y}
+.em-back{width:40px;height:40px;font-size:22px;touch-action:pan-x pan-y}
+.em-cta{height:40px;padding:0 12px;font-size:11px;touch-action:pan-x pan-y}
+.em-deep-pill{height:40px;padding:0 12px;touch-action:pan-x pan-y}
+.em-reset{min-height:40px;padding:0 10px;touch-action:pan-x pan-y}
+.em-odds-btn,.em-lrow-r .em-odds-btn{min-height:44px;touch-action:pan-x pan-y}
+.mk{min-height:40px;touch-action:pan-x pan-y}
+.dk-sel{min-height:44px;touch-action:pan-x pan-y}
+.sheet-x{width:40px;height:40px;touch-action:pan-x pan-y}
+.sd-btn{width:40px;height:40px;touch-action:pan-x pan-y}
+.sd-leg-x{width:28px;height:28px;position:relative;touch-action:pan-x pan-y}
 .sd-leg-x::after{content:"";position:absolute;inset:-6px}
 .sd-save-row .btn{min-height:40px}
 .sd-stakes .pill{min-height:40px}
@@ -3758,7 +3795,7 @@ html{touch-action:manipulation}
 .ii-thead span{font-size:10px;font-weight:700;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ii-chips{display:flex;gap:6px;overflow-x:auto;padding:0 0 8px;margin:0 -2px;scrollbar-width:none}
 .ii-chips::-webkit-scrollbar{display:none}
-.ii-chip{flex:none;display:inline-flex;align-items:center;gap:6px;min-height:40px;padding:6px 9px;border-radius:11px;border:1px solid var(--line-2);background:var(--panel-2);color:#cdd9ec;font:inherit;font-size:9.5px;font-weight:800;touch-action:manipulation;max-width:190px}
+.ii-chip{flex:none;display:inline-flex;align-items:center;gap:6px;min-height:40px;padding:6px 9px;border-radius:11px;border:1px solid var(--line-2);background:var(--panel-2);color:#cdd9ec;font:inherit;font-size:9.5px;font-weight:800;touch-action:pan-x pan-y;max-width:190px}
 .ii-chip b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .ii-chip.on{border-color:rgba(34,225,255,.5);background:linear-gradient(150deg,rgba(34,225,255,.14),rgba(126,242,192,.06));color:#fff}
 .ii-badge{flex:none;display:inline-flex;align-items:center;justify-content:center;border-radius:5px;padding:3px 6px;font-size:7.5px;font-weight:900;letter-spacing:.05em;line-height:1;white-space:nowrap}
@@ -3803,7 +3840,7 @@ html{touch-action:manipulation}
 .ii-mate-who b{display:block;font-size:11px;font-weight:900;color:#fff;line-height:1.25;overflow-wrap:anywhere}
 .ii-mate-who > span{display:block;margin-top:2px;font-size:8.5px;font-weight:700;color:var(--muted-2)}
 .ii-tag{display:inline-flex;width:fit-content;align-items:center;font-size:7px;font-weight:900;letter-spacing:.05em;color:var(--mint);border:1px solid rgba(126,242,192,.35);background:rgba(126,242,192,.08);border-radius:4px;padding:1px 4px;vertical-align:1px}
-.ii-mate-btn{flex:none;min-height:40px;height:auto;padding:0 10px;font-size:9px;letter-spacing:.03em;white-space:nowrap;touch-action:manipulation}
+.ii-mate-btn{flex:none;min-height:40px;height:auto;padding:0 10px;font-size:9px;letter-spacing:.03em;white-space:nowrap;touch-action:pan-x pan-y}
 .ii-stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;margin-top:8px}
 .ii-stat{min-width:0;display:flex;flex-direction:column;gap:1px;padding:5px 4px;border-radius:8px;background:rgba(255,255,255,.035);border:1px solid var(--line);text-align:center}
 .ii-stat span{font-size:7px;font-weight:900;letter-spacing:.05em;color:var(--muted-2)}
@@ -3821,7 +3858,7 @@ html{touch-action:manipulation}
 .ii-error-t{flex:1;min-width:140px;display:flex;flex-direction:column;gap:2px}
 .ii-error-t b{font-size:10px;font-weight:900;color:#ff8a90;letter-spacing:.02em}
 .ii-error-t span{font-size:9px;line-height:1.4;font-weight:700;color:var(--muted)}
-.ii-retry-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;min-height:40px;height:auto;padding:0 14px;font-size:10px;letter-spacing:.05em;touch-action:manipulation}
+.ii-retry-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;min-height:40px;height:auto;padding:0 14px;font-size:10px;letter-spacing:.05em;touch-action:pan-x pan-y}
 @media (max-width:400px){
   .injury-card{margin-left:12px;margin-right:12px}
   .ii-head{padding:10px 10px 9px}
@@ -3859,14 +3896,14 @@ html{touch-action:manipulation}
 .em-vbtn{min-height:30px;height:30px;padding:0 6px;border-radius:8px;font-size:11px;font-weight:900;letter-spacing:.01em;line-height:1.1;white-space:nowrap;color:#9fb0c8;background:transparent;border:1px solid transparent;box-shadow:none;gap:0}
 .em-vbtn em{display:none}
 .em-vbtn.on{color:#ffe600;background:linear-gradient(160deg,rgba(255,230,0,.16),rgba(8,13,22,.92));border-color:rgba(255,230,0,.55);box-shadow:inset 0 0 0 1px rgba(255,230,0,.12),0 0 10px rgba(255,230,0,.1)}
-.em-statrow{display:flex;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-ms-overflow-style:none;-webkit-overflow-scrolling:touch;scroll-behavior:smooth;scroll-snap-type:x proximity;position:relative;padding:2px 2px 5px;margin-left:-2px;margin-right:-2px;gap:6px;min-width:0;max-width:calc(100% + 4px)}
+.em-statrow{display:flex;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-ms-overflow-style:none;-webkit-overflow-scrolling:touch;scroll-snap-type:x proximity;position:relative;padding:2px 2px 5px;margin-left:-2px;margin-right:-2px;gap:6px;min-width:0;max-width:calc(100% + 4px)}
 .em-statrow::-webkit-scrollbar{display:none;width:0;height:0}
 .em-statrow .em-stat-pill{flex:0 0 auto;scroll-snap-align:center;min-height:36px;padding:5px 10px;border-radius:11px;background:#0a101a;border:1px solid rgba(0,240,255,.16);color:#b8c7db}
 .em-statrow .em-stat-pill b{font-size:10px;font-weight:900;letter-spacing:.04em}
 .em-statrow .em-stat-pill small{color:#00f0ff}
 .em-statrow .em-stat-pill.active{border-color:#ffe600;color:#fff;background:linear-gradient(160deg,rgba(255,230,0,.18),rgba(8,13,22,.94));box-shadow:0 0 0 1px rgba(255,230,0,.25),0 0 12px rgba(255,230,0,.12)}
 .em-statrow .em-stat-pill.active b{color:#ffe600}
-button.em-hstat{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;appearance:none;-webkit-appearance:none;font:inherit;color:inherit;cursor:pointer;touch-action:manipulation;text-align:center;min-width:0;width:100%;padding:8px 4px;border-radius:12px;background:linear-gradient(160deg,rgba(10,16,26,.92),rgba(7,10,18,.96));border:1px solid rgba(0,240,255,.16)}
+button.em-hstat{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;appearance:none;-webkit-appearance:none;font:inherit;color:inherit;cursor:pointer;touch-action:pan-x pan-y;text-align:center;min-width:0;width:100%;padding:8px 4px;border-radius:12px;background:linear-gradient(160deg,rgba(10,16,26,.92),rgba(7,10,18,.96));border:1px solid rgba(0,240,255,.16)}
 button.em-hstat span{color:#00f0ff}
 button.em-hstat b{color:#fff}
 button.em-hstat small{color:#7f8fa6}
@@ -3885,7 +3922,7 @@ button.em-hstat.is-active b,button.em-hstat.is-active span{color:#ffe600}
 .em-thresh em{color:#ffe600}
 .em-live-ev{color:#39ff88;background:rgba(57,255,136,.1);border-color:rgba(57,255,136,.34)}
 .em-chart-card .em-hitbadge.good{color:#39ff88;background:rgba(57,255,136,.1);border-color:rgba(57,255,136,.32)}
-.em-trends-btn{display:inline-flex;align-items:center;justify-content:center;gap:3px;min-height:28px;padding:0 8px;border-radius:8px;font:inherit;font-size:9px;font-weight:900;letter-spacing:.02em;color:#39ff88;background:rgba(57,255,136,.08);border:1px solid rgba(57,255,136,.36);white-space:nowrap;touch-action:manipulation}
+.em-trends-btn{display:inline-flex;align-items:center;justify-content:center;gap:3px;min-height:28px;padding:0 8px;border-radius:8px;font:inherit;font-size:9px;font-weight:900;letter-spacing:.02em;color:#39ff88;background:rgba(57,255,136,.08);border:1px solid rgba(57,255,136,.36);white-space:nowrap;touch-action:pan-x pan-y}
 .em-table .em-td-t{white-space:nowrap;text-align:right}
 .em-allcard{border-color:rgba(57,255,136,.24)}
 .em-allcard .em-sync{color:#39ff88}
@@ -3915,7 +3952,7 @@ button.em-hstat.is-active b,button.em-hstat.is-active span{color:#ffe600}
 .em-sm-tag.co{color:#ffe600;background:rgba(255,230,0,.09);border-color:rgba(255,230,0,.28)}
 .em-sm-tag.altsp{color:#00f0ff;background:rgba(0,240,255,.08);border-color:rgba(0,240,255,.28)}
 .em-sm-tag.ev.neg{color:#ff9e2c;background:rgba(255,158,44,.08);border-color:rgba(255,158,44,.28)}
-.em-sm-add{flex:none;align-self:center;min-width:58px;min-height:34px;padding:0 9px;border-radius:10px;font:inherit;font-size:10px;font-weight:900;letter-spacing:.02em;color:#071016;background:linear-gradient(160deg,#39ff88,#00f0ff);border:1px solid rgba(57,255,136,.6);touch-action:manipulation}
+.em-sm-add{flex:none;align-self:center;min-width:58px;min-height:34px;padding:0 9px;border-radius:10px;font:inherit;font-size:10px;font-weight:900;letter-spacing:.02em;color:#071016;background:linear-gradient(160deg,#39ff88,#00f0ff);border:1px solid rgba(57,255,136,.6);touch-action:pan-x pan-y}
 .em-sm-add.on{color:#ffe600;background:rgba(255,230,0,.1);border-color:rgba(255,230,0,.52)}
 .em-smart-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:9px}
 .em-smart-sum{flex:1;min-width:120px;font-size:9px;font-weight:800;color:#9fb0c8;line-height:1.35;font-variant-numeric:tabular-nums}
@@ -3925,7 +3962,7 @@ button.em-hstat.is-active b,button.em-hstat.is-active span{color:#ffe600}
 /* Matchup hub */
 .em-match-teams{margin:8px 12px 0;padding:10px;border-radius:16px;background:linear-gradient(160deg,#0a101a,#070a12);border:1px solid rgba(0,240,255,.22)}
 .em-match-teams-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin-top:8px}
-.em-match-team-btn{display:flex;align-items:center;gap:6px;min-width:0;padding:8px;border-radius:12px;border:1px solid rgba(0,240,255,.2);background:linear-gradient(150deg,rgba(0,240,255,.08),rgba(7,10,18,.9));color:#fff;font:inherit;text-align:left;touch-action:manipulation;flex-wrap:wrap}
+.em-match-team-btn{display:flex;align-items:center;gap:6px;min-width:0;padding:8px;border-radius:12px;border:1px solid rgba(0,240,255,.2);background:linear-gradient(150deg,rgba(0,240,255,.08),rgba(7,10,18,.9));color:#fff;font:inherit;text-align:left;touch-action:pan-x pan-y;flex-wrap:wrap}
 .em-match-logo{width:24px;height:24px;object-fit:contain;flex:none}
 .em-match-team-t{flex:1;min-width:0}
 .em-match-team-t b{display:block;font-size:12px;font-weight:900;color:#00f0ff;line-height:1.15}
@@ -3940,16 +3977,16 @@ button.em-hstat.is-active b,button.em-hstat.is-active span{color:#ffe600}
 .sd-conflict-t{font-size:10.5px;font-weight:700;line-height:1.45;color:#e7eefb;margin-top:5px;overflow-wrap:anywhere}
 .sd-conflict-t b{color:#fff;font-weight:900}
 .sd-conflict-btns{display:flex;gap:6px;margin-top:8px}
-.sd-conflict-swap,.sd-conflict-keep{flex:1;min-height:40px;padding:0 8px;border-radius:9px;font:inherit;font-size:10px;font-weight:900;letter-spacing:.02em;touch-action:manipulation}
+.sd-conflict-swap,.sd-conflict-keep{flex:1;min-height:40px;padding:0 8px;border-radius:9px;font:inherit;font-size:10px;font-weight:900;letter-spacing:.02em;touch-action:pan-x pan-y}
 .sd-conflict-swap{color:#071016;background:linear-gradient(150deg,#39ff88,#00f0ff);border:1px solid rgba(57,255,136,.6)}
 .sd-conflict-keep{color:#ffe600;background:rgba(255,230,0,.08);border:1px solid rgba(255,230,0,.4)}
 .sd-leg-weak{border-left-color:#ff9e2c!important;background:linear-gradient(145deg,rgba(255,158,44,.1),rgba(7,10,18,.9))}
 .sd-weak-tag{display:inline-flex;align-items:center;margin-left:4px;padding:1px 4px;border-radius:4px;font-size:7.5px;font-weight:900;letter-spacing:.05em;color:#1a0f02;background:#ff9e2c}
-.sd-safer-btn{display:inline-flex;align-items:center;gap:3px;margin-top:5px;min-height:28px;padding:0 8px;border-radius:8px;font:inherit;font-size:8.5px;font-weight:900;letter-spacing:.02em;color:#ff9e2c;background:rgba(255,158,44,.09);border:1px solid rgba(255,158,44,.4);touch-action:manipulation;white-space:nowrap}
+.sd-safer-btn{display:inline-flex;align-items:center;gap:3px;margin-top:5px;min-height:28px;padding:0 8px;border-radius:8px;font:inherit;font-size:8.5px;font-weight:900;letter-spacing:.02em;color:#ff9e2c;background:rgba(255,158,44,.09);border:1px solid rgba(255,158,44,.4);touch-action:pan-x pan-y;white-space:nowrap}
 .sd-compare{margin-top:10px}
 .sd-compare-best-k{font-size:9px;font-weight:900;letter-spacing:.02em;color:#ffe600;white-space:nowrap}
 .sd-compare-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
-.sd-compare-tile{display:flex;flex-direction:column;align-items:flex-start;gap:1px;min-width:0;padding:7px 7px 6px;border-radius:10px;background:linear-gradient(155deg,rgba(255,255,255,.04),rgba(7,10,18,.7));border:1px solid rgba(0,240,255,.16);color:#fff;font:inherit;text-align:left;touch-action:manipulation}
+.sd-compare-tile{display:flex;flex-direction:column;align-items:flex-start;gap:1px;min-width:0;padding:7px 7px 6px;border-radius:10px;background:linear-gradient(155deg,rgba(255,255,255,.04),rgba(7,10,18,.7));border:1px solid rgba(0,240,255,.16);color:#fff;font:inherit;text-align:left;touch-action:pan-x pan-y}
 .sd-compare-tile.is-best{border-color:#39ff88;background:linear-gradient(155deg,rgba(57,255,136,.14),rgba(7,10,18,.86));box-shadow:0 0 0 1px rgba(57,255,136,.25),0 0 12px rgba(57,255,136,.12)}
 .sd-compare-tile.off{opacity:.62}
 .sd-compare-book{display:flex;align-items:center;justify-content:space-between;gap:4px;width:100%;min-width:0}
@@ -3977,12 +4014,12 @@ button.em-hstat.is-active b,button.em-hstat.is-active span{color:#ffe600}
    animation and no backdrop blur.
    ============================================================ */
 /* 60fps touch + GPU polish */
-button, [role="button"], .pill, .team-pill, .em-pill, .em-mini, .em-vbtn, .em-stat-pill, .em-statrow .em-stat-pill, .em-stepbtn, .em-range, .em-hstat, .em-sm-add, .em-smart-load, .em-odds-btn, .em-lrow, .em-trends-btn, .em-acc-head, .mk, .dk-sel, .tab, .sheet-back, .sheet-x, .sd-btn, .sd-leg-x, .slip-rail, .pin-btn, .pinned-row button, .em-sb-back, .toast-action, .clear-slip-actions .btn{touch-action:manipulation;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none}
-input[type="range"], .em-range{touch-action:manipulation;-webkit-user-select:none;user-select:none}
+button, [role="button"], .pill, .team-pill, .em-pill, .em-mini, .em-vbtn, .em-stat-pill, .em-statrow .em-stat-pill, .em-stepbtn, .em-range, .em-hstat, .em-sm-add, .em-smart-load, .em-odds-btn, .em-lrow, .em-trends-btn, .em-acc-head, .mk, .dk-sel, .tab, .sheet-back, .sheet-x, .sd-btn, .sd-leg-x, .slip-rail, .pin-btn, .pinned-row button, .em-sb-back, .toast-action, .clear-slip-actions .btn{touch-action:pan-x pan-y;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none}
+input[type="range"], .em-range{touch-action:pan-y;-webkit-user-select:none;user-select:none}
 input, textarea, select{-webkit-tap-highlight-color:transparent}
 .sd-body, .em-head-info, .em-hstats, .em-chart-stats, .em-table, .em-smart-sum, .em-smart-note, .sd-leg-mk, .sd-now, .sd-was, .sd-leg-src, .sd-sum, .sd-compare-pay, .sd-compare-odds, .toast-msg{-webkit-user-select:text;user-select:text}
 .sheet-body, .sd-body{overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch}
-.slip-drawer{overscroll-behavior:contain;transition:transform .3s cubic-bezier(.22,1,.36,1);will-change:transform}
+.slip-drawer{overscroll-behavior:contain;transition:transform .3s cubic-bezier(.22,1,.36,1)}
 .em-statrow{scroll-snap-type:x proximity}
 
 /* Clear bet slip confirmation modal */
@@ -4082,7 +4119,7 @@ input, textarea, select{-webkit-tap-highlight-color:transparent}
 .sd-tool.on{border-color:#00f0ff;background:rgba(0,240,255,.14);box-shadow:0 0 10px rgba(0,240,255,.18)}
 .sd-head{gap:6px}
 .sd-tabs{display:flex;gap:5px;margin:0 0 9px;padding:0;min-width:0}
-.sd-tab{flex:1 1 0;min-width:0;min-height:34px;padding:0 4px;border-radius:9px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.035);color:#a9b8cc;font:inherit;font-size:9px;font-weight:900;letter-spacing:.03em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;touch-action:manipulation}
+.sd-tab{flex:1 1 0;min-width:0;min-height:34px;padding:0 4px;border-radius:9px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.035);color:#a9b8cc;font:inherit;font-size:9px;font-weight:900;letter-spacing:.03em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;touch-action:pan-x pan-y}
 .sd-tab b{color:#ffe600;font-variant-numeric:tabular-nums}
 .sd-tab.active{color:#071016;background:linear-gradient(150deg,#ffe600,#ff9e2c);border-color:rgba(255,230,0,.68);box-shadow:0 0 12px rgba(255,230,0,.16)}
 .sd-tab.active b{color:#1b1300}
@@ -4160,7 +4197,7 @@ input, textarea, select{-webkit-tap-highlight-color:transparent}
 .sw-bar{position:relative;height:9px;margin-top:5px;border-radius:999px;background:#060a11;border:1px solid rgba(255,255,255,.08);overflow:hidden}
 .sw-bar i{display:block;height:100%;border-radius:999px;min-width:2px;transition:width .25s ease-out}
 .sw-note{margin-top:5px;font-size:8.5px;font-weight:700;line-height:1.4;color:#8fa1b8}
-.sw-remove{display:block;margin:6px 0 0 auto;min-height:26px;padding:0 8px;border-radius:7px;border:1px solid rgba(255,92,110,.3);background:rgba(255,92,110,.07);color:#ffb3bc;font:inherit;font-size:8.5px;font-weight:900;touch-action:manipulation}
+.sw-remove{display:block;margin:6px 0 0 auto;min-height:26px;padding:0 8px;border-radius:7px;border:1px solid rgba(255,92,110,.3);background:rgba(255,92,110,.07);color:#ffb3bc;font:inherit;font-size:8.5px;font-weight:900;touch-action:pan-x pan-y}
 .sw-foot-note{margin:2px 1px 0;font-size:8.5px;font-weight:700;line-height:1.45;color:#6f8097}
 
 /* Live game card: compact sweat strip */
@@ -4209,11 +4246,11 @@ input, textarea, select{-webkit-tap-highlight-color:transparent}
 .sd-stakes .pill{min-width:0}
 .stake-custom-inline{margin-top:8px}
 .stake-custom-inline .stake-input{height:40px;font-size:16px}
-.em-sm-pick-main.em-sm-pick-link{appearance:none;-webkit-appearance:none;display:block;width:100%;min-width:0;min-height:40px;margin:0;padding:0;border:0;background:transparent;font:inherit;color:inherit;text-align:left;cursor:pointer;touch-action:manipulation}
+.em-sm-pick-main.em-sm-pick-link{appearance:none;-webkit-appearance:none;display:block;width:100%;min-width:0;min-height:40px;margin:0;padding:0;border:0;background:transparent;font:inherit;color:inherit;text-align:left;cursor:pointer;touch-action:pan-x pan-y}
 .em-sm-pick-main .em-sm-pick-label{display:block}
 .em-sm-pick-main .em-sm-pick-meta,.em-sm-pick-main .em-sm-tags{display:flex}
 .em-sm-hub{margin-left:auto;color:#ffe600!important;font-size:7.5px!important;letter-spacing:.04em;white-space:nowrap}
-.si-leg-link{cursor:pointer;touch-action:manipulation}
+.si-leg-link{cursor:pointer;touch-action:pan-x pan-y}
 .si-leg-link:active{border-color:rgba(0,240,255,.55)}
 .si-leg-go{color:#39ff88;font-weight:900;letter-spacing:.03em}
 
@@ -4259,7 +4296,7 @@ button{min-height:40px}
 .em-smart-match .em-sm-pick-main{min-height:40px}
 /* A game sheet carries its own MY SLIP tab; keep the rail reachable to the
    side, compact and above the tab row so it never blocks the game tabs. */
-.sheet-root.open[data-sheet="game"] ~ .slip-drawer-root .slip-rail{top:268px;padding-top:5px;padding-bottom:5px;gap:1px}
+.sheet-root.open[data-sheet="game"] ~ .slip-drawer-root .slip-rail{padding-top:5px;padding-bottom:5px;gap:1px}
 .sheet-root.open[data-sheet="game"] ~ .slip-drawer-root .slip-rail #slipRailOdds{display:none}
 /* v138: keep the Today league chips and the slip handle apart while the PWA
    update banner is visible. The rail keeps its translate3d transform and
@@ -4274,7 +4311,7 @@ body.has-update-banner .slip-rail{top:calc(43% + var(--dk-update-shift,88px))}
 .pp-note{margin:2px 2px 0;font-size:12px;line-height:1.45;color:var(--muted);font-weight:700}
 .pp-meta{font-size:12px;font-weight:700;line-height:1.4;color:var(--muted-2);margin:3px 2px 1px}
 .pp-list{display:flex;flex-direction:column;gap:5px;margin-top:4px;min-width:0}
-.pp-prow{appearance:none;font:inherit;width:100%;min-height:58px;display:flex;align-items:center;gap:8px;padding:6px 9px;border-radius:11px;border:1px solid rgba(111,227,245,.18);background:linear-gradient(155deg,rgba(255,210,74,.055),rgba(126,242,192,.025));color:var(--txt);text-align:left;cursor:pointer;touch-action:manipulation;min-width:0}
+.pp-prow{appearance:none;font:inherit;width:100%;min-height:58px;display:flex;align-items:center;gap:8px;padding:6px 9px;border-radius:11px;border:1px solid rgba(111,227,245,.18);background:linear-gradient(155deg,rgba(255,210,74,.055),rgba(126,242,192,.025));color:var(--txt);text-align:left;cursor:pointer;touch-action:pan-x pan-y;min-width:0}
 .pp-prow:active{border-color:rgba(111,227,245,.55)}
 .pp-prow:focus-visible,.pp-back:focus-visible,.pp-cats .pill:focus-visible{outline:2px solid var(--mint);outline-offset:2px}
 .pp-pav{width:30px;height:30px;border-radius:9px;flex:none;display:grid;place-items:center;font-size:10px;font-weight:900;color:#070a12;background:var(--grad);letter-spacing:.01em}
@@ -4285,7 +4322,7 @@ body.has-update-banner .slip-rail{top:calc(43% + var(--dk-update-shift,88px))}
 .pp-pprev{font-size:12px;font-weight:800;color:var(--gold);line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
 .pp-pgo{flex:none;font-size:16px;font-weight:900;color:var(--cyan);line-height:1}
 .pp-player-bar{display:flex;align-items:center;gap:8px;padding:2px 0 0;min-width:0}
-.pp-back{appearance:none;font:inherit;min-height:40px;padding:0 10px;border-radius:10px;border:1px solid rgba(0,240,255,.3);background:rgba(0,240,255,.08);color:#dff8ff;font-size:12px;font-weight:900;letter-spacing:.03em;flex:none;touch-action:manipulation;cursor:pointer}
+.pp-back{appearance:none;font:inherit;min-height:40px;padding:0 10px;border-radius:10px;border:1px solid rgba(0,240,255,.3);background:rgba(0,240,255,.08);color:#dff8ff;font-size:12px;font-weight:900;letter-spacing:.03em;flex:none;touch-action:pan-x pan-y;cursor:pointer}
 .pp-player-who{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
 .pp-player-who h2{font-size:14px;font-weight:900;color:#fff;line-height:1.2;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pp-player-who h2:focus-visible{outline:2px solid var(--mint);outline-offset:2px;border-radius:4px}
@@ -4362,6 +4399,34 @@ body.has-update-banner .slip-rail{top:calc(43% + var(--dk-update-shift,88px))}
 .recovery-copy{margin:6px 0 0;font-size:12px;font-weight:700;line-height:1.5;color:#b8c7db;overflow-wrap:anywhere}
 .recovery-detail{margin:7px 0 0;padding:7px 9px;border-radius:9px;border:1px solid rgba(255,158,44,.26);background:rgba(255,158,44,.07);font-size:11px;font-weight:800;line-height:1.4;color:#ffbe7a;overflow-wrap:anywhere}
 .recovery-stamp{margin:7px 0 0;font-size:10.5px;font-weight:800;line-height:1.35;color:#97a4bb;font-variant-numeric:tabular-nums}
-.recovery-retry{display:inline-flex;align-items:center;justify-content:center;min-height:40px;height:40px;margin-top:11px;padding:0 18px;border-radius:10px;border:1px solid rgba(57,255,136,.42);background:linear-gradient(150deg,rgba(57,255,136,.16),rgba(0,240,255,.08));color:#eafff5;font-size:12px;font-weight:900;letter-spacing:.03em;touch-action:manipulation}
+.recovery-retry{display:inline-flex;align-items:center;justify-content:center;min-height:40px;height:40px;margin-top:11px;padding:0 18px;border-radius:10px;border:1px solid rgba(57,255,136,.42);background:linear-gradient(150deg,rgba(57,255,136,.16),rgba(0,240,255,.08));color:#eafff5;font-size:12px;font-weight:900;letter-spacing:.03em;touch-action:pan-x pan-y}
 .recovery-retry:focus-visible{outline:2px solid var(--mint);outline-offset:2px}
 @media (prefers-reduced-motion:reduce){.lm-arrow{animation:none}}
+
+/* ============================================================
+   v143 · DRAGGABLE SLIP RAIL & SHARE-LINK IMPORT
+   The side slip handle can be dragged up or down and snaps to
+   the top or bottom of the usable screen. No looping animation
+   and no backdrop blur.
+   ============================================================ */
+.slip-rail{--rail-top:calc(var(--topbar-h, calc(var(--safe-t) + 53px)) + 12px);--rail-bottom:calc(var(--tabbar-h) + var(--safe-b) + 12px);touch-action:none;cursor:grab;transition:opacity .22s cubic-bezier(.22,1,.36,1),transform .26s cubic-bezier(.22,1,.36,1),top .18s cubic-bezier(.22,1,.36,1)}
+.slip-rail.dragging{cursor:grabbing;transition:none;z-index:4}
+/* Over a sheet the rail can travel almost the full screen: it starts below the
+   sheet's back and close buttons and reaches the bottom edge. */
+.sheet-root.open ~ .slip-drawer-root .slip-rail{--rail-top:calc(8dvh + 64px);--rail-bottom:14px}
+.slip-rail.rail-top{top:var(--rail-top);bottom:auto;transform:translate3d(0,0,0)}
+.slip-rail.rail-bottom{top:auto;bottom:var(--rail-bottom);transform:translate3d(0,0,0)}
+.slip-drawer-root.open .slip-rail.rail-top,
+.slip-drawer-root.open .slip-rail.rail-bottom{transform:translate3d(0,0,0)}
+body.has-update-banner .slip-rail.rail-top{top:calc(var(--rail-top) + var(--dk-update-shift, 0px))}
+body.has-update-banner .slip-rail.rail-bottom{top:auto;bottom:var(--rail-bottom)}
+@media (prefers-reduced-motion:reduce){.slip-rail{transition:none}}
+
+/* Pre-game Smart SGP toggle on a live Matchup Hub */
+.em-pre-smart{margin:8px 12px 0}
+.em-pre-smart-btn{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-height:46px;padding:10px 12px;border-radius:13px;border:1px solid rgba(255,230,0,.42);background:linear-gradient(150deg,rgba(255,230,0,.10),rgba(0,240,255,.05));color:#fff;font:inherit;text-align:left;cursor:pointer;touch-action:pan-x pan-y;box-shadow:0 0 12px rgba(255,230,0,.1)}
+.em-pre-smart-btn.on{border-color:rgba(255,230,0,.72);box-shadow:0 0 15px rgba(255,230,0,.16)}
+.em-pre-smart-k{font-size:10px;font-weight:900;letter-spacing:.08em;color:#ffe600}
+.em-pre-smart-t{font-size:10px;font-weight:900;letter-spacing:.04em;color:#00f0ff;white-space:nowrap}
+.em-pre-smart-btn:focus-visible{outline:2px solid #ffe600;outline-offset:2px}
+.em-pre-smart .em-smart{margin:8px 0 0}

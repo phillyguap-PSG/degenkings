@@ -840,7 +840,7 @@ var PROPS = (function () {
     s = s.replace(/\s+([+-]\d{3,4})\s*$/, function (_, o) { sourceOdds = Number(o); return ''; });
     s = s.replace(/\(([^()]+)\)/g, function (_, b) {
       var t = String(b || '').trim();
-      if (/[A-Za-z]{2,4}\s*@\s*[A-Za-z]{2,4}/.test(t)) hints.game = t.replace(/\s+/g, ' ');
+      if (/@/.test(t)) hints.game = t.replace(/\s+/g, ' ');
       else if (!hints.team && t.length <= 28) hints.team = t;
       return ' ';
     });
@@ -888,7 +888,7 @@ var PROPS = (function () {
 
     var def = found.def;
     var teamTotalHint = /\bteam\s+total\b/i.test(s);
-    var work = (s.slice(0, found.index) + ' ' + s.slice(found.index + found.len)).replace(/\bteam\s+total\b/ig, ' ').replace(/\s+/g, ' ').trim();
+    var work = (s.slice(0, found.index) + ' ' + s.slice(found.index + found.len)).replace(/\bteam\s+total\b/ig, ' ').replace(/\b(?:made|thrown)\b/ig, ' ').replace(/\s+/g, ' ').trim();
     var side = '', line = null, milestone = false;
     var sm = work.match(/\b(over|under)\s+(\d+(?:\.\d+)?)\b/i);
     if (sm) {

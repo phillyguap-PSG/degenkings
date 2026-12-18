@@ -250,6 +250,7 @@ var DK = (function () {
     },
     slips: function () { return get('/api/slips'); },
     parseSlip: function (payload) { return post('/api/slips/parse', payload); },
+    resolveSlip: function (payload) { return post('/api/slips/resolve', payload, 24000); },
     postSlip: function (payload) { return post('/api/slips', payload); },
     tailSlip: function (id) { return post('/api/slips/tail', { id: id }); }
   };

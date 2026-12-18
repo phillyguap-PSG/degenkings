@@ -2,8 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<meta name="shell-version" content="v142" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+<meta name="shell-version" content="v151" />
 <meta name="theme-color" content="#0a0c10" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-title" content="DegenKings" />
@@ -13,11 +13,12 @@
 <link rel="manifest" href="manifest.webmanifest" />
 <link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png" />
 <link rel="icon" type="image/png" sizes="192x192" href="assets/icons/icon-192.png" />
-<link rel="stylesheet" href="styles.css?v=142" />
+<link rel="stylesheet" href="styles.css?v=151" />
+<noscript><style>.splash{display:none}</style></noscript>
 </head>
 <body>
 
-<div class="splash" id="splash" aria-hidden="true">
+<div class="splash splash-hold" id="splash" aria-hidden="true">
   <div class="splash-in">
     <span class="splash-crown">
       <svg viewBox="0 0 24 24" class="crown"><path d="M2.6 8.2l3.9 3.3L12 4.6l5.5 6.9 3.9-3.3-1.6 10.4H4.2L2.6 8.2z"/><path d="M7 16.4h10" stroke-width="1.6"/></svg>
@@ -28,6 +29,28 @@
     <span class="splash-bar"><i></i></span>
   </div>
 </div>
+<script>
+/* If app.js never runs, still release the held splash so it cannot stay stuck.
+   A hidden tab or preview frame waits for its first visible moment, so the
+   splash cannot play and finish before anyone sees it. */
+(function () {
+  var started = false;
+  function release() {
+    if (started) return;
+    var s = document.getElementById('splash');
+    if (!s || !s.parentNode) return;
+    if (document.visibilityState === 'hidden') return;
+    started = true;
+    s.classList.remove('splash-hold');
+    s.classList.add('splash-go');
+    window.setTimeout(function () { if (s.parentNode) s.parentNode.removeChild(s); }, 2600);
+  }
+  window.setTimeout(release, 8000);
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible') window.setTimeout(release, 0);
+  });
+})();
+</script>
 
 <div class="app">
 
@@ -109,7 +132,7 @@
 </div>
 
 <div class="slip-drawer-root" id="slipDrawerRoot" aria-hidden="true">
-  <button class="slip-rail" id="slipRail" type="button" data-action="slip-drawer-open" aria-label="Open bet slip, 0 legs">
+  <button class="slip-rail" id="slipRail" type="button" data-action="slip-drawer-open" aria-label="Open bet slip, 0 legs" title="Tap to open bet slip. Drag up or down to move.">
     <span class="sr-chev" aria-hidden="true">‹</span>
     <span class="sr-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14v16l-3-1.8L13 20l-3-1.8L7 20l-2-1.4V4z"/><path d="M8.5 9h7M8.5 13h5"/></svg></span>
     <span class="sr-k">SLIP</span>
@@ -137,10 +160,10 @@
 
 <noscript><div class="wrap"><p class="muted">DEGENKINGS needs JavaScript enabled.</p></div></noscript>
 
-<script src="data.js?v=142"></script>
-<script src="props.js?v=142"></script>
-<script src="live.js?v=142"></script>
-<script src="app.js?v=142"></script>
-<script src="pwa.js?v=142"></script>
+<script src="data.js?v=151"></script>
+<script src="props.js?v=151"></script>
+<script src="live.js?v=151"></script>
+<script src="app.js?v=151"></script>
+<script src="pwa.js?v=151"></script>
 </body>
 </html>

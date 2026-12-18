@@ -3414,7 +3414,8 @@
     state.sheetActive = s;
     if (sheetEl.__sig !== html) {
       sheetEl.__sig = html;
-      sheetEl.innerHTML = html;
+      if (sheetEl.children.length && sheetRoot.classList.contains('open') && sheetRoot.getAttribute('data-sheet') === s.type) morphHtml(sheetEl, html);
+      else sheetEl.innerHTML = html;
       sheetRoot.classList.add('open');
       sheetRoot.setAttribute('aria-hidden', 'false');
     }
@@ -4589,16 +4590,32 @@
     if (q === ab) return true;
     if (nm && q.length >= 3 && (q === nm || nm.indexOf(q) >= 0 || q.indexOf(nm) >= 0)) return true;
     if (full && q.length >= 3 && (q === full || full.indexOf(q) >= 0 || q.indexOf(full) >= 0)) return true;
+    /* DraftKings short names such as "BUF Bills" or "ATL Hawks" match the
+       team nickname. Require an uppercase short prefix so full names such as
+       "Los Angeles Kings" do not match another team with the same nickname. */
+    var qp = q.split(' '), np = nm ? nm.split(' ') : [];
+    if (/^[A-Z]{2,4}\s+[A-Za-z]/.test(String(query).trim()) && qp.length >= 2 && np.length >= 2) {
+      var qLast = qp[qp.length - 1], nLast = np[np.length - 1];
+      if (qLast.length >= 3 && qLast === nLast) return true;
+    }
     return false;
   }
   function importGameHintMatch(ev, hint) {
     if (!ev || !hint) return false;
-    var m = String(hint).match(/([A-Za-z]{2,4})\s*@\s*([A-Za-z]{2,4})/);
-    if (!m) return false;
-    var a = m[1].toUpperCase(), b = m[2].toUpperCase();
-    var ea = String(ev.away && ev.away.abbr || '').toUpperCase();
-    var eh = String(ev.home && ev.home.abbr || '').toUpperCase();
-    return (ea === a && eh === b) || (ea === b && eh === a);
+    var s = String(hint).replace(/\s+/g, ' ').trim();
+    var m = s.match(/^([A-Za-z]{2,4})\s+@\s+([A-Za-z]{2,4})$/);
+    if (m) {
+      var a = m[1].toUpperCase(), b = m[2].toUpperCase();
+      var ea = String(ev.away && ev.away.abbr || '').toUpperCase();
+      var eh = String(ev.home && ev.home.abbr || '').toUpperCase();
+      if ((ea === a && eh === b) || (ea === b && eh === a)) return true;
+    }
+    var parts = s.split(/\s+@\s+/i);
+    if (parts.length === 2) {
+      return (importTeamLike(ev.away, parts[0]) && importTeamLike(ev.home, parts[1])) ||
+        (importTeamLike(ev.away, parts[1]) && importTeamLike(ev.home, parts[0]));
+    }
+    return false;
   }
   function importFindEventByGameHint(hint) {
     if (!hint) return null;
@@ -5242,6 +5259,17 @@
     if (!matched.length && parsed.ok) result.warnings.push('No parsed leg could be matched to the loaded feeds yet.');
     return result;
   }
+  function importParseResolved(res, raw) {
+    var text = String(res && res.text || '').trim();
+    if (!text || !window.PROPS || !PROPS.parseImportedSlip) return null;
+    var source = String((res && res.url) || raw || '').trim();
+    var parsed = PROPS.parseImportedSlip(/^https?:\/\//i.test(source) ? text + '\n' + source : text);
+    if (!parsed) return null;
+    if (res && res.count > parsed.legs.length) {
+      parsed.warnings.push('Only ' + parsed.legs.length + ' of ' + res.count + ' picks from this post could be read. Paste the missing picks as text.');
+    }
+    return parsed;
+  }
   function convertSlipImport() {
     var ta = document.getElementById('slipImportText');
     if (ta) state.slipDrawer.importText = ta.value;
@@ -5254,27 +5282,54 @@
     state.slipDrawer.importError = '';
     var parsed = window.PROPS && PROPS.parseImportedSlip ? PROPS.parseImportedSlip(raw) : null;
     if (!parsed) { state.slipDrawer.importError = 'The local slip parser is unavailable.'; renderSlipDrawer(); return; }
+    var linkMatch = raw.match(/https?:\/\/[^\s]+/i);
+    var needLink = !parsed.legs.length && !!linkMatch && !!(window.DK && DK.API && DK.API.resolveSlip);
     var token = ++state.slipDrawer.importToken;
     state.slipDrawer.importBusy = true;
-    state.slipDrawer.importResult = { parsed: parsed, loading: true, legs: [], warnings: parsed.warnings.slice(), matchedCount: 0, mergeLegs: [], books: [], bestBook: '', stake: state.slip.stake };
+    state.slipDrawer.importResult = { parsed: parsed, loading: true, loadingLink: needLink, legs: [], warnings: needLink ? [] : parsed.warnings.slice(), matchedCount: 0, mergeLegs: [], books: [], bestBook: '', stake: state.slip.stake };
     renderSlipDrawer();
-    if (!parsed.legs.length) {
+    if (!parsed.legs.length && !needLink) {
       state.slipDrawer.importBusy = false;
       state.slipDrawer.importResult.loading = false;
       renderSlipDrawer();
       return;
     }
-    importResolveEvents(parsed).then(function (matches) {
+    var parsedPromise = parsed.legs.length
+      ? Promise.resolve(parsed)
+      : DK.API.resolveSlip({ url: linkMatch[0] }).then(function (res) {
+          var resolved = importParseResolved(res, raw);
+          if (!resolved) throw new Error('Could not read that share link. Copy the legs from the slip and paste them here.');
+          return resolved;
+        });
+    parsedPromise.then(function (finalParsed) {
       if (token !== state.slipDrawer.importToken) return;
-      var result = importBuildResult(parsed, matches);
-      state.slipDrawer.importBusy = false;
-      state.slipDrawer.importResult = result;
-      renderSlipDrawer();
+      if (!finalParsed || !finalParsed.legs.length) {
+        state.slipDrawer.importBusy = false;
+        state.slipDrawer.importResult.parsed = finalParsed || parsed;
+        state.slipDrawer.importResult.loading = false;
+        state.slipDrawer.importResult.loadingLink = false;
+        state.slipDrawer.importResult.warnings = ((finalParsed && finalParsed.warnings) || parsed.warnings || []).slice();
+        renderSlipDrawer();
+        return;
+      }
+      state.slipDrawer.importResult.parsed = finalParsed;
+      state.slipDrawer.importResult.loadingLink = false;
+      state.slipDrawer.importResult.warnings = (finalParsed.warnings || []).slice();
+      return importResolveEvents(finalParsed).then(function (matches) {
+        if (token !== state.slipDrawer.importToken) return;
+        var result = importBuildResult(finalParsed, matches);
+        state.slipDrawer.importBusy = false;
+        state.slipDrawer.importResult = result;
+        renderSlipDrawer();
+      });
     }).catch(function (err) {
       if (token !== state.slipDrawer.importToken) return;
       state.slipDrawer.importBusy = false;
       state.slipDrawer.importError = (err && err.message) || 'Could not convert this slip.';
-      if (state.slipDrawer.importResult) state.slipDrawer.importResult.loading = false;
+      if (state.slipDrawer.importResult) {
+        state.slipDrawer.importResult.loading = false;
+        state.slipDrawer.importResult.loadingLink = false;
+      }
       renderSlipDrawer();
     });
   }
@@ -5346,7 +5401,7 @@
     if (d.importError) html += '<div class="si-err">' + esc(d.importError) + '</div>';
     if (res) {
       if (res.loading) {
-        html += '<div class="si-loading"><span></span><span></span><span></span><p>Matching legs against live feeds…</p></div>';
+        html += '<div class="si-loading"><span></span><span></span><span></span><p>' + (res.loadingLink ? 'Reading the share link and matching legs…' : 'Matching legs against live feeds…') + '</p></div>';
       } else {
         var legs = res.legs || [];
         if (legs.length) {
@@ -6284,7 +6339,7 @@
     var y = bodyEl ? bodyEl.scrollTop : 0;
     if (html !== slipDrawerSig) {
       slipDrawerSig = html;
-      el.innerHTML = html;
+      morphHtml(el, html);
       if (y) {
         var nb = document.getElementById('slipDrawerBody');
         if (nb) nb.scrollTop = y;
@@ -8384,7 +8439,10 @@
     var focusNext = s.focusNext || '';
     s.focusNext = '';
     sheetEl.__sig = html;
-    sheetEl.innerHTML = html;
+    /* Patch live price changes into the existing nodes so logos and the
+       player rows keep their place and stay sharp. */
+    if (sheetEl.children.length) morphHtml(sheetEl, html);
+    else sheetEl.innerHTML = html;
     var nb = sheetEl.querySelector('.sheet-body');
     if (nb) nb.scrollTop = keepScroll ? y : 0;
     if (typing) {
@@ -10322,12 +10380,19 @@
     return idx.slice(0, 7);
   }
 
-  function rosterTeamHead(team, isHome, count, expanded) {
-    return '<button type="button" class="roster-head roster-toggle" data-action="game-roster-toggle" data-id="' + esc(team.id) +
-      '" aria-expanded="' + (expanded ? 'true' : 'false') + '">' +
+  function rosterTeamHead(team, isHome, count, expanded, league) {
+    var nm = team.name || team.abbr || '';
+    return '<div class="roster-head">' +
       '<span class="rk" style="color:' + (isHome ? 'var(--mint)' : 'var(--cyan)') + '">' + (isHome ? 'HOME' : 'AWAY') + '</span>' +
-      '<span class="rn">' + esc(team.name || team.abbr) + '</span>' +
-      '<span class="rc">' + (count == null ? '' : count + ' PLAYERS · ') + (expanded ? '▲' : '▼') + '</span></button>';
+      '<button type="button" class="rn roster-team-link" data-action="open-team" data-id="' + esc(team.id || '') +
+        '" data-abbr="' + esc(team.abbr || '') + '" data-league="' + esc(league || '') + '" data-name="' + esc(nm) +
+        '" aria-label="Open ' + esc(nm) + ' team page">' +
+        '<span class="rn-t">' + esc(nm) + '</span><span class="rn-go">TEAM ▸</span>' +
+      '</button>' +
+      '<button type="button" class="rc roster-toggle" data-action="game-roster-toggle" data-id="' + esc(team.id) +
+        '" aria-expanded="' + (expanded ? 'true' : 'false') + '" aria-label="' + (expanded ? 'Hide ' : 'Show ') + esc(nm) + ' players">' +
+        (count == null ? '' : count + ' PLAYERS · ') + (expanded ? '▲' : '▼') + '</button>' +
+    '</div>';
   }
 
   /* BOX SCORE: every player on both teams with their line for this game.
@@ -10359,7 +10424,7 @@
          to read the two lineups against each other. */
       var open = expanded[team.team.id] === undefined ? true : !!expanded[team.team.id];
       return '<div class="roster-team">' +
-        rosterTeamHead(team.team, isHome, team.groups.reduce(function (n, gr) { return n + gr.athletes.length; }, 0), open) +
+        rosterTeamHead(team.team, isHome, team.groups.reduce(function (n, gr) { return n + gr.athletes.length; }, 0), open, g.league || (base && base.league)) +
         (!open ? '' :
         team.groups.map(function (grp) {
           var gtitle = String(grp.label || grp.name || 'STATS').toUpperCase();
@@ -10406,11 +10471,11 @@
         }).join('')) +
       '</div>';
     }).join('') +
-    '<div class="wrap" style="margin-top:10px"><p class="muted" style="font-size:10px">' +
+        '<div class="wrap" style="margin-top:10px"><p class="muted" style="font-size:10px">' +
       (football
-        ? 'Live box score, refreshed every 2 seconds while open. CMP/ATT are completions and attempts, CAR is carries, TGTS is targets. Tap a player for their profile.'
-        : 'Tap a team to fold its players away, then tap a player for their profile.') +
-    '</p></div>';
+        ? 'Live box score, refreshed every 2 seconds while open. CMP/ATT are completions and attempts, CAR is carries, TGTS is targets. Tap a team name for its team page, the arrow to fold its players, or a player for their profile.'
+        : 'Tap a team name for its team page, the arrow to fold its players away, or a player for their profile.') +
+      '</p></div>';
   }
 
   /* Before a game starts there is no box score, so show current rosters.
@@ -10463,9 +10528,9 @@
           }).join('');
         }
       }
-      return '<div class="roster-team">' + rosterTeamHead(team, i === 1, data && data.players ? data.players.length : null, open) + content + '</div>';
+      return '<div class="roster-team">' + rosterTeamHead(team, i === 1, data && data.players ? data.players.length : null, open, league) + content + '</div>';
     }).join('') + '<div class="wrap" style="margin-top:10px"><p class="muted" style="font-size:10px">' +
-      'Tap a team to show its current roster. These are not confirmed game-day lineups. Tap a player for their profile.</p></div>';
+      'Tap a team name for its team page, or the arrow to show its current roster. These are not confirmed game-day lineups. Tap a player for their profile.</p></div>';
   }
 
   function tabProb(s, g, base) {
@@ -12755,7 +12820,22 @@
   }
   function emMatchupBodyHTML(s) {
     s.smart = emBuildSmart(s);
-    return '<div class="em-wrap em-match-wrap">' + emHeaderHTML(s) + emSmartHTML(s) +
+    var smartHtml = emSmartHTML(s);
+    var isLiveGame = !!(s.ev && s.ev.status && s.ev.status.state === 'live');
+    if (smartHtml && isLiveGame) {
+      /* A live game opens on live numbers only. The Smart SGP picks use
+         pre-game logs, so they sit behind a button the reader can tap. */
+      var smartOpen = !!s.smartOpen;
+      smartHtml = '<div class="em-pre-smart">' +
+        '<button type="button" class="em-pre-smart-btn' + (smartOpen ? ' on' : '') + '" data-action="em-smart-toggle" aria-expanded="' +
+          (smartOpen ? 'true' : 'false') + '" aria-controls="emPreSmartBody">' +
+          '<span class="em-pre-smart-k">PRE-GAME SMART SGP</span>' +
+          '<span class="em-pre-smart-t">' + (smartOpen ? 'HIDE LEGS &amp; ODDS ▴' : 'VIEW LEGS &amp; ODDS ▾') + '</span>' +
+        '</button>' +
+        (smartOpen ? '<div id="emPreSmartBody">' + smartHtml + '</div>' : '') +
+      '</div>';
+    }
+    return '<div class="em-wrap em-match-wrap">' + emHeaderHTML(s) + smartHtml +
       '<div class="card em-match-teams"><div class="em-card-head"><div><b>TEAM HUBS</b>' +
       '<span class="em-sub">Both teams · spread, team total and moneyline angles</span></div></div>' +
       emMatchupCardsHTML(s) + '</div>' +
@@ -14148,7 +14228,8 @@
     var same = keepScroll && sheetEl.__sig === html;
     if (!same) {
       sheetEl.__sig = html;
-      sheetEl.innerHTML = html;
+      if (sheetEl.children.length) morphHtml(sheetEl, html);
+      else sheetEl.innerHTML = html;
     }
     sheetTransitionHistory(state.sheet);
     state.sheetActive = state.sheet;
@@ -16431,8 +16512,11 @@
     render();
     if (id) {
       var el = document.getElementById(id);
-      if (el) {
-        el.focus();
+      /* The morph keeps the same focused node in place. Refocusing it on every
+         poll makes a phone scroll or open the keyboard again, so only touch
+         focus when the node was actually replaced, and never scroll to it. */
+      if (el && el !== active) {
+        try { el.focus({ preventScroll: true }); } catch (e) { try { el.focus(); } catch (e2) {} }
         try {
           if (pos != null) {
             var end = posEnd != null ? posEnd : pos;
@@ -17875,6 +17959,13 @@
         refreshAddSheets();
         break;
       }
+      case 'em-smart-toggle': {
+        var est = state.sheet;
+        if (!est || est.type !== 'entity-market' || est.kind !== 'matchup') break;
+        est.smartOpen = !est.smartOpen;
+        renderEntityMarketSheet(true);
+        break;
+      }
       case 'smart-add': {
         var ssa = state.sheet;
         if (!ssa || ssa.type !== 'entity-market' || !ssa.smart || !ssa.smart.picks) break;
@@ -18422,18 +18513,10 @@
     propSliderApply(s, wrap, Number(e.target.value) || 0);
   });
 
-  /* v135: tap and horizontal swipe on the right-edge slip handle. The rail
-     opens on a left swipe when at least one leg is on the slip; an open
-     drawer slides away on a right swipe. Vertical scroll is left free. */
+  /* v135: an open drawer slides away on a right swipe. The rail handles its
+     own tap, vertical drag and left swipe in one pointer binding below. */
   (function initSlipSwipe() {
-    var rail = document.getElementById('slipRail');
     var drawer = document.getElementById('slipDrawer');
-    function swipeOpen() {
-      if (!rail || state.slipDrawer.open || state.slip.legs.length < 1) return;
-      openSlipDrawer();
-      hubTick();
-      renderSlipDrawer();
-    }
     function swipeClose() {
       if (!state.slipDrawer.open) return;
       state.slipDrawer.open = false;
@@ -18470,12 +18553,149 @@
         end(e.clientX, e.clientY);
       }, { passive: true });
     }
-    bindSwipe(rail, function (dx) {
-      if (dx < 0) swipeOpen();
-    });
     bindSwipe(drawer, function (dx) {
       if (dx > 0) swipeClose();
     });
+  })();
+
+  /* v143: drag the side slip rail up or down; it snaps to the top or bottom
+     of the usable screen and keeps that choice for the next visit. */
+  var SLIP_RAIL_POS_KEY = 'dk_slip_rail_pos';
+  function slipRailStoredPos() {
+    try {
+      var v = localStorage.getItem(SLIP_RAIL_POS_KEY);
+      return v === 'top' || v === 'bottom' ? v : '';
+    } catch (e) { return ''; }
+  }
+  function slipRailSavePos(pos) {
+    try { localStorage.setItem(SLIP_RAIL_POS_KEY, pos); } catch (e) {}
+  }
+  function slipRailApplyPos(rail, pos) {
+    rail.classList.toggle('rail-top', pos === 'top');
+    rail.classList.toggle('rail-bottom', pos === 'bottom');
+    rail.classList.remove('dragging');
+    rail.style.removeProperty('top');
+    rail.style.removeProperty('bottom');
+    rail.style.removeProperty('transform');
+  }
+  function slipRailBounds(rail) {
+    var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+    var sheetOpen = !!document.querySelector('.sheet-root.open');
+    var top = 8;
+    if (sheetOpen) {
+      /* The sheet covers the top bar. Start just below its floating back and
+         close buttons so the rail can travel nearly the whole screen. */
+      top = Math.round(vh * 0.08) + 64;
+    } else {
+      var head = document.querySelector('.topbar');
+      if (head && head.getBoundingClientRect) {
+        var hr = head.getBoundingClientRect();
+        if (hr.height > 0 && hr.bottom > 0) top = Math.max(top, hr.bottom + 12);
+      }
+    }
+    var notice = document.getElementById('pwaUpdateNotice');
+    if (notice && !notice.hidden) {
+      var nr = notice.getBoundingClientRect();
+      if (nr.height > 0 && nr.bottom > 0) top = Math.max(top, nr.bottom + 8);
+    }
+    var bottom = sheetOpen ? vh - 14 : vh - 10;
+    if (!sheetOpen) {
+      var tab = document.getElementById('tabbar');
+      if (tab && tab.getBoundingClientRect) {
+        var tr = tab.getBoundingClientRect();
+        if (tr.height > 0 && tr.top > top) bottom = Math.min(bottom, tr.top - 12);
+      }
+    }
+    var h = rail ? (rail.offsetHeight || 96) : 96;
+    if (bottom - h < top) top = Math.max(8, bottom - h);
+    return { top: Math.max(8, top), bottom: Math.min(vh - 8, bottom) };
+  }
+  (function initSlipRailDrag() {
+    var rail = document.getElementById('slipRail');
+    if (!rail) return;
+    var storedPos = slipRailStoredPos();
+    if (storedPos) slipRailApplyPos(rail, storedPos);
+    var drag = { active: false, mode: '', pointerId: null, startX: 0, startY: 0, startTop: 0, height: 0, lastTop: 0, lastX: 0 };
+    var suppressClick = false;
+    function clamp(v, min, max) { return Math.max(min, Math.min(max, v)); }
+    function release(e) {
+      if (!drag.active) return;
+      var mode = drag.mode;
+      var pointerId = drag.pointerId;
+      drag.active = false;
+      drag.mode = '';
+      drag.pointerId = null;
+      if (pointerId != null) { try { rail.releasePointerCapture(pointerId); } catch (err) {} }
+      if (!mode) return;
+      suppressClick = true;
+      window.setTimeout(function () { suppressClick = false; }, 400);
+      if (mode === 'swipe') {
+        if (drag.lastX - drag.startX <= -44 && !state.slipDrawer.open && state.slip.legs.length >= 1) {
+          openSlipDrawer();
+          hubTick();
+          renderSlipDrawer();
+        }
+        return;
+      }
+      var b = slipRailBounds(rail);
+      var maxTop = Math.max(b.top, b.bottom - drag.height);
+      var mid = b.top + (maxTop - b.top) / 2;
+      var pos = drag.lastTop <= mid ? 'top' : 'bottom';
+      slipRailApplyPos(rail, pos);
+      slipRailSavePos(pos);
+    }
+    rail.addEventListener('pointerdown', function (e) {
+      if (state.slipDrawer && state.slipDrawer.open) return;
+      if (e.button != null && e.button !== 0) return;
+      var r = rail.getBoundingClientRect();
+      drag.active = true;
+      drag.mode = '';
+      drag.pointerId = e.pointerId;
+      drag.startX = e.clientX;
+      drag.startY = e.clientY;
+      drag.startTop = r.top;
+      drag.height = r.height;
+      drag.lastTop = r.top;
+      drag.lastX = e.clientX;
+    });
+    rail.addEventListener('pointermove', function (e) {
+      if (!drag.active || e.pointerId !== drag.pointerId) return;
+      var dx = e.clientX - drag.startX;
+      var dy = e.clientY - drag.startY;
+      drag.lastX = e.clientX;
+      if (!drag.mode) {
+        if (Math.abs(dy) >= 8 && Math.abs(dy) > Math.abs(dx)) {
+          drag.mode = 'drag';
+          rail.classList.add('dragging');
+          try { rail.setPointerCapture(e.pointerId); } catch (err) {}
+        } else if (Math.abs(dx) >= 10 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+          drag.mode = 'swipe';
+          try { rail.setPointerCapture(e.pointerId); } catch (err) {}
+        } else {
+          return;
+        }
+      }
+      if (drag.mode === 'swipe') {
+        if (e.cancelable) e.preventDefault();
+        return;
+      }
+      var b = slipRailBounds(rail);
+      var maxTop = Math.max(b.top, b.bottom - drag.height);
+      var top = clamp(drag.startTop + dy, b.top, maxTop);
+      drag.lastTop = top;
+      rail.style.top = top + 'px';
+      rail.style.bottom = 'auto';
+      rail.style.transform = 'translate3d(0,0,0)';
+      if (e.cancelable) e.preventDefault();
+    });
+    rail.addEventListener('pointerup', release);
+    rail.addEventListener('pointercancel', release);
+    rail.addEventListener('click', function (e) {
+      if (!suppressClick) return;
+      suppressClick = false;
+      e.preventDefault();
+      e.stopPropagation();
+    }, true);
   })();
 
   window.addEventListener('popstate', function () {
@@ -18710,6 +18930,7 @@
     'em-side': 1,
     'em-situ': 1,
     'em-smart-open': 1,
+    'em-smart-toggle': 1,
     'em-stat': 1,
     'em-step': 1,
     'em-step-reset': 1,
@@ -18985,14 +19206,224 @@
     return report;
   };
 
-  /* The launch splash holds still for a moment, then hides itself in CSS.
-     This only takes the node out of the document once its fade has ended. */
+  /* The launch splash holds still for a moment, then hides itself. Freeze
+     the CSS clock at once, then start it after the first real painted frame
+     so slow script parsing or a service-worker reload can never eat the
+     hold time and make the splash flash past. */
   var splashEl = document.getElementById('splash');
   if (splashEl) {
-    window.setTimeout(function () {
-      if (splashEl.parentNode) splashEl.parentNode.removeChild(splashEl);
-    }, 2400);
+    splashEl.classList.add('splash-hold');
+    var splashStarted = false;
+    var runSplash = function () {
+      if (splashStarted || !splashEl.parentNode) return;
+      /* A hidden tab or preview frame does not paint. Wait until it is seen
+         so the splash cannot run and finish before the reader looks at it. */
+      if (document.visibilityState === 'hidden') return;
+      splashStarted = true;
+      splashEl.classList.remove('splash-hold');
+      splashEl.classList.add('splash-go');
+      var reduced = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+      window.setTimeout(function () {
+        if (splashEl.parentNode) splashEl.parentNode.removeChild(splashEl);
+      }, reduced ? 2000 : 2600);
+    };
+    var splashRaf = window.requestAnimationFrame || function (fn) { return window.setTimeout(fn, 16); };
+    splashRaf(function () { splashRaf(runSplash); });
+    /* A background tab does not paint frames. Start anyway so the splash is
+       gone by the time the reader looks at the app. */
+    window.setTimeout(runSplash, 700);
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible') splashRaf(function () { splashRaf(runSplash); });
+    });
   }
+
+  /* Keep the page at its real size: no pinch zoom can leave the UI magnified,
+     soft and panning too fast. touch-action above handles double taps; these
+     listeners cover iOS Safari's gesture events and multi-touch pinch. */
+  function blockZoom(e) {
+    if (e.cancelable) e.preventDefault();
+  }
+  document.addEventListener('gesturestart', blockZoom, { passive: false });
+  document.addEventListener('gesturechange', blockZoom, { passive: false });
+  document.addEventListener('gestureend', blockZoom, { passive: false });
+  document.addEventListener('touchstart', function (e) {
+    if (e.touches && e.touches.length > 1 && e.cancelable) e.preventDefault();
+  }, { passive: false });
+  document.addEventListener('touchmove', function (e) {
+    if (e.touches && e.touches.length > 1 && e.cancelable) e.preventDefault();
+  }, { passive: false });
+
+  /* iPhone Safari and a home-screen PWA can drop the mobile viewport after
+     the phone sleeps, the app is backgrounded or the screen rotates (WebKit
+     bug 262207). WebKit then lays the page out at the ~980px desktop width
+     and scales it down to fit the phone: text looks pixelated and one swipe
+     scrolls several screens. A pinch or page zoom below 100% looks the same.
+     Track the real screen width and the visual zoom, and repair any drift:
+     first toggle the viewport tag so WebKit lays the page out again at device
+     size, then as a last resort do one throttled full reload (which also
+     resets a stuck pinch zoom). Never react to height changes: on iPhone
+     Safari documentElement.clientHeight stays at the toolbar-open height
+     while window.innerHeight grows by ~60px when the toolbar hides, so a
+     height check would misfire on every scroll. */
+  (function guardPhoneViewport() {
+    var meta = document.querySelector('meta[name="viewport"]');
+    if (!meta) return;
+    var ua = navigator.userAgent || '';
+    var plat = navigator.platform || '';
+    var sw = Number(window.screen && window.screen.width) || 0;
+    var sh = Number(window.screen && window.screen.height) || 0;
+    var sMin = Math.min(sw, sh), sMax = Math.max(sw, sh);
+    var isPhone = /iPhone|iPod/.test(ua) || /iPhone|iPod/.test(plat) ||
+      (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1 && sMin <= 500);
+    var coarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+    if (!isPhone && !(coarse && sMin && sMin <= 500 && sMax <= 1024)) return;
+    var BASE = meta.getAttribute('content') || 'width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover';
+    /* Drop both maximum-scale and viewport-fit for one layout pass. WebKit
+       queues a fresh device-width layout when viewport-fit changes; putting
+       it back restores the full-bleed safe-area layout. */
+    var FLAT = 'width=device-width, initial-scale=1';
+    var repairing = false, tries = 0, timer = 0, checkTimer = 0, okTimer = 0, cooldownUntil = 0, healthyW = 0;
+
+    function layoutW() {
+      return Math.round(window.innerWidth || document.documentElement.clientWidth || 0);
+    }
+    function zoomScale() {
+      var vv = window.visualViewport;
+      return vv && typeof vv.scale === 'number' ? vv.scale : 1;
+    }
+    function expectedW() {
+      var w = layoutW();
+      var ih = Number(window.innerHeight) || 0;
+      /* Portrait uses the short screen side, landscape the long one. A spike
+         well past that is WebKit's 980px desktop fallback. Legitimately
+         narrower layouts (split view, display zoom) are never flagged. */
+      if (sMin && sMax) return w <= ih ? sMin : sMax;
+      return healthyW || 0;
+    }
+    function widthBad() {
+      var w = layoutW();
+      if (!w) return false;
+      var cap = Math.max(expectedW(), healthyW);
+      return !!(cap && w > cap + 10);
+    }
+    function zoomBad() {
+      return Math.abs(zoomScale() - 1) > 0.02;
+    }
+    function drift() {
+      return widthBad() || zoomBad();
+    }
+    function markHealthy() {
+      healthyW = layoutW();
+      tries = 0;
+      if (okTimer) return;
+      /* After a few healthy seconds the next incident may reload again. */
+      okTimer = window.setTimeout(function () {
+        okTimer = 0;
+        if (drift()) return;
+        try {
+          sessionStorage.removeItem('dk_vp_reload');
+          sessionStorage.removeItem('dk_vp_reloads');
+        } catch (e) {}
+      }, 3500);
+    }
+    function reloadOnce() {
+      /* Pause repairs for a while even when the reload is skipped, so a
+         focused field or a throttle cannot leave the meta toggling fast. */
+      cooldownUntil = Date.now() + 15000;
+      try {
+        var last = Number(sessionStorage.getItem('dk_vp_reload') || 0);
+        var count = Number(sessionStorage.getItem('dk_vp_reloads') || 0);
+        if (last && Date.now() - last < 30000) return;
+        if (count >= 2 && last && Date.now() - last < 120000) return;
+        var ae = document.activeElement;
+        if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName || '')) return;
+        sessionStorage.setItem('dk_vp_reload', String(Date.now()));
+        sessionStorage.setItem('dk_vp_reloads', String(last && Date.now() - last < 120000 ? count + 1 : 1));
+      } catch (e) { return; }
+      window.location.reload();
+    }
+    function repair() {
+      if (repairing || Date.now() < cooldownUntil) return;
+      if (document.visibilityState === 'hidden') return;
+      repairing = true;
+      tries += 1;
+      window.clearTimeout(timer);
+      meta.setAttribute('content', FLAT);
+      void document.documentElement.offsetWidth;
+      timer = window.setTimeout(function () {
+        meta.setAttribute('content', BASE);
+        void document.documentElement.offsetWidth;
+        repairing = false;
+        window.clearTimeout(timer);
+        timer = window.setTimeout(function () {
+          if (!drift()) { markHealthy(); return; }
+          if (tries < 2) { repair(); return; }
+          /* The viewport meta toggle did not clear it (or the reader pinched
+             below 100%). A full reload is the last resort: it reads the
+             viewport fresh and resets zoom. Throttled so it cannot loop. */
+          reloadOnce();
+        }, 240);
+      }, 80);
+    }
+    function check() {
+      if (document.visibilityState === 'hidden' || repairing) return;
+      if (drift()) repair();
+      else markHealthy();
+    }
+    function scheduleCheck(delay) {
+      window.clearTimeout(checkTimer);
+      checkTimer = window.setTimeout(check, delay || 90);
+    }
+    if (!widthBad()) healthyW = layoutW();
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible') {
+        scheduleCheck(90);
+        window.setTimeout(check, 700);
+      }
+    });
+    window.addEventListener('pageshow', function () {
+      scheduleCheck(90);
+      window.setTimeout(check, 700);
+    });
+    window.addEventListener('focus', function () {
+      scheduleCheck(140);
+      window.setTimeout(check, 650);
+    });
+    window.addEventListener('orientationchange', function () {
+      scheduleCheck(380);
+      window.setTimeout(check, 1100);
+    });
+    window.addEventListener('resize', function () { if (!repairing) scheduleCheck(140); });
+    window.addEventListener('gestureend', function () { scheduleCheck(140); });
+    document.addEventListener('touchend', function () {
+      if (zoomBad()) scheduleCheck(200);
+    }, { passive: true });
+    document.addEventListener('focusin', function () {
+      window.setTimeout(check, 260);
+      window.setTimeout(check, 900);
+    }, true);
+    document.addEventListener('focusout', function () {
+      window.setTimeout(check, 260);
+      window.setTimeout(check, 900);
+    }, true);
+    if (window.visualViewport && window.visualViewport.addEventListener) {
+      /* Pinch zoom and input-focus zoom fire visualViewport resize, not window
+         resize, so listen there too. */
+      window.visualViewport.addEventListener('resize', function () {
+        if (!repairing) scheduleCheck(180);
+      });
+      window.visualViewport.addEventListener('scroll', function () {
+        if (!repairing && zoomBad()) scheduleCheck(180);
+      });
+    }
+    /* Slow watchdog: even if iOS swallows an event, drift is caught within a
+       second and healed. It only reads numbers, so it costs almost nothing. */
+    window.setInterval(function () {
+      if (document.visibilityState === 'visible') check();
+    }, 1500);
+    scheduleCheck(120);
+    window.setTimeout(check, 900);
+  })();
 
   /* Keep the right-edge slip rail clear of the PWA update banner and give
      the Today league chip bar a safe right gutter for the rail handle. */

@@ -28,14 +28,30 @@
   var hadController = !!navigator.serviceWorker.controller;
   var updateActivatedElsewhere = false;
 
+  var retryTimer = 0;
   function showUpdateBar() {
     updateActivatedElsewhere = true;
     updateNotice.hidden = false;
+    /* The reader can close the sheet or drawer at any time: keep trying so
+       the release applies by itself as soon as nothing is in progress. */
+    if (retryTimer) return;
+    retryTimer = window.setInterval(function () {
+      if (applyingUpdate) {
+        window.clearInterval(retryTimer);
+        retryTimer = 0;
+        return;
+      }
+      if (hasDraft()) return;
+      window.clearInterval(retryTimer);
+      retryTimer = 0;
+      applyUpdate();
+    }, 4000);
   }
 
   /* Reload only when the reader is not in the middle of something: no open
-     sheet or bet slip drawer, no focused field, no typed text and no legs on
-     the slip. An update never throws away work in progress. */
+     sheet or bet slip drawer and no focused or filled field. An active slip
+     is saved in localStorage and restored after the reload, so legs on the
+     slip must never hold a release back (that left phones on old shells). */
   function hasDraft() {
     if (document.visibilityState !== 'visible') return true;
     var active = document.activeElement;
@@ -45,8 +61,6 @@
     if (sheet && sheet.classList.contains('open')) return true;
     var drawer = document.getElementById('slipDrawerRoot');
     if (drawer && drawer.classList.contains('open')) return true;
-    var count = document.getElementById('slipRailCount');
-    if (count && count.textContent.replace(/\s+/g, '') !== '0') return true;
     var fields = document.querySelectorAll('input, textarea');
     for (var i = 0; i < fields.length; i++) {
       var f = fields[i];

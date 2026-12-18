@@ -413,10 +413,155 @@ function tail(id) {
   throw bad(404, 'slip not found');
 }
 
+/* DraftKings social post links render the bet legs in the page itself. The
+   book blocks direct server requests, so the public reader endpoint supplies
+   the page text; the legs are then normalised and handled by the local slip
+   converter like any other pasted slip. */
+const DK_SOCIAL_CACHE = new Map();
+const DK_SOCIAL_TTL = 5 * 60 * 1000;
+
+function dkSocialLink(value) {
+  const raw = String(value == null ? '' : value).trim();
+  if (!raw || !/^https?:\/\//i.test(raw)) return null;
+  let url;
+  try {
+    url = new URL(raw);
+  } catch (e) {
+    return null;
+  }
+  const host = url.hostname.toLowerCase();
+  if (!/(^|\.)draftkings\.com$/i.test(host)) return null;
+  const m = url.pathname.match(/^\/social\/post\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/?$/i);
+  if (!m) return null;
+  return 'https://sportsbook.draftkings.com/social/post/' + m[1].toLowerCase() + '?slipAdd';
+}
+
+function extractDkSocialSlip(markdown) {
+  const lines = String(markdown || '').split(/\r?\n/).map(function (line) {
+    return line
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/^\s*(?:[*•-]\s+)+/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }).filter(Boolean);
+  const betAt = lines.findIndex(function (line) { return /^Bet Details$/i.test(line); });
+  if (betAt < 0) return [];
+
+  function isStop(line) {
+    return /People Placed This Bet/i.test(line) ||
+      /^(?:Odds are subject to change|Login or Register to respond|GAMBLING PROBLEM|BET SLIP)/i.test(line);
+  }
+  let endAt = lines.length;
+  for (let i = betAt + 1; i < lines.length; i++) {
+    if (isStop(lines[i])) { endAt = i; break; }
+  }
+  let picksAt = -1;
+  for (let i = betAt + 1; i < endAt; i++) {
+    if (/^\d+\s+Picks?$/i.test(lines[i])) { picksAt = i; break; }
+  }
+  if (picksAt < 0) picksAt = betAt;
+
+  function isSkip(line) {
+    if (/^(?:Wager:|Paid:|\$[\d,.]+|\d+%\s+PROFIT BOOST|Final(?:\/(?:OT|SO))?|Open|Won|Lost|Pending|Settled|Live|Canceled|Postponed|Delayed|Void|Avatar)$/i.test(line)) return true;
+    if (/^(?:Today|Tomorrow|Yesterday|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2})\b/i.test(line)) return true;
+    if (/\b\d{1,2}:\d{2}\s*(?:AM|PM)\b/i.test(line)) return true;
+    if (/^[+-]\d{3,5}$/.test(line)) return true;
+    if (/^[A-Za-z]{1,2}$/.test(line)) return true;
+    return false;
+  }
+
+  function gameLine(line) {
+    if (!/\s@\s/.test(line)) return '';
+    if (/\b(?:over|under|moneyline|points|rebounds|assists|yards|receptions|strikeouts|outs)\b/i.test(line)) return '';
+    if (line.length > 90) return '';
+    const m = line.match(/^(.+?)\s+@\s+(.+)$/);
+    if (!m) return '';
+    function stripScore(part) { return part.trim().replace(/\s+\d{1,3}$/, '').trim(); }
+    const away = stripScore(m[1]);
+    const home = stripScore(m[2]);
+    if (!/[A-Za-z]{2,}/.test(away) || !/[A-Za-z]{2,}/.test(home)) return '';
+    return away + ' @ ' + home;
+  }
+
+  function legText(top, sub, game) {
+    let text = '';
+    if (/^\d+(?:\.\d+)?\+$/.test(top)) {
+      text = top + ' ' + sub;
+    } else if (/^(?:over|under)\s+\d/i.test(top)) {
+      if (/team\s+total/i.test(sub)) text = top + ' ' + sub;
+      else if (/total/i.test(sub)) text = top;
+      else text = top + ' ' + sub;
+    } else if (/\b(?:moneyline|ml)\b/i.test(sub)) {
+      text = top + ' Moneyline';
+    } else if (/spread/i.test(sub)) {
+      text = top;
+    } else {
+      text = top + ' ' + sub;
+    }
+    if (game) text += ' (' + game + ')';
+    return text;
+  }
+
+  const out = [];
+  let game = '';
+  let tokens = [];
+  function flush() {
+    for (let i = 0; i + 1 < tokens.length; i += 2) out.push(legText(tokens[i], tokens[i + 1], game));
+    tokens = [];
+  }
+  for (let i = picksAt + 1; i < endAt; i++) {
+    const line = lines[i];
+    if (isStop(line)) break;
+    const nextGame = gameLine(line);
+    if (nextGame) { flush(); game = nextGame; continue; }
+    if (!game || isSkip(line)) continue;
+    tokens.push(line);
+  }
+  flush();
+  return out;
+}
+
+async function resolveLink(payload) {
+  const rawUrl = String(payload && payload.url || '').trim();
+  const linkUrl = dkSocialLink(rawUrl);
+  if (!linkUrl) {
+    if (/draftkings\.com/i.test(rawUrl)) throw bad(400, 'That DraftKings link is not a social post link. Copy the legs from the slip and paste them here.');
+    throw bad(400, 'This share link does not include readable leg text. Copy the legs from the slip and paste them here.');
+  }
+  const now = Date.now();
+  const cached = DK_SOCIAL_CACHE.get(linkUrl);
+  if (cached && now - cached.at < DK_SOCIAL_TTL) return cached.data;
+  let res;
+  try {
+    res = await fetch('https://r.jina.ai/' + linkUrl, {
+      headers: {
+        'accept': 'text/plain',
+        'user-agent': 'DegenKings/1.0 (public slip link reader)'
+      },
+      signal: AbortSignal.timeout(18000)
+    });
+  } catch (e) {
+    throw bad(502, 'Could not open that DraftKings link right now. Try again, or paste the legs as text.');
+  }
+  if (!res.ok) {
+    if (res.status === 429) throw bad(502, 'The link reader is busy right now. Wait a few seconds and try again, or paste the legs as text.');
+    if (res.status === 404) throw bad(400, 'That DraftKings post was not found. Copy the legs from the slip and paste them here.');
+    throw bad(502, 'Could not open that DraftKings link right now. Try again, or paste the legs as text.');
+  }
+  const lines = extractDkSocialSlip(await res.text());
+  if (!lines.length) throw bad(400, 'That DraftKings post has no readable bet details. It may be private or removed. Copy the legs from the slip and paste them here.');
+  const data = { url: linkUrl, text: lines.join('\n'), count: lines.length };
+  DK_SOCIAL_CACHE.set(linkUrl, { at: now, data: data });
+  if (DK_SOCIAL_CACHE.size > 60) DK_SOCIAL_CACHE.delete(DK_SOCIAL_CACHE.keys().next().value);
+  return data;
+}
+
 module.exports = {
   list: list,
   preview: preview,
   create: create,
   tail: tail,
-  parseSlip: parseSlip
+  parseSlip: parseSlip,
+  resolveLink: resolveLink
 };

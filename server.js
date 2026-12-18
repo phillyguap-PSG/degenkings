@@ -5718,6 +5718,10 @@ const server = http.createServer(async function (req, res) {
         send(req, res, 200, slipsStore.preview(body));
         return;
       }
+      if (pathname === '/api/slips/resolve') {
+        send(req, res, 200, await slipsStore.resolveLink(body));
+        return;
+      }
       if (pathname === '/api/slips/tail') {
         send(req, res, 200, slipsStore.tail(body.id));
         return;
