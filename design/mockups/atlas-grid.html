@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Atlas Grid — DegenKings mockup</title>
+<style>
+:root{--bg:#0A0C10;--tile:#12161D;--line:#2A3140;--txt:#F2F4F7;--muted:#9AA3B2;--blue:#5B8CFF;--green:#3DDC97;--lo:#1B3A4B;--mid:#3D7A8C;--hi:#F0C14A;--alert:#FF6B4A}
+*{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+.banner{background:#141820;color:var(--hi);padding:8px 14px;font-size:11px;font-weight:800;letter-spacing:.08em;text-align:center}
+.top{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-bottom:1px solid var(--line)}
+.brand{font-weight:800;letter-spacing:.14em}.brand em{font-style:normal;color:var(--blue)}
+.atlas{display:flex;gap:8px;overflow:auto;padding:10px 14px;border-bottom:1px solid var(--line)}
+.atlas a{flex:0 0 auto;min-width:72px;padding:8px;border:1px solid var(--line);border-radius:10px;background:var(--tile);color:var(--muted);text-decoration:none;font-size:11px;font-weight:800;text-align:center}
+.atlas a.on{border-color:var(--blue);color:var(--txt)}
+.main{padding:14px 14px 84px}
+h1{margin:4px 0 8px;font-size:24px}p{color:var(--muted);margin:0 0 12px}
+.mosaic{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.lg{background:var(--tile);border:1px solid var(--line);border-radius:12px;padding:10px}
+.lg h2{margin:0 0 8px;font-size:12px;letter-spacing:.1em}
+.mini{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
+.mini i,.cal i,.waf i{display:block;aspect-ratio:1;border-radius:6px;background:var(--lo)}
+.mini i.live,.cal i.w,.waf i.on{background:var(--green)}
+.mini i.fin{background:var(--mid)}
+.mini i.hot{background:var(--hi)}
+.split{display:grid;gap:8px}
+.pane{background:var(--tile);border:1px solid var(--line);border-radius:12px;padding:10px}
+.lbl{color:var(--muted);font-size:11px;font-weight:800;letter-spacing:.08em}
+.inj{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.inj div{padding:8px;border-radius:8px;background:#0e1218;text-align:center}
+.inj b{display:block;font-size:20px}
+.waf,.cal,.corr{display:grid;gap:4px}
+.waf{grid-template-columns:repeat(5,36px);justify-content:start}
+.waf i{width:36px;height:36px}
+.cal{grid-template-columns:repeat(7,1fr)}
+.corr{grid-template-columns:repeat(5,44px);justify-content:start}
+.corr div{width:44px;height:44px;border-radius:6px;display:grid;place-items:center;font-size:10px;font-weight:800}
+.tabs{position:fixed;left:0;right:0;bottom:0;display:grid;grid-template-columns:repeat(5,1fr);background:#0c0f14;border-top:1px solid var(--line);padding:8px 4px 12px}
+.tabs a{text-align:center;color:var(--muted);text-decoration:none;font-size:10px;font-weight:800}
+.tabs a.on{color:var(--blue)}
+.back{color:var(--blue);text-decoration:none;font-weight:800;font-size:12px}
+@media(min-width:900px){
+  .main{padding:18px 22px 28px}
+  .mosaic{grid-template-columns:repeat(4,1fr)}
+  .split{grid-template-columns:220px 1fr 240px}
+  .tabs{display:none}
+  h1{font-size:30px}
+}
+</style>
+</head>
+<body>
+<div class="banner">SAMPLE MOCKUP · ATLAS GRID · mosaic tiles use labeled sample data, not live quotes</div>
+<header class="top"><div class="brand">DEGEN<em>KINGS</em> · ATLAS</div><div class="lbl">SAMPLE</div></header>
+<nav class="atlas">
+  <a class="on" href="?view=home">ALL</a><a href="?view=home">NBA</a><a href="?view=home">NFL</a><a href="?view=home">NHL</a>
+  <a href="?view=home">MLB</a><a href="?view=home">SOC</a><a href="?view=home">UFC</a><a href="?view=home">CFB</a><a href="?view=home">CBB</a>
+</nav>
+<main class="main" id="home">
+  <div class="lbl">LEAGUE ATLAS · SAMPLE DAY</div>
+  <h1>Every slate as a map</h1>
+  <p>Each league tile is a mini heatmap of today’s games. Live cells glow green, finals sit mid-tone, upcoming stay empty wells.</p>
+  <div class="mosaic">
+    <article class="lg"><h2>NBA · 6</h2><div class="mini"><i class="live"></i><i></i><i class="fin"></i><i></i><i class="hot"></i><i class="fin"></i><i></i><i class="live"></i></div></article>
+    <article class="lg"><h2>NFL · 4</h2><div class="mini"><i></i><i class="fin"></i><i></i><i class="fin"></i><i class="hot"></i><i></i><i></i><i class="fin"></i></div></article>
+    <article class="lg"><h2>NHL · 5</h2><div class="mini"><i class="live"></i><i class="live"></i><i></i><i class="fin"></i><i></i><i class="fin"></i><i class="hot"></i><i></i></div></article>
+    <article class="lg"><h2>MLB · 3</h2><div class="mini"><i></i><i></i><i class="fin"></i><i></i><i class="fin"></i><i></i><i></i><i></i></div></article>
+    <article class="lg"><h2>SOC · 2</h2><div class="mini"><i class="fin"></i><i></i><i></i><i class="fin"></i></div></article>
+    <article class="lg"><h2>UFC · 1</h2><div class="mini"><i></i><i class="hot"></i><i></i><i></i></div></article>
+    <article class="lg"><h2>CFB · 8</h2><div class="mini"><i class="live"></i><i class="fin"></i><i class="fin"></i><i></i><i></i><i class="hot"></i><i class="fin"></i><i></i></div></article>
+    <article class="lg"><h2>CBB · 7</h2><div class="mini"><i class="live"></i><i></i><i class="fin"></i><i class="fin"></i><i></i><i></i><i class="hot"></i><i class="fin"></i></div></article>
+  </div>
+</main>
+<main class="main" id="deep" hidden>
+  <a class="back" href="?view=home">← ATLAS</a>
+  <div class="lbl" style="margin-top:8px">MATCHUP CANVAS · SAMPLE · LAL @ DEN</div>
+  <h1>Deep dive mosaic</h1>
+  <div class="split">
+    <section class="pane">
+      <div class="lbl">LAL INJURY MOSAIC</div>
+      <div class="inj" style="margin-top:8px">
+        <div><span class="lbl">OUT</span><b style="color:var(--alert)">3</b></div>
+        <div><span class="lbl">GTD</span><b style="color:var(--hi)">2</b></div>
+        <div><span class="lbl">IN</span><b style="color:var(--green)">10</b></div>
+      </div>
+      <div class="lbl" style="margin-top:12px">DEPTH HEAT</div>
+      <div class="mini" style="margin-top:6px"><i class="hot"></i><i class="live"></i><i class="fin"></i><i></i><i class="live"></i><i></i><i class="fin"></i><i class="hot"></i></div>
+      <p style="margin-top:8px">Sample roster depth by position. Starters occupy the first row.</p>
+    </section>
+    <section class="pane">
+      <div class="lbl">HIT-RATE WAFFLE · SAMPLE L10</div>
+      <div class="waf" style="margin:8px 0"><i class="on"></i><i class="on"></i><i></i><i class="on"></i><i class="on"></i><i></i><i class="on"></i><i class="on"></i><i></i><i class="on"></i></div>
+      <div class="lbl">CORRELATION MATRIX</div>
+      <div class="corr" style="margin-top:8px">
+        <div></div><div class="lbl">PTS</div><div class="lbl">REB</div><div class="lbl">AST</div><div class="lbl">MIN</div>
+        <div class="lbl">PTS</div><div style="background:#3D7A8C">1.0</div><div style="background:#1B3A4B">.4</div><div style="background:#3D7A8C">.6</div><div style="background:#F0C14A;color:#111">.7</div>
+        <div class="lbl">REB</div><div style="background:#1B3A4B">.4</div><div style="background:#3D7A8C">1.0</div><div style="background:#1B3A4B">-.1</div><div style="background:#3D7A8C">.5</div>
+        <div class="lbl">AST</div><div style="background:#3D7A8C">.6</div><div style="background:#1B3A4B">-.1</div><div style="background:#3D7A8C">1.0</div><div style="background:#1B3A4B">.3</div>
+        <div class="lbl">MIN</div><div style="background:#F0C14A;color:#111">.7</div><div style="background:#3D7A8C">.5</div><div style="background:#1B3A4B">.3</div><div style="background:#3D7A8C">1.0</div>
+      </div>
+      <div class="lbl" style="margin-top:12px">TEAMMATE DELTA · SAMPLE</div>
+      <p>LeBron PTS with Davis in box 27.8 · without 23.1 · delta +4.7 · DERIVED SAMPLE</p>
+    </section>
+    <section class="pane">
+      <div class="lbl">DEN INJURY MOSAIC</div>
+      <div class="inj" style="margin-top:8px">
+        <div><span class="lbl">OUT</span><b style="color:var(--alert)">2</b></div>
+        <div><span class="lbl">GTD</span><b style="color:var(--hi)">1</b></div>
+        <div><span class="lbl">IN</span><b style="color:var(--green)">12</b></div>
+      </div>
+      <div class="lbl" style="margin-top:12px">SEASON CALENDAR</div>
+      <div class="cal" style="margin-top:6px">
+        <i class="w"></i><i></i><i class="w"></i><i class="w"></i><i></i><i class="w"></i><i></i>
+        <i class="w"></i><i class="w"></i><i></i><i class="w"></i><i class="w"></i><i></i><i class="w"></i>
+      </div>
+      <p style="margin-top:8px">Calendar cells stand in for clickable schedule games from <code>/api/team</code>.</p>
+    </section>
+  </div>
+</main>
+<nav class="tabs">
+  <a class="on" href="?view=home">ATLAS</a>
+  <a href="?view=deep">RESEARCH</a>
+  <a href="?view=deep">MAP</a>
+  <a href="?view=home">TEAMS</a>
+  <a href="?view=home">ALERTS</a>
+</nav>
+<script>
+var deep = /view=deep/.test(location.search);
+document.getElementById('home').hidden = deep;
+document.getElementById('deep').hidden = !deep;
+if (deep) document.querySelectorAll('.tabs a').forEach(function (a) { a.classList.toggle('on', a.textContent === 'MAP'); });
+</script>
+</body>
+</html>

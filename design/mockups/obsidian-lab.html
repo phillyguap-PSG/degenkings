@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Obsidian Lab — DegenKings mockup</title>
+<style>
+:root{--bg:#07090E;--panel:#10151E;--well:#161D29;--line:#243044;--txt:#E7EEF6;--muted:#8B9BB0;--ice:#7EE0D6;--copper:#D4A574;--iris:#9B8CFF;--mint:#6FDBA0;--rose:#E36B7A;--amber:#E8B86D}
+*{box-sizing:border-box}html,body{margin:0;background:radial-gradient(800px 400px at 10% -10%,rgba(126,224,214,.1),transparent 60%),var(--bg);color:var(--txt);font:14px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+.banner{background:#1a140c;color:var(--copper);padding:8px 14px;font-size:11px;font-weight:800;letter-spacing:.08em;text-align:center}
+.app{min-height:100vh;display:flex;flex-direction:column}
+.top{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-bottom:1px solid var(--line);background:#0C1017}
+.brand{font-weight:800;letter-spacing:.16em;font-size:13px}.brand em{font-style:normal;color:var(--ice)}
+.tick{display:flex;gap:8px;overflow:auto;padding:8px 14px;border-bottom:1px solid var(--line);background:#0C1017}
+.tick span{flex:0 0 auto;padding:6px 10px;border:1px solid var(--line);border-radius:999px;font-size:12px;color:var(--muted)}
+.tick b{color:var(--txt)}
+.rail{display:none}
+.main{padding:14px 14px 84px}
+.hero-k{color:var(--copper);font-size:11px;font-weight:800;letter-spacing:.16em}
+h1{margin:4px 0 6px;font-size:26px}p.lead{margin:0 0 12px;color:var(--muted)}
+.kpis,.cards,.gauges,.roster,.heat,.splits{display:grid;gap:10px}
+.kpis{grid-template-columns:1fr 1fr}.cards{grid-template-columns:1fr}.gauges{grid-template-columns:1fr 1fr}
+.roster{grid-template-columns:1fr 1fr}.heat{grid-template-columns:repeat(5,1fr)}.splits{grid-template-columns:repeat(3,1fr)}
+.card,.kpi,.tile{background:var(--panel);border:1px solid var(--line);border-radius:16px}
+.kpi,.tile{padding:12px}.lbl{color:var(--muted);font-size:11px;font-weight:800;letter-spacing:.08em;text-transform:uppercase}
+.kpi b{display:block;font-size:24px;margin-top:4px}
+.chips{display:flex;gap:8px;overflow:auto;padding:4px 0 12px}
+.chip{flex:0 0 auto;padding:8px 12px;border-radius:999px;border:1px solid var(--line);background:var(--panel);color:var(--muted);font-size:12px;font-weight:700}
+.chip.on{background:var(--ice);color:#06201d;border-color:var(--ice)}
+.game{padding:12px;display:flex;flex-direction:column;gap:8px}
+.row{display:flex;justify-content:space-between;align-items:center}
+.teams{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:8px}
+.side{display:flex;align-items:center;gap:8px}.side.home{justify-content:flex-end}
+.side strong{font-size:22px}
+.wp{height:8px;border-radius:99px;background:var(--well);display:flex;overflow:hidden}
+.wp i{display:block;height:100%}.wp .a{background:var(--copper)}.wp .h{background:var(--ice)}
+.badge{display:inline-flex;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:800}
+.out{background:rgba(227,107,122,.16);color:var(--rose)}.gtd{background:rgba(232,184,109,.16);color:var(--amber)}.in{background:rgba(111,219,160,.16);color:var(--mint)}
+.der{background:rgba(155,140,255,.16);color:var(--iris)}.feed{background:rgba(212,165,116,.16);color:var(--copper)}
+.sec{display:flex;justify-content:space-between;align-items:baseline;margin:16px 0 8px}
+.sec h2{margin:0;font-size:13px;letter-spacing:.12em}
+.gauge{padding:10px;text-align:center}
+.gauge svg{width:88px;height:88px}
+.cell{aspect-ratio:1;border-radius:10px;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:10px;font-weight:800;background:var(--well);color:var(--muted)}
+.cell.w,.cell.hit{background:rgba(111,219,160,.18);color:var(--mint)}.cell.l,.cell.miss{background:rgba(227,107,122,.16);color:var(--rose)}
+.spark{width:100%;height:56px}
+.mx{display:grid;gap:4px}.mx div{aspect-ratio:1;border-radius:8px;display:grid;place-items:center;font-size:10px;font-weight:800}
+.tabs{position:fixed;left:0;right:0;bottom:0;display:grid;grid-template-columns:repeat(5,1fr);background:#0C1017;border-top:1px solid var(--line);padding:8px 4px 12px}
+.tabs a{text-align:center;color:var(--muted);text-decoration:none;font-size:10px;font-weight:800;letter-spacing:.06em}
+.tabs a.on{color:var(--ice)}
+.note{padding:12px;color:var(--muted);font-size:12px}
+.delta{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
+@media(min-width:900px){
+  .app{display:grid;grid-template-columns:196px 1fr;grid-template-rows:auto auto auto 1fr}
+  .banner{grid-column:1/-1}
+  .rail{display:flex;flex-direction:column;gap:6px;grid-row:2/span 3;padding:18px 12px;background:#0C1017;border-right:1px solid var(--line)}
+  .rail a{padding:10px 12px;border-radius:12px;color:var(--muted);text-decoration:none;font-weight:800;font-size:12px}
+  .rail a.on{background:var(--panel);color:var(--ice)}
+  .top,.tick,.main{grid-column:2}
+  .tabs{display:none}
+  .main{padding:20px 24px 32px}
+  .kpis{grid-template-columns:repeat(4,1fr)}
+  .cards{grid-template-columns:repeat(3,1fr)}
+  .gauges{grid-template-columns:repeat(4,1fr)}
+  .roster{grid-template-columns:repeat(5,1fr)}
+  .heat{grid-template-columns:repeat(8,1fr)}
+  h1{font-size:32px}
+}
+</style>
+</head>
+<body>
+<div class="banner">SAMPLE MOCKUP · OBSIDIAN LAB · numbers below are labeled sample, not live quotes</div>
+<div class="app">
+  <header class="top"><div class="brand">DEGEN<em>KINGS</em> · LAB</div><div class="lbl">SAMPLE</div></header>
+  <div class="tick">
+    <span><b>LIVE</b> BOS 3 @ NJ 2</span><span>LAL @ DEN · 8:00</span><span>KC @ BUF · SUN</span><span>POR @ CHA · SAT</span>
+  </div>
+  <nav class="rail">
+    <a class="on" href="?view=home">PULSE</a>
+    <a href="?view=deep">RESEARCH</a>
+    <a href="?view=deep">LAB</a>
+    <a href="?view=home">TEAMS</a>
+    <a href="?view=home">ALERTS</a>
+  </nav>
+  <main class="main" id="home">
+    <div class="hero-k">PULSE · SAMPLE BOARD</div>
+    <h1>Live board, research first</h1>
+    <p class="lead">Score cards, win-share bars, and watchlist KPIs. Sample slate shaped like <code>/api/board</code>.</p>
+    <div class="kpis">
+      <div class="kpi"><div class="lbl">Live</div><b>3</b><div class="lbl">sample</div></div>
+      <div class="kpi"><div class="lbl">Up next</div><b>12</b></div>
+      <div class="kpi"><div class="lbl">Final</div><b>25</b></div>
+      <div class="kpi"><div class="lbl">My teams</div><b style="font-size:16px">KC · DEN · COL</b></div>
+    </div>
+    <div class="chips"><span class="chip on">ALL</span><span class="chip">NBA</span><span class="chip">NFL</span><span class="chip">NHL</span><span class="chip">MLB</span></div>
+    <div class="cards">
+      <article class="card game"><div class="row"><span class="lbl">NHL · LIVE</span><span class="lbl">1st · 8:20</span></div><div class="teams"><div class="side"><b>BOS</b><strong>3</strong></div><span>@</span><div class="side home"><strong>2</strong><b>NJ</b></div></div><div class="wp"><i class="a" style="width:46%"></i><i class="h" style="width:54%"></i></div><div class="lbl">Sample win share · away 46% · home 54%</div></article>
+      <article class="card game"><div class="row"><span class="lbl">NBA · UP NEXT</span><span class="lbl">Sat 8:00</span></div><div class="teams"><div class="side"><b>LAL</b><strong>–</strong></div><span>@</span><div class="side home"><strong>–</strong><b>DEN</b></div></div><div class="lbl">Ball Arena · sample</div></article>
+      <article class="card game"><div class="row"><span class="lbl">NFL · FINAL</span><span class="lbl">FINAL</span></div><div class="teams"><div class="side"><b>SEA</b><strong>20</strong></div><span>@</span><div class="side home"><strong>17</strong><b>PHI</b></div></div><div class="wp"><i class="a" style="width:58%"></i><i class="h" style="width:42%"></i></div></article>
+    </div>
+    <div class="sec"><h2>RESEARCH STRIP</h2><span class="badge der">DERIVED SAMPLE</span></div>
+    <div class="gauges">
+      <div class="card gauge"><svg viewBox="0 0 92 92"><circle cx="46" cy="46" r="34" fill="none" stroke="#243044" stroke-width="8"/><circle cx="46" cy="46" r="34" fill="none" stroke="#7EE0D6" stroke-width="8" stroke-dasharray="150 214" transform="rotate(-90 46 46)"/></svg><div><b>70%</b></div><div class="lbl">Jokic PTS L5</div></div>
+      <div class="card gauge"><svg viewBox="0 0 92 92"><circle cx="46" cy="46" r="34" fill="none" stroke="#243044" stroke-width="8"/><circle cx="46" cy="46" r="34" fill="none" stroke="#D4A574" stroke-width="8" stroke-dasharray="128 214" transform="rotate(-90 46 46)"/></svg><div><b>60%</b></div><div class="lbl">Murray AST L10</div></div>
+    </div>
+  </main>
+  <main class="main" id="deep" hidden>
+    <div class="hero-k">PLAYER DEEP DIVE · SAMPLE</div>
+    <h1>Nikola Jokic · DEN</h1>
+    <p class="lead">Game log shape from <code>/api/player</code>. Hit rates from the props engine. Teammate delta is derived from sample box presence.</p>
+    <div class="card" style="padding:12px">
+      <svg class="spark" viewBox="0 0 240 56"><polyline fill="none" stroke="#7EE0D6" stroke-width="2.4" points="0,40 26,28 52,22 78,30 104,16 130,20 156,12 182,18 208,10 240,14"/></svg>
+      <div class="lbl">Sample PTS by game · oldest to newest</div>
+    </div>
+    <div class="sec"><h2>HIT RATES</h2><span class="badge feed">LOG SAMPLE</span></div>
+    <div class="gauges">
+      <div class="card gauge"><svg viewBox="0 0 92 92"><circle cx="46" cy="46" r="34" fill="none" stroke="#243044" stroke-width="8"/><circle cx="46" cy="46" r="34" fill="none" stroke="#7EE0D6" stroke-width="8" stroke-dasharray="171 214" transform="rotate(-90 46 46)"/></svg><b>80%</b><div class="lbl">PTS 24.5 · 4/5</div></div>
+      <div class="card gauge"><svg viewBox="0 0 92 92"><circle cx="46" cy="46" r="34" fill="none" stroke="#243044" stroke-width="8"/><circle cx="46" cy="46" r="34" fill="none" stroke="#7EE0D6" stroke-width="8" stroke-dasharray="128 214" transform="rotate(-90 46 46)"/></svg><b>60%</b><div class="lbl">REB 11.5 · 6/10</div></div>
+      <div class="card gauge"><b style="font-size:28px">A-</b><div class="lbl">Matchup grade</div></div>
+      <div class="card gauge"><b style="font-size:28px">B+</b><div class="lbl">DvP context</div></div>
+    </div>
+    <div class="sec"><h2>TREND STRIP</h2></div>
+    <div class="heat">
+      <div class="cell hit">H</div><div class="cell hit">H</div><div class="cell miss">M</div><div class="cell hit">H</div><div class="cell hit">H</div>
+      <div class="cell miss">M</div><div class="cell hit">H</div><div class="cell hit">H</div><div class="cell miss">M</div><div class="cell hit">H</div>
+    </div>
+    <div class="sec"><h2>INJURY SPLITS · DEN</h2><span class="badge feed">FEED SAMPLE</span></div>
+    <div class="splits">
+      <div class="kpi"><div class="lbl">OUT</div><b style="color:var(--rose)">2</b></div>
+      <div class="kpi"><div class="lbl">GTD</div><b style="color:var(--amber)">1</b></div>
+      <div class="kpi"><div class="lbl">IN</div><b style="color:var(--mint)">12</b></div>
+    </div>
+    <div class="roster" style="margin-top:10px">
+      <div class="tile"><b>Jamal Murray</b><div class="lbl">G · starter</div><span class="badge in">IN</span></div>
+      <div class="tile"><b>Aaron Gordon</b><div class="lbl">F · starter</div><span class="badge gtd">GTD</span></div>
+      <div class="tile"><b>Peyton Watson</b><div class="lbl">F · bench</div><span class="badge in">IN</span></div>
+      <div class="tile"><b>Vlatko Cancar</b><div class="lbl">F · bench</div><span class="badge out">OUT</span></div>
+    </div>
+    <div class="sec"><h2>TEAMMATE DELTA</h2><span class="badge der">DERIVED SAMPLE</span></div>
+    <div class="delta">
+      <div class="kpi"><div class="lbl">With Murray</div><b>28.4</b><div class="lbl">PTS · 6 g</div></div>
+      <div class="kpi"><div class="lbl">Without</div><b>24.1</b><div class="lbl">PTS · 2 g</div></div>
+      <div class="kpi"><div class="lbl">Delta</div><b>+4.3</b></div>
+    </div>
+    <div class="sec"><h2>CORRELATIONS</h2><span class="badge der">DERIVED SAMPLE</span></div>
+    <div class="card" style="padding:12px">
+      <div class="mx" style="grid-template-columns:repeat(5,1fr)">
+        <div></div><div class="lbl">PTS</div><div class="lbl">REB</div><div class="lbl">AST</div><div class="lbl">MIN</div>
+        <div class="lbl">PTS</div><div style="background:rgba(126,224,214,.7)">1.00</div><div style="background:rgba(126,224,214,.4)">0.42</div><div style="background:rgba(126,224,214,.5)">0.55</div><div style="background:rgba(126,224,214,.6)">0.71</div>
+        <div class="lbl">REB</div><div style="background:rgba(126,224,214,.4)">0.42</div><div style="background:rgba(126,224,214,.7)">1.00</div><div style="background:rgba(227,107,122,.3)">-0.12</div><div style="background:rgba(126,224,214,.45)">0.48</div>
+        <div class="lbl">AST</div><div style="background:rgba(126,224,214,.5)">0.55</div><div style="background:rgba(227,107,122,.3)">-0.12</div><div style="background:rgba(126,224,214,.7)">1.00</div><div style="background:rgba(126,224,214,.4)">0.39</div>
+        <div class="lbl">MIN</div><div style="background:rgba(126,224,214,.6)">0.71</div><div style="background:rgba(126,224,214,.45)">0.48</div><div style="background:rgba(126,224,214,.4)">0.39</div><div style="background:rgba(126,224,214,.7)">1.00</div>
+      </div>
+    </div>
+    <div class="sec"><h2>SEASON HEATMAP</h2><span class="lbl">tap a cell in the real app</span></div>
+    <div class="heat">
+      <div class="cell w">W<br>LAL</div><div class="cell l">L<br>OKC</div><div class="cell w">W<br>MIN</div><div class="cell w">W<br>PHX</div>
+      <div class="cell l">L<br>BOS</div><div class="cell w">W<br>GSW</div><div class="cell w">W<br>SAC</div><div class="cell l">L<br>DAL</div>
+    </div>
+    <div class="card note">Sample only. Real teammate on/off needs box scores from <code>/api/game</code>. Missing season-long injury history stays labeled PLACEHOLDER in a later build.</div>
+  </main>
+  <nav class="tabs">
+    <a class="on" href="?view=home">PULSE</a>
+    <a href="?view=deep">RESEARCH</a>
+    <a href="?view=deep">LAB</a>
+    <a href="?view=home">TEAMS</a>
+    <a href="?view=home">ALERTS</a>
+  </nav>
+</div>
+<script>
+var deep = /view=deep/.test(location.search);
+document.getElementById('home').hidden = deep;
+document.getElementById('deep').hidden = !deep;
+if (deep) {
+  document.querySelectorAll('.tabs a, .rail a').forEach(function (a) { a.classList.toggle('on', a.textContent === 'RESEARCH'); });
+}
+</script>
+</body>
+</html>
