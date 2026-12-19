@@ -84,17 +84,27 @@ function pruneCache() {
 
 function cached(key, ttl, fn, options) {
   const hit = cache.get(key);
-  if (hit && hit.data && Date.now() - hit.at < ttl) return Promise.resolve(hit.data);
+  if (hit && hit.data && Date.now() - hit.at < ttl) {
+    hit.stale = false;
+    hit.source = 'cached';
+    return Promise.resolve(hit.data);
+  }
   if (hit && hit.pending) return hit.pending;
-  const entry = { at: hit ? hit.at : 0, data: hit ? hit.data : null, pending: null };
+  const entry = { at: hit ? hit.at : 0, data: hit ? hit.data : null, pending: null, stale: false, source: 'live' };
   entry.pending = (async function () {
     try {
       const data = await fn();
       entry.at = Date.now();
       entry.data = data;
+      entry.stale = false;
+      entry.source = 'live';
       return data;
     } catch (err) {
-      if (entry.data && !(options && options.noStale)) return entry.data;
+      if (entry.data && !(options && options.noStale)) {
+        entry.stale = true;
+        entry.source = 'fallback';
+        return entry.data;
+      }
       throw err;
     } finally {
       entry.pending = null;
@@ -105,7 +115,87 @@ function cached(key, ttl, fn, options) {
   return entry.pending;
 }
 
+function cacheState(key) {
+  const hit = cache.get(key);
+  if (!hit || !hit.data) return null;
+  return {
+    at: hit.at,
+    ageMs: Date.now() - hit.at,
+    stale: !!hit.stale,
+    source: hit.stale ? 'fallback' : (hit.source || 'cached')
+  };
+}
+
+/* Previous DraftKings snapshots, keyed by league and game. A later board read
+   compares the new quote with this copy and records which way the line moved. */
+const oddsSnapshots = new Map();
+const lastBoards = new Map();
+
+function moveDir(prev, next) {
+  if (prev == null || next == null || Number(prev) === Number(next)) return 0;
+  return Number(next) > Number(prev) ? 1 : -1;
+}
+
+function noteLineMove(ev) {
+  if (!ev || !ev.odds) return;
+  const key = String(ev.league || '') + ':' + String(ev.id || '');
+  const prev = oddsSnapshots.get(key);
+  const snap = {
+    awaySpread: ev.odds.awaySpread,
+    total: ev.odds.total,
+    awayML: ev.odds.awayML,
+    at: Date.now()
+  };
+  const move = {
+    spread: prev ? moveDir(prev.awaySpread, snap.awaySpread) : 0,
+    total: prev ? moveDir(prev.total, snap.total) : 0,
+    ml: prev ? moveDir(prev.awayML, snap.awayML) : 0,
+    at: snap.at,
+    changedAt: prev ? prev.changedAt || null : null,
+    prevSpread: prev ? prev.awaySpread : null,
+    prevTotal: prev ? prev.total : null
+  };
+  if (move.spread || move.total || move.ml) move.changedAt = snap.at;
+  oddsSnapshots.set(key, {
+    awaySpread: snap.awaySpread,
+    total: snap.total,
+    awayML: snap.awayML,
+    at: snap.at,
+    changedAt: move.changedAt
+  });
+  if (oddsSnapshots.size > 800) {
+    const oldest = oddsSnapshots.keys().next();
+    if (!oldest.done) oddsSnapshots.delete(oldest.value);
+  }
+  ev.odds.move = move;
+}
+
+function boardFreshness(byLeague, staleAny) {
+  const ids = Object.keys(byLeague || {});
+  const failed = ids.filter(function (id) {
+    const row = byLeague[id];
+    return row && (row.offset === 'error' || row.offset === 'slow');
+  }).length;
+  let state = 'live';
+  if (staleAny || failed) state = failed && failed === ids.length ? 'fallback' : 'cached';
+  return {
+    state: state,
+    label: state === 'live' ? 'Live' : 'Cached / Fallback',
+    updatedAt: Date.now(),
+    failedLeagues: failed
+  };
+}
+
+const hostBackoff = new Map();
+
+function hostOf(url) {
+  try { return new URL(url).host; } catch (e) { return ''; }
+}
+
 async function fetchOnce(url, timeout) {
+  const host = hostOf(url);
+  const until = host ? (hostBackoff.get(host) || 0) : 0;
+  if (until && Date.now() < until) throw new Error('upstream 429 backoff for ' + url);
   const res = await fetch(url, {
     headers: {
       'user-agent': UA,
@@ -115,6 +205,12 @@ async function fetchOnce(url, timeout) {
     },
     signal: AbortSignal.timeout(timeout || 9000)
   });
+  if (res.status === 429) {
+    const retry = Number(res.headers.get('retry-after'));
+    const wait = Number.isFinite(retry) && retry > 0 ? Math.min(retry * 1000, 60000) : 15000;
+    if (host) hostBackoff.set(host, Date.now() + wait);
+    throw new Error('upstream 429 for ' + url);
+  }
   if (!res.ok) throw new Error('upstream ' + res.status + ' for ' + url);
   const text = await res.text();
   if (text.charAt(0) !== '{' && text.charAt(0) !== '[') throw new Error('upstream returned non-JSON');
@@ -1269,6 +1365,7 @@ async function apiBoard(query) {
     if (e.status && e.status.state === 'final') {
       e.lineResult = lineResult(e.odds, e.away, e.home);
     }
+    noteLineMove(e);
   });
 
   /* Conditions for games played outside. The short budget is deliberate: a
@@ -1318,7 +1415,7 @@ async function apiBoard(query) {
     if (la !== lb) return la - lb;
     return new Date(a.date || 0) - new Date(b.date || 0);
   });
-  return {
+  const payload = {
     updatedAt: Date.now(),
     leagues: LEAGUES,
     date: day,
@@ -1331,8 +1428,49 @@ async function apiBoard(query) {
       final: events.filter(function (e) { return e.status.state === 'final'; }).length,
       total: events.length,
       withOdds: events.filter(function (e) { return !!e.odds; }).length
-    }
+    },
+    freshness: boardFreshness(byLeague, false)
   };
+  lastBoards.set((day || 'today') + ':' + timezone, { at: Date.now(), data: payload });
+  return payload;
+}
+
+async function apiBoardSafe(query) {
+  const day = /^\d{8}$/.test(String(query.date || '')) ? String(query.date) : 'today';
+  const timezone = String(query.timezone || 'America/New_York');
+  const key = day + ':' + timezone;
+  try {
+    return await apiBoard(query);
+  } catch (err) {
+    const hit = lastBoards.get(key);
+    if (hit && hit.data) {
+      return Object.assign({}, hit.data, {
+        freshness: {
+          state: 'fallback',
+          label: 'Cached / Fallback',
+          updatedAt: hit.data.updatedAt,
+          ageMs: Date.now() - hit.at,
+          reason: 'feed unavailable'
+        }
+      });
+    }
+    return {
+      updatedAt: Date.now(),
+      leagues: LEAGUES,
+      date: day === 'today' ? null : day,
+      week: null,
+      byLeague: {},
+      events: [],
+      counts: { live: 0, up: 0, final: 0, total: 0, withOdds: 0 },
+      freshness: {
+        state: 'fallback',
+        label: 'Cached / Fallback',
+        updatedAt: Date.now(),
+        ageMs: 0,
+        reason: 'feed unavailable'
+      }
+    };
+  }
 }
 
 async function apiOdds(query) {
@@ -1849,7 +1987,7 @@ async function apiGame(query) {
       wx = normWeather(data.gameInfo && data.gameInfo.weather) || normWeather(comp.weather);
     }
 
-    return {
+    const out = {
       id: id,
       league: lg.id,
       fetchedAt: Date.now(),
@@ -1867,6 +2005,11 @@ async function apiGame(query) {
       predictor: predictor,
       odds: pick.length ? pick[0] : null,
       oddsAll: pick,
+      freshness: {
+        state: 'live',
+        label: 'Live',
+        updatedAt: Date.now()
+      },
       lineResult: status.state === 'final'
         ? lineResult((pick.length ? pick[0] : null), awayTeam, homeTeam)
         : null,
@@ -1878,6 +2021,8 @@ async function apiGame(query) {
       news: normNewsArticles(data.news || {}),
       headline: (data.header && data.header.league && data.header.league.name) || lg.label
     };
+    noteLineMove(out);
+    return out;
   });
 }
 
@@ -5079,7 +5224,7 @@ const ROUTES = {
   '/api/ufc/fighter': apiUfcFighter,
   '/api/ufc/fight': apiUfcFight,
   '/api/leagues': async function () { return { leagues: LEAGUES }; },
-  '/api/board': apiBoard,
+  '/api/board': apiBoardSafe,
   '/api/game': apiGame,
   '/api/team': apiTeam,
   '/api/matchup': apiMatchup,

@@ -303,6 +303,10 @@ var PROPS = (function () {
     sampleText: sampleText,
     gradeLetter: gradeLetter,
     gradeTone: gradeTone,
+    hitProgress: function (p) {
+      if (!p || !p.of10) return 0;
+      return Math.round((Number(p.hit10) || 0) / p.of10 * 100);
+    },
     NAMES: NAMES,
     GRADEABLE: GRADEABLE
   };

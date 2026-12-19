@@ -3,11 +3,11 @@
 /* Increment for every app-shell release, including changes to any file in SHELL.
    A new worker installs a complete version before replacing the old one. */
 var CACHE_PREFIX = 'degenkings-shell-';
-var CACHE_VERSION = CACHE_PREFIX + 'v128';
+var CACHE_VERSION = CACHE_PREFIX + 'v129';
 /* Script and style URLs carry the release tag. A cached copy under an older tag
    can sit in a proxy, so a fresh tag is the only way to be sure the browser
    installs the bytes that were just written. Bump it with CACHE_VERSION. */
-var V = '?v=128';
+var V = '?v=129';
 var SHELL = [
   '/index.html', '/styles.css' + V, '/data.js' + V, '/props.js' + V, '/live.js' + V, '/app.js' + V, '/pwa.js' + V,
   '/manifest.webmanifest', '/assets/icons/apple-touch-icon.png', '/assets/icons/icon-192.png',
@@ -70,7 +70,13 @@ self.addEventListener('fetch', function (event) {
   var request = event.request;
   if (request.method !== 'GET') return;
   var url = new URL(request.url);
-  if (url.origin !== self.location.origin || url.pathname.indexOf('/api/') === 0) return;
+  if (url.origin !== self.location.origin) return;
+  /* Live boards and odds always come from the network. A cached API response
+     would show an older line after a newer one had already arrived. */
+  if (url.pathname.indexOf('/api/') === 0) {
+    event.respondWith(fetch(request, { cache: 'no-store' }));
+    return;
+  }
 
   /* Only known shell files are cached. Navigation to the app root uses the
      matching version of the shell; all other requests stay on the network. */

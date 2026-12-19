@@ -486,6 +486,12 @@
     var isFinal = ev.status.state === 'final';
     var moved = openA != null && o.awaySpread != null && openA !== o.awaySpread;
     var totalMoved = openT != null && o.total != null && openT !== o.total;
+    var move = o.move || {};
+    function moveArrow(dir) {
+      if (dir > 0) return '<span class="mv up" aria-label="Line moved up">▲</span>';
+      if (dir < 0) return '<span class="mv dn" aria-label="Line moved down">▼</span>';
+      return '';
+    }
     var liveTag = '<span class="badge ' + (isLive ? 'b-mag' : 'b-cyan') + '">' +
       (isLive ? 'LIVE ODDS' : isFinal ? 'CLOSING' : 'PRE-GAME') + '</span>';
     var spreadV = linkTeam(ev.away.id, ev.away.abbr, ev.league) + ' ' + oddsLine(o.awaySpread) +
@@ -496,11 +502,11 @@
     return '<div class="odds-head"><span class="odds-src">' + esc(o.provider || 'Draft Kings') + '</span>' + liveTag +
         (moved || totalMoved ? '<span class="badge b-gold">MOVED</span>' : '') + '</div>' +
       '<div class="gc-lines">' +
-        marketBox('Spread', spreadV, spreadSub,
+        marketBox('Spread' + moveArrow(move.spread), spreadV, spreadSub,
           moved ? (Math.abs(o.awaySpread) > Math.abs(openA) ? 'var(--red)' : 'var(--green)') : '') +
-        marketBox('Total', totalV, totalSub,
+        marketBox('Total' + moveArrow(move.total), totalV, totalSub,
           totalMoved ? (o.total > openT ? 'var(--red)' : 'var(--green)') : '') +
-        marketBox('Moneyline', oddsLine(o.awayML) + ' / ' + oddsLine(o.homeML),
+        marketBox('Moneyline' + moveArrow(move.ml), oddsLine(o.awayML) + ' / ' + oddsLine(o.homeML),
           linkTeam(ev.away.id, ev.away.abbr, ev.league) + ' / ' + linkTeam(ev.home.id, ev.home.abbr, ev.league)) +
       '</div>' +
       '<div class="open-row">' +
@@ -696,8 +702,11 @@
         '<div class="gc-league">' + leagueLogo(ev.league, 'xs') +
           '<span class="lname" role="button" tabindex="0" data-action="open-league" data-league="' + esc(ev.league) + '">' +
             esc(L.name) + '</span>' + (ev.city ? ' · ' + esc(ev.city) : '') + '</div>' +
-        '<div class="gc-status" style="color:' + (live ? 'var(--red)' : final ? 'var(--muted)' : 'var(--gold)') + '">' +
-          (live ? '<span class="live-dot"></span>' : '') + esc(DK.clockLabel(ev.status)) + '</div>' +
+        '<div class="gc-status">' +
+          '<span class="st-badge ' + (live ? 'live' : final ? 'final' : 'pre') + '">' +
+            (live ? 'LIVE' : final ? 'FINAL' : 'PRE') + '</span>' +
+          '<span style="color:' + (live ? 'var(--red)' : final ? 'var(--muted)' : 'var(--gold)') + '">' +
+            esc(DK.clockLabel(ev.status)) + '</span></div>' +
       '</div>' +
       '<div class="gc-body"><div>' +
         teamRow(ev.away, ev.home.score, live || final, ev.league) +
@@ -907,7 +916,7 @@
         '<h1 class="hero-t">Every game, <em>one place</em></h1>' +
         '<p class="hero-s">Live scores, upcoming games and completed results for the selected day in your local time.</p>' +
       '</section>' +
-      '<div class="chip-row" style="margin-top:14px">' +
+      '<div class="chip-row board-pills" style="margin-top:8px">' +
         [['all', 'ALL']].concat(leagues.map(function (l) { return [l.id, l.name]; })).map(function (l) {
           var lg = l[0] === 'all' ? null : lgOf(l[0]);
           return '<button class="pill' + (state.today.league === l[0] ? ' active' : '') + '" data-action="today-league" data-v="' + l[0] + '">' +
@@ -939,6 +948,7 @@
       stepperHTML() +
       '<div class="sync-line">' +
         '<span class="sl-l">' + liveN + ' live · tap a league</span>' +
+        '<span class="fresh-pill js-fresh">' + esc(DK.freshnessLabel()) + '</span>' +
         '<span class="sl-r js-sync">synced just now</span>' +
         '<span class="sl-btns">' +
           '<button class="btn" data-action="open-line-moves">LINE MOVES</button>' +
@@ -5170,6 +5180,7 @@
         '</div>' +
         '<div class="prop-bet-src">DRAFTKINGS · TAP A PRICE TO ADD</div>' +
       '</div>' +
+      '<div class="prop-progress" aria-label="Last 10 hit rate ' + PROPS.hitProgress(p) + '%"><i style="width:' + PROPS.hitProgress(p) + '%"></i></div>' +
       '<div class="prop-facts">' +
         '<div class="pf"><span class="pf-k">PROJ</span><b>' + p.projection + '</b></div>' +
         '<div class="pf"><span class="pf-k">HIT</span><b>' + p.hit5 + '/' + p.of5 + '</b></div>' +
@@ -5515,6 +5526,7 @@
         '<div class="lb-row"><span class="lb-who"><span class="lb-name">Hit rate, last ' + p.of10 + '</span>' +
           '<span class="lb-meta">cleared ' + esc(p.lineText) + ' · whole sample</span></span>' +
           '<span class="lb-val">' + p.hit10 + '/' + p.of10 + '</span></div>' +
+        '<div class="prop-progress" aria-label="Last 10 hit rate"><i style="width:' + PROPS.hitProgress(p) + '%"></i></div>' +
         '<div class="lb-row"><span class="lb-who"><span class="lb-name">Consistency</span>' +
           '<span class="lb-meta">game-to-game spread</span></span>' +
           '<span class="lb-val">' + p.consistency + '%</span></div>' +
@@ -11158,6 +11170,10 @@
       : (at ? 'synced ' + DK.relative(at) : 'syncing');
     Array.prototype.forEach.call(document.querySelectorAll('.js-sync'), function (el) {
       el.textContent = txt;
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('.js-fresh'), function (el) {
+      el.textContent = DK.freshnessLabel();
+      el.setAttribute('data-state', (DK.store.freshness && DK.store.freshness.state) || 'live');
     });
     if (syncChip) {
       syncChip.innerHTML = '<i class="' + (DK.store.live ? 'on' : '') + '"></i>' + txt;

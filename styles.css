@@ -3449,3 +3449,102 @@ html{touch-action:manipulation}
 .dk-badge.bk-czr{background:rgba(139,107,255,.16);color:#b7a4ff;border-color:rgba(139,107,255,.42)}
 .dk-badge.bk-poly{background:rgba(45,156,219,.18);color:#7fc8f5;border-color:rgba(45,156,219,.45)}
 .dk-badge.bk-kalshi{background:rgba(22,199,154,.16);color:#6ee7c8;border-color:rgba(22,199,154,.42)}
+
+/* ============================================================
+   v129 — compact dark neon board
+   Sticky league pills, dense cards, tabular odds. Palette stays
+   the original near-black ground with cyan, mint, gold and magenta.
+   ============================================================ */
+.topbar{
+  background:#05070d;
+  padding:calc(var(--safe-t) + 6px) 12px 6px;
+}
+.brand-text{font-size:15px;letter-spacing:.06em}
+.icon-btn.sq,.book-select,.ext-btn,.avatar{border-radius:8px}
+.board-pills{
+  position:sticky;
+  top:calc(var(--topbar-h, 53px) + 34px);
+  z-index:27;
+  margin:0;
+  padding:8px 12px;
+  background:#05070d;
+  border-bottom:1px solid var(--line);
+  scrollbar-width:none;
+}
+.board-pills::-webkit-scrollbar{display:none}
+.pill{
+  height:34px;
+  padding:0 12px;
+  border-radius:999px;
+  font-size:12px;
+}
+.hero{padding:10px 14px 0}
+.hero-t{font-size:22px}
+.gcard{
+  margin:8px 12px 0;
+  border-radius:10px;
+  border:1px solid var(--line);
+  box-shadow:none;
+}
+.gc-head,.gc-body,.gc-meta,.gc-lines,.open-row,.gc-foot{padding-left:10px;padding-right:10px}
+.gc-status{display:flex;align-items:center;gap:6px}
+.st-badge{
+  display:inline-flex;align-items:center;justify-content:center;
+  min-height:20px;padding:0 6px;border-radius:4px;
+  font-size:12px;font-weight:800;letter-spacing:.04em;
+  font-variant-numeric:tabular-nums;
+}
+.st-badge.live{background:rgba(255,92,110,.16);color:var(--red)}
+.st-badge.pre{background:rgba(111,227,245,.12);color:var(--cyan)}
+.st-badge.final{background:rgba(255,255,255,.06);color:var(--muted)}
+.team-score,.team-rec,.linescore,.line-v,.line-odd,.odds-note,.cv,.prop-line,.pf b,.gjv,.sd-bk-odds{
+  font-variant-numeric:tabular-nums;
+  font-feature-settings:"tnum" 1;
+}
+.gc-lines{gap:6px;padding-bottom:8px}
+.line-box{
+  min-height:52px;
+  padding:6px 7px;
+  border-radius:8px;
+  background:var(--panel-2);
+  border:1px solid var(--line);
+}
+.line-k{
+  display:flex;align-items:center;gap:4px;
+  color:var(--muted);font-size:12px;font-weight:700;letter-spacing:.02em;
+}
+.line-v{margin-top:2px;color:var(--cyan);font-size:13px;font-weight:800}
+.line-odd{margin-top:1px;color:var(--gold);font-size:14px;font-weight:800}
+.line-box:active,.line-box.on,.mk.on{
+  border-color:var(--mint);
+  background:rgba(126,242,192,.10);
+}
+.mv{font-size:12px;font-weight:800;line-height:1}
+.mv.up{color:var(--mint)}
+.mv.dn{color:var(--red)}
+.fresh-pill{
+  display:inline-flex;align-items:center;
+  min-height:24px;padding:0 8px;border-radius:999px;
+  border:1px solid rgba(126,242,192,.35);
+  background:var(--panel-2);
+  color:var(--mint);
+  font-size:12px;font-weight:800;
+  font-variant-numeric:tabular-nums;
+}
+.fresh-pill[data-state="cached"],
+.fresh-pill[data-state="fallback"]{color:var(--gold);border-color:rgba(255,210,74,.4)}
+.prop-card{
+  border:1px solid var(--line);
+  border-radius:10px;
+}
+.prop-progress{
+  height:6px;margin:8px 10px 0;border-radius:999px;
+  background:rgba(255,255,255,.08);overflow:hidden;
+}
+.prop-progress i{
+  display:block;height:100%;border-radius:999px;background:var(--mint);
+}
+.dk-mk-sels button b,.dk-mk-sels .px{color:var(--gold);font-variant-numeric:tabular-nums}
+.lb-row .lb-val{font-variant-numeric:tabular-nums;color:var(--mint)}
+.sync-line{align-items:center}
+

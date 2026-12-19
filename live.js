@@ -125,7 +125,7 @@ var DK = (function () {
     var limit = timeout || 14000;
     var ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     var timer = setTimeout(function () { if (ctl) ctl.abort(); }, limit);
-    return fetch(url, { signal: ctl ? ctl.signal : undefined, headers: { accept: 'application/json' } })
+    return fetch(url, { signal: ctl ? ctl.signal : undefined, cache: 'no-store', headers: { accept: 'application/json' } })
       .then(function (r) {
         if (!r.ok) return r.json().catch(function () { return {}; }).then(function (b) {
           throw new Error((b && b.error) || ('HTTP ' + r.status));
@@ -160,6 +160,7 @@ var DK = (function () {
   var store = {
     board: null,
     boardAt: 0,
+    freshness: null,
     boardError: null,
     leagues: [],
     byLeague: {},
@@ -220,7 +221,14 @@ var DK = (function () {
            day on screen: that is how the label came to say one day while the
            games underneath belonged to another. */
         if ((store.wanted || null) !== (date || null)) return data;
+        /* A slower response must not replace a newer board already on screen. */
+        if (store.board && store.board.updatedAt && data && data.updatedAt &&
+            data.updatedAt < store.board.updatedAt &&
+            (store.date || null) === (data.date || null)) {
+          return store.board;
+        }
         store.board = data;
+        store.freshness = data.freshness || { state: 'live', label: 'Live', updatedAt: data.updatedAt || Date.now() };
         store.boardAt = Date.now();
         store.boardError = null;
         store.leagues = data.leagues || [];
@@ -489,6 +497,17 @@ var DK = (function () {
     return Math.round(p * 1000) / 10;
   }
 
+  function freshnessLabel() {
+    var f = store.freshness || {};
+    if (store.boardError && !store.events.length) return 'Cached / Fallback';
+    if (f.state === 'fallback' || f.state === 'cached') return 'Cached / Fallback';
+    var at = f.updatedAt || store.boardAt;
+    if (!at) return 'Cached / Fallback';
+    var age = Date.now() - at;
+    if (age < 4000) return 'Live';
+    return Math.max(1, Math.round(age / 1000)) + 's ago';
+  }
+
   return {
     API: API,
     store: store,
@@ -516,6 +535,7 @@ var DK = (function () {
     spreadText: spreadText,
     clockLabel: clockLabel,
     relative: relative,
+    freshnessLabel: freshnessLabel,
     LEAGUE_IDS: LEAGUE_IDS
   };
 })();
