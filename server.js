@@ -11,6 +11,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const slipsStore = require('./slips');
+const oddsCache = require('./odds-cache');
 
 const PORT = Number(process.env.PORT || 8080);
 const HOST = '0.0.0.0';
@@ -66,46 +67,15 @@ function yyyymmdd(d) {
   return y + m + day;
 }
 
-const cache = new Map();
-
-/* The container has a fixed memory budget and every entry here holds a full
-   upstream payload (some are large game logs). Without a ceiling the map grows
-   for ever and the process gets OOM-killed, which the platform shows as the
-   site being unavailable. Oldest entries are dropped first. */
-const CACHE_MAX = 220;
-
-function pruneCache() {
-  while (cache.size > CACHE_MAX) {
-    const oldest = cache.keys().next();
-    if (oldest.done) return;
-    cache.delete(oldest.value);
-  }
-}
-
+/* Split LRU caches live in odds-cache.js: scores, odds, props and stats each
+   keep their own ceiling, and a failed refresh returns the last good copy
+   marked stale instead of a blank payload. */
 function cached(key, ttl, fn, options) {
-  const hit = cache.get(key);
-  if (hit && hit.data && Date.now() - hit.at < ttl) return Promise.resolve(hit.data);
-  if (hit && hit.pending) return hit.pending;
-  const entry = { at: hit ? hit.at : 0, data: hit ? hit.data : null, pending: null };
-  entry.pending = (async function () {
-    try {
-      const data = await fn();
-      entry.at = Date.now();
-      entry.data = data;
-      return data;
-    } catch (err) {
-      if (entry.data && !(options && options.noStale)) return entry.data;
-      throw err;
-    } finally {
-      entry.pending = null;
-    }
-  })();
-  cache.set(key, entry);
-  pruneCache();
-  return entry.pending;
+  return oddsCache.cached(key, ttl, fn, options);
 }
 
 async function fetchOnce(url, timeout) {
+  oddsCache.throwIfBackoff(url);
   const res = await fetch(url, {
     headers: {
       'user-agent': UA,
@@ -115,7 +85,14 @@ async function fetchOnce(url, timeout) {
     },
     signal: AbortSignal.timeout(timeout || 9000)
   });
-  if (!res.ok) throw new Error('upstream ' + res.status + ' for ' + url);
+  if (!res.ok) {
+    const err = new Error('upstream ' + res.status + ' for ' + url);
+    err.status = res.status;
+    const retry = res.headers.get('retry-after');
+    if (retry) err.retryAfter = retry;
+    oddsCache.noteBackoff(url, err);
+    throw err;
+  }
   const text = await res.text();
   if (text.charAt(0) !== '{' && text.charAt(0) !== '[') throw new Error('upstream returned non-JSON');
   return JSON.parse(text);
@@ -149,6 +126,7 @@ function mirrorOf(url) {
 }
 
 async function fetchJson(url, timeout) {
+  oddsCache.throwIfBackoff(url);
   const mirror = mirrorOf(url);
   const canMirror = mirror !== url;
   if (canMirror && Date.now() < mirrorUntil) {
@@ -1067,52 +1045,98 @@ function easternDate() {
   return value.year + value.month + value.day;
 }
 
-async function leagueBoard(lg, day, today, timezone) {
-  const target = day || today || easternDate();
-  const key = 'board:day:' + lg.id + ':' + target + ':' + timezone + (day ? ':picked' : ':today');
-  /* The rolling board is the hot path: a live score has to reach the screen in
-     seconds, so it is cached for 2.5s. A picked day is settled and stays longer. */
-  return cached(key, day ? 15000 : 2500, async function () {
-    /* ESPN's date parameter uses its own schedule day. Adjacent days are
-       needed when the viewer's local date differs from ESPN's schedule date. */
-    const start = new Date(Date.UTC(Number(target.slice(0, 4)), Number(target.slice(4, 6)) - 1, Number(target.slice(6, 8))));
-    const dates = [-1, 0, 1].map(function (n) { return yyyymmdd(new Date(start.getTime() + n * 86400000)); });
-    /* Only the selected day's own request is essential. The neighbours exist to
-       catch games that start on this date in the viewer's time zone, so a failed
-       neighbour must not blank a league that does have games: that turned one
-       flaky upstream call into "no games on this day" for the whole board.
-       Neighbours change only when the schedule does, so they are cached for 45s
-       and the target day is the only request made on every 2.5s refresh. That is
-       7 upstream reads per refresh instead of 21. */
-    const payloads = await Promise.all(dates.map(function (date, i) {
-      if (i === 1) return fetchJson(scoreboardUrl(lg, date), day ? 19000 : 8000);
-      const nKey = 'sb:near:' + lg.id + ':' + date;
-      return cached(nKey, 45000, function () {
-        return fetchJson(scoreboardUrl(lg, date), 8000);
-      }).catch(function () { return null; });
-    }));
-    /* The middle day carries the fresh copy of every game it shares with a
-       neighbour, so it is read first: an older neighbour payload must not
-       overwrite a live score with one from up to 45s earlier. */
-    payloads.push(payloads.shift());
-    const formatter = new Intl.DateTimeFormat('en-US', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' });
-    const seen = new Set();
-    const events = [];
-    payloads.forEach(function (payload) {
-      ((payload && payload.events) || []).forEach(function (event) {
-        const when = new Date(event.date || ((event.competitions || [])[0] || {}).date);
-        if (!isFinite(when.getTime())) return;
-        const parts = {};
-        formatter.formatToParts(when).forEach(function (part) { parts[part.type] = part.value; });
-        if (parts.year + parts.month + parts.day !== target || seen.has(String(event.id))) return;
-        seen.add(String(event.id));
-        events.push(normEvent(event, lg.id));
-      });
+function scoreboardKey(lg, date) {
+  return 'sb:day:' + lg.id + ':' + date;
+}
+
+function loadScoreboard(lg, date, ttl, timeout) {
+  return cached(scoreboardKey(lg, date), ttl, function () {
+    return fetchJson(scoreboardUrl(lg, date), timeout || 8000);
+  }, { source: 'espn' });
+}
+
+function assembleLeagueBoard(lg, day, target, timezone, payloads) {
+  const ordered = payloads.slice();
+  /* The middle day carries the fresh copy of every game it shares with a
+     neighbour, so it is read first: an older neighbour payload must not
+     overwrite a live score with one from up to 45s earlier. */
+  ordered.push(ordered.shift());
+  const formatter = new Intl.DateTimeFormat('en-US', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' });
+  const seen = new Set();
+  const events = [];
+  ordered.forEach(function (payload) {
+    ((payload && payload.events) || []).forEach(function (event) {
+      const when = new Date(event.date || ((event.competitions || [])[0] || {}).date);
+      if (!isFinite(when.getTime())) return;
+      const parts = {};
+      formatter.formatToParts(when).forEach(function (part) { parts[part.type] = part.value; });
+      if (parts.year + parts.month + parts.day !== target || seen.has(String(event.id))) return;
+      seen.add(String(event.id));
+      events.push(normEvent(event, lg.id));
     });
-    /* The middle payload was moved to the front, so it is the week/round
-       source now; reading index 1 would name the day before. */
-    return { league: lg.id, date: day || null, offset: day ? 'picked' : 'today', week: weekOf(payloads[0], target), events: events };
-  }, { noStale: true });
+  });
+  const mid = ordered[0];
+  const board = {
+    league: lg.id,
+    date: day || null,
+    offset: day ? 'picked' : 'today',
+    week: weekOf(mid, target),
+    events: events,
+    fetchedAt: (mid && mid.fetchedAt) || Date.now()
+  };
+  if (payloads.some(function (p) { return p && p.stale; })) {
+    const stalePart = payloads.filter(function (p) { return p && p.stale; })[0];
+    board.stale = true;
+    board.staleAt = stalePart.staleAt || stalePart.stale_at || null;
+    board.source = 'espn';
+    board.ageMs = stalePart.ageMs != null ? stalePart.ageMs : null;
+  } else {
+    board.stale = false;
+    board.source = 'espn';
+    board.ageMs = Math.max(0, Date.now() - board.fetchedAt);
+  }
+  return board;
+}
+
+function peekLeagueBoard(lg, day, today, timezone) {
+  const target = day || today || easternDate();
+  const start = new Date(Date.UTC(Number(target.slice(0, 4)), Number(target.slice(4, 6)) - 1, Number(target.slice(6, 8))));
+  const dates = [-1, 0, 1].map(function (n) { return yyyymmdd(new Date(start.getTime() + n * 86400000)); });
+  const payloads = dates.map(function (date) {
+    const hit = oddsCache.peek(scoreboardKey(lg, date));
+    return hit && hit.data ? hit.data : null;
+  });
+  if (!payloads[1] && !payloads[0] && !payloads[2]) return null;
+  const board = assembleLeagueBoard(lg, day, target, timezone, payloads);
+  board.stale = true;
+  board.staleAt = board.staleAt || new Date().toISOString();
+  board.source = 'espn';
+  return board;
+}
+
+async function leagueBoard(lg, day, today, timezone) {
+  oddsCache.touchLeague(lg.id);
+  const target = day || today || easternDate();
+  /* ESPN scoreboard payloads are shared by league + date. The viewer's
+     time zone is applied after that read, so two regions do not double
+     the upstream traffic. */
+  const start = new Date(Date.UTC(Number(target.slice(0, 4)), Number(target.slice(4, 6)) - 1, Number(target.slice(6, 8))));
+  const dates = [-1, 0, 1].map(function (n) { return yyyymmdd(new Date(start.getTime() + n * 86400000)); });
+  /* Only the selected day's own request is essential. The neighbours exist to
+     catch games that start on this date in the viewer's time zone, so a failed
+     neighbour must not blank a league that does have games. Neighbours stay
+     cached for 45s; the target day is the only request on every 2.5s refresh. */
+  const payloads = await Promise.all(dates.map(function (date, i) {
+    if (i === 1) {
+      return loadScoreboard(lg, date, day ? 15000 : 2500, day ? 19000 : 8000).catch(function (err) {
+        const hit = oddsCache.peek(scoreboardKey(lg, date));
+        if (hit && hit.data) return oddsCache.markStale(hit.data, hit, 'espn');
+        throw err;
+      });
+    }
+    return loadScoreboard(lg, date, 45000, 8000).catch(function () { return null; });
+  }));
+  return assembleLeagueBoard(lg, day, target, timezone, payloads);
 }
 
 /* The scoreboard payload names the week/round for sports that use one
@@ -1162,15 +1186,25 @@ async function apiBoard(query) {
      route, so the budget below stays comfortably inside that. */
   const budget = day ? 20000 : 9000;
   const results = await Promise.all(list.map(function (lg) {
+    oddsCache.touchLeague(lg.id);
+    const fallback = function (offset) {
+      const last = peekLeagueBoard(lg, day, today, timezone);
+      if (last) {
+        last.offset = offset;
+        return last;
+      }
+      return { league: lg.id, date: day, offset: offset, week: null, events: [], stale: true, source: 'espn' };
+    };
     return withDeadline(
       leagueBoard(lg, day, today, timezone).catch(function (err) {
         /* A silent empty day is what made a failed feed look like a cancelled
-           slate, so the log names the league and the day that did not answer. */
+           slate, so the log names the league and the day that did not answer.
+           The last good scoreboard stays on screen, marked stale. */
         console.warn('[board] ' + lg.id + ' ' + (day || 'today') + ' failed: ' + ((err && err.message) || err));
-        return { league: lg.id, date: day, offset: 'error', week: null, events: [] };
+        return fallback('error');
       }),
       budget,
-      { league: lg.id, date: day, offset: 'slow', week: null, events: [] }
+      fallback('slow')
     );
   }));
   const events = [];
@@ -1179,7 +1213,9 @@ async function apiBoard(query) {
   results.forEach(function (r) {
     byLeague[r.league] = {
       events: r.events, date: r.date, offset: r.offset,
-      week: r.week, count: r.events.length
+      week: r.week, count: r.events.length,
+      stale: !!r.stale, staleAt: r.staleAt || null, source: r.source || 'espn',
+      ageMs: r.ageMs != null ? r.ageMs : null
     };
     if (!week && r.week) week = r.week;
     r.events.forEach(function (e) { events.push(e); });
@@ -1318,6 +1354,10 @@ async function apiBoard(query) {
     if (la !== lb) return la - lb;
     return new Date(a.date || 0) - new Date(b.date || 0);
   });
+  const boardStale = results.some(function (r) { return r && r.stale; });
+  const oldest = results.reduce(function (n, r) {
+    return r && r.ageMs != null && r.ageMs > n ? r.ageMs : n;
+  }, 0);
   return {
     updatedAt: Date.now(),
     leagues: LEAGUES,
@@ -1325,6 +1365,10 @@ async function apiBoard(query) {
     week: week,
     byLeague: byLeague,
     events: events,
+    stale: boardStale,
+    staleAt: boardStale ? (results.filter(function (r) { return r && r.stale && r.staleAt; })[0] || {}).staleAt || null : null,
+    source: 'espn',
+    ageMs: oldest,
     counts: {
       live: events.filter(function (e) { return e.status.state === 'live'; }).length,
       up: events.filter(function (e) { return e.status.state === 'up'; }).length,
@@ -1788,6 +1832,7 @@ async function fetchFanDuelEvents(leagueId) {
 async function apiBookOdds(query) {
   const lg = BY_ID[query.league];
   if (!lg) throw httpError(400, 'unknown league');
+  oddsCache.touchLeague(lg.id);
   return cached('bookodds:' + lg.id, 60000, async function () {
     const sid = RUNDOWN_SPORT_IDS[lg.id];
     const [rd, fd, novig, poly, kalshi] = await Promise.all([
@@ -1807,7 +1852,11 @@ async function apiBookOdds(query) {
     base.books = (base.books || []).concat([
       { id: 'novig', delaySeconds: 0 }, { id: 'poly', delaySeconds: 0 }, { id: 'kalshi', delaySeconds: 0 }
     ]);
+    base.source = 'book-odds';
+    base.fetchedAt = Date.now();
     return base;
+  }).then(function (payload) {
+    return oddsCache.attachFreshness(payload, 'book-odds');
   });
 }
 
@@ -1817,6 +1866,7 @@ async function apiGame(query) {
   const id = String(query.id || '');
   if (!id) throw httpError(400, 'missing id');
   const key = 'game:' + lg.id + ':' + id;
+  oddsCache.touchLeague(lg.id);
   /* Below the client's 2s game poll, so an open game always gets a fresh
      score, clock and live line rather than a cached one. */
   return cached(key, 1500, async function () {
@@ -1876,8 +1926,12 @@ async function apiGame(query) {
       ats: normAts(data),
       series: normSeries(data),
       news: normNewsArticles(data.news || {}),
-      headline: (data.header && data.header.league && data.header.league.name) || lg.label
+      headline: (data.header && data.header.league && data.header.league.name) || lg.label,
+      source: 'espn',
+      fetchedAt: Date.now()
     };
+  }).then(function (game) {
+    return oddsCache.attachFreshness(game, 'espn');
   });
 }
 
@@ -3883,6 +3937,7 @@ async function apiDkProps(query) {
   const key = 'dkprops:' + lg.id + ':' + game;
   /* Prices move, so this is a short cache: the client asks for it while a
      market sheet or slip leg is open and must not be shown an old number. */
+  oddsCache.touchLeague(lg.id);
   const data = await cached(key, 10000, async function () {
     const res = await dkPropItems(lg, game);
     if (!res.items.length) {
@@ -3900,7 +3955,13 @@ async function apiDkProps(query) {
     empty: !!data.empty, truncated: !!data.truncated
   };
   if (String(query.full || '') === '1') base.all = data.all;
-  return base;
+  if (data.stale) {
+    base.stale = true;
+    base.staleAt = data.staleAt || data.stale_at || null;
+    base.ageMs = data.ageMs;
+  }
+  base.fetchedAt = data.fetchedAt || Date.now();
+  return oddsCache.attachFreshness(base, 'draftkings');
 }
 
 /* ------------------------------------------------ DraftKings futures */
@@ -4114,7 +4175,7 @@ function rememberBoxingFeed(key, data) {
 }
 
 function boxingSavedFeed(key) {
-  const hit = cache.get(key);
+  const hit = oddsCache.peek(key);
   if (hit && hit.data && hit.at) return { data: hit.data, at: hit.at };
   const saved = boxingFeedStore[key];
   if (saved && saved.data) return saved;
@@ -5056,7 +5117,10 @@ async function apiBookProps(query) {
   return {
     league: lg.id, book: book, provider: provider, event: eventId,
     updated: data.updated || new Date().toISOString(),
-    groups: groups, groupCount: groups.length, offerCount: offerCount, empty: !groups.length
+    groups: groups, groupCount: groups.length, offerCount: offerCount, empty: !groups.length,
+    stale: !!data.stale, staleAt: data.staleAt || data.stale_at || null,
+    source: provider, ageMs: data.ageMs != null ? data.ageMs : 0,
+    fetchedAt: data.fetchedAt || Date.now()
   };
 }
 
@@ -5107,7 +5171,7 @@ const server = http.createServer(async function (req, res) {
   const pathname = url.pathname;
 
   if (pathname === '/api/health') {
-    send(req, res, 200, { ok: true, uptime: process.uptime(), cache: cache.size });
+    send(req, res, 200, { ok: true, uptime: process.uptime(), cache: oddsCache.sizes() });
     return;
   }
 
@@ -5174,6 +5238,21 @@ const server = http.createServer(async function (req, res) {
 server.listen(PORT, HOST, function () {
   console.log('DEGENKINGS live server on http://' + HOST + ':' + PORT);
 });
+
+/* Keep the rolling scoreboard warm only for leagues a client asked for in
+   the last two minutes. Idle leagues are left alone so a quiet server does
+   not keep polling every sport. */
+const LEAGUE_IDLE_MS = 2 * 60 * 1000;
+setInterval(function () {
+  const ids = oddsCache.recentLeagues(LEAGUE_IDLE_MS);
+  if (!ids.length) return;
+  const today = easternDate();
+  ids.forEach(function (id) {
+    const lg = BY_ID[id];
+    if (!lg) return;
+    loadScoreboard(lg, today, 2500, 8000).catch(function () {});
+  });
+}, 2500);
 
 process.on('unhandledRejection', function (err) {
   console.error('unhandled rejection', err && err.message);
