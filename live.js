@@ -160,6 +160,7 @@ var DK = (function () {
   var store = {
     board: null,
     boardAt: 0,
+    boardFresh: null,
     boardError: null,
     leagues: [],
     byLeague: {},
@@ -222,6 +223,12 @@ var DK = (function () {
         if ((store.wanted || null) !== (date || null)) return data;
         store.board = data;
         store.boardAt = Date.now();
+        store.boardFresh = {
+          stale: !!data.stale,
+          staleAt: data.staleAt || null,
+          source: data.source || 'espn',
+          ageMs: data.ageMs != null ? data.ageMs : 0
+        };
         store.boardError = null;
         store.leagues = data.leagues || [];
         store.byLeague = data.byLeague || {};

@@ -12,6 +12,7 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 const slipsStore = require('./slips');
 const oddsCache = require('./odds-cache');
+const lineMoves = require('./line-moves');
 
 const PORT = Number(process.env.PORT || 8080);
 const HOST = '0.0.0.0';
@@ -1305,6 +1306,7 @@ async function apiBoard(query) {
     if (e.status && e.status.state === 'final') {
       e.lineResult = lineResult(e.odds, e.away, e.home);
     }
+    lineMoves.attachEventMoves(e);
   });
 
   /* Conditions for games played outside. The short budget is deliberate: a
@@ -1931,6 +1933,8 @@ async function apiGame(query) {
       fetchedAt: Date.now()
     };
   }).then(function (game) {
+    if (game.odds) lineMoves.attachOddsMoves(game.id, game.odds);
+    (game.oddsAll || []).forEach(function (o) { lineMoves.attachOddsMoves(game.id, o); });
     return oddsCache.attachFreshness(game, 'espn');
   });
 }

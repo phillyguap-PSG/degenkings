@@ -475,6 +475,40 @@
       (sub ? '<div class="line-odd">' + sub + '</div>' : '') + '</div>';
   }
 
+  function freshnessInfo(meta, delayed) {
+    var board = DK.store.boardFresh || {};
+    var stale = !!(meta && meta.stale) || !!board.stale || !!DK.store.boardError || !navigator.onLine;
+    var age = meta && meta.ageMs != null ? Number(meta.ageMs)
+      : (board.ageMs != null ? Number(board.ageMs)
+        : (DK.store.boardAt ? Date.now() - DK.store.boardAt : null));
+    if (stale || (age != null && age > 180000)) return { key: 'stale', text: 'Stale / Fallback' };
+    if (delayed) return { key: 'delay', text: '10+ min ago' };
+    if (age == null) return { key: 'wait', text: 'syncing' };
+    if (age <= 15000) return { key: 'live', text: 'Live' };
+    if (age < 60000) return { key: 'ago', text: Math.max(1, Math.round(age / 1000)) + 's ago' };
+    return { key: 'ago', text: Math.max(1, Math.round(age / 60000)) + ' min ago' };
+  }
+  function freshnessBadge(meta, delayed) {
+    var f = freshnessInfo(meta, delayed);
+    return '<span class="fresh-chip fresh-' + f.key + '">' + esc(f.text) + '</span>';
+  }
+  function lastMoveArrow(move) {
+    if (!move || !move.direction) return '';
+    var delta = null;
+    var lineMoved = move.line != null && move.prevLine != null && Number(move.line) !== Number(move.prevLine);
+    if (!lineMoved) return '';
+    delta = Math.abs(Number(move.line) - Number(move.prevLine));
+    if (delta == null || !isFinite(delta) || delta === 0) return '';
+    var up = Number(move.line) > Number(move.prevLine);
+    return ' <span class="' + (up ? 'arrow-up' : 'arrow-down') + '">' + (up ? '▲' : '▼') +
+      delta.toFixed(1) + '</span>';
+  }
+  function oddsMoved(o) {
+    var m = o && o.moves;
+    if (!m) return false;
+    return !!(m.spreadAway || m.spreadHome || m.totalOver || m.mlAway || m.mlHome);
+  }
+
   /* All main lines and prices are DraftKings feed numbers. No model line is
      derived here: the spread, total and moneyline show the book quote. */
   function oddsRow(ev) {
@@ -484,8 +518,7 @@
     var openT = o.open && o.open.total;
     var isLive = ev.status.state === 'live';
     var isFinal = ev.status.state === 'final';
-    var moved = openA != null && o.awaySpread != null && openA !== o.awaySpread;
-    var totalMoved = openT != null && o.total != null && openT !== o.total;
+    var moved = oddsMoved(o);
     var liveTag = '<span class="badge ' + (isLive ? 'b-mag' : 'b-cyan') + '">' +
       (isLive ? 'LIVE ODDS' : isFinal ? 'CLOSING' : 'PRE-GAME') + '</span>';
     var spreadV = linkTeam(ev.away.id, ev.away.abbr, ev.league) + ' ' + oddsLine(o.awaySpread) +
@@ -494,12 +527,13 @@
     var totalV = o.total != null ? 'O/U ' + o.total : '—';
     var totalSub = 'Over ' + oddsLine(o.overOdds) + ' / Under ' + oddsLine(o.underOdds);
     return '<div class="odds-head"><span class="odds-src">' + esc(o.provider || 'Draft Kings') + '</span>' + liveTag +
-        (moved || totalMoved ? '<span class="badge b-gold">MOVED</span>' : '') + '</div>' +
+        freshnessBadge(ev, false) +
+        (moved ? '<span class="badge b-gold">MOVED</span>' : '') + '</div>' +
       '<div class="gc-lines">' +
-        marketBox('Spread', spreadV, spreadSub,
-          moved ? (Math.abs(o.awaySpread) > Math.abs(openA) ? 'var(--red)' : 'var(--green)') : '') +
-        marketBox('Total', totalV, totalSub,
-          totalMoved ? (o.total > openT ? 'var(--red)' : 'var(--green)') : '') +
+        marketBox('Spread', spreadV + lastMoveArrow(o.moves && o.moves.spreadAway), spreadSub,
+          o.moves && o.moves.spreadAway ? (o.moves.spreadAway.direction === 'up' ? 'var(--red)' : 'var(--green)') : '') +
+        marketBox('Total', totalV + lastMoveArrow(o.moves && o.moves.totalOver), totalSub,
+          o.moves && o.moves.totalOver ? (o.moves.totalOver.direction === 'up' ? 'var(--red)' : 'var(--green)') : '') +
         marketBox('Moneyline', oddsLine(o.awayML) + ' / ' + oddsLine(o.homeML),
           linkTeam(ev.away.id, ev.away.abbr, ev.league) + ' / ' + linkTeam(ev.home.id, ev.home.abbr, ev.league)) +
       '</div>' +
@@ -939,7 +973,7 @@
       stepperHTML() +
       '<div class="sync-line">' +
         '<span class="sl-l">' + liveN + ' live · tap a league</span>' +
-        '<span class="sl-r js-sync">synced just now</span>' +
+        '<span class="sl-r js-sync" id="syncChip">synced just now</span>' +
         '<span class="sl-btns">' +
           '<button class="btn" data-action="open-line-moves">LINE MOVES</button>' +
           '<button class="btn" data-action="refresh">⟳ REFRESH</button>' +
@@ -1035,7 +1069,7 @@
     var at = DK.store.boardAt;
     return '<div class="update-bar">' +
       '<span class="live-chip' + (DK.store.live ? ' on' : '') + '"><i></i>' + (DK.store.live ? 'LIVE' : 'PAUSED') + '</span>' +
-      '<span class="update-txt">' + (at ? 'updated ' + DK.relative(at) + ' · every ' + pollText() + 's' : 'connecting to feed…') + '</span>' +
+      '<span class="update-txt">' + (at ? esc(freshnessInfo(DK.store.boardFresh).text) + ' · every ' + pollText() + 's' : 'connecting to feed…') + '</span>' +
       '<button class="btn sm" data-action="toggle-live">' + (DK.store.live ? 'PAUSE' : 'RESUME') + '</button>' +
     '</div>';
   }
@@ -3150,13 +3184,15 @@
   }
 
   function hubMoveText(o) {
-    if (!o || !o.open) return '';
+    if (!o) return '';
     var parts = [];
-    if (o.open.awaySpread != null && o.awaySpread != null && Number(o.open.awaySpread) !== Number(o.awaySpread)) {
-      parts.push('spread ' + oddsLine(o.open.awaySpread) + ' to ' + oddsLine(o.awaySpread));
+    var sm = o.moves && o.moves.spreadAway;
+    var tm = o.moves && o.moves.totalOver;
+    if (sm && sm.prevLine != null && sm.line != null) {
+      parts.push('spread ' + oddsLine(sm.prevLine) + ' to ' + oddsLine(sm.line));
     }
-    if (o.open.total != null && o.total != null && Number(o.open.total) !== Number(o.total)) {
-      parts.push('total ' + o.open.total + ' to ' + o.total);
+    if (tm && tm.prevLine != null && tm.line != null) {
+      parts.push('total ' + tm.prevLine + ' to ' + tm.line);
     }
     return parts.join(' · ');
   }
@@ -3263,6 +3299,7 @@
       '<div class="hub-game-meta">' +
         '<span class="hub-league">' + leagueLogo(ev.league, 'xs') + esc(lgOf(ev.league).name) + '</span>' +
         (ev.status.state === 'live' ? '<span class="badge b-red">LIVE</span>' : '') +
+        freshnessBadge(ev, false) +
         (move ? '<span class="hub-move">LINE MOVE · ' + esc(move) + '</span>' : '') +
       '</div>' +
       (hasMain ? markets : '<p class="hub-mk-off" style="margin:8px 0 0;text-align:left">No main lines posted for this game right now.</p>') +
@@ -3334,7 +3371,7 @@
         '<button class="sec-link" data-action="open-books">BOOK: ' + esc(bookOf(state.book).short) + '</button></div>' +
       '<p class="hub-note">Main lines, spreads and totals are live DraftKings prices. ALL BETS opens the full market list with a book switcher: DraftKings from ESPN, FanDuel player props from FanDuel\'s public feed, Novig, Polymarket and Kalshi live props and game markets, and a DraftKings reference list for books with no public prop feed. The slip shows overall odds for every book: real feed prices where available, or a marked EST close estimate from real prices. ' +
         'DegenKings does not take wagers: TAIL copies the legs and opens your preferred book to place the bet.' +
-        (at ? ' <span class="hub-updated">Updated ' + esc(DK.relative(at)) + ' · ' +
+        (at ? ' <span class="hub-updated">' + esc(freshnessInfo(DK.store.boardFresh).text) + ' · ' +
           (DK.store.live ? 'refreshes every ' + esc(pollText()) + 's' : 'live updates paused') + '</span>' : '') +
       '</p>' +
       '<div class="hub-books">' +
@@ -3964,8 +4001,9 @@
         totals.map(function (t) {
           var active = state.book === t.id;
           var isBest = showBest && best && best.id === t.id;
+          var bookFresh = freshnessInfo(state.bookOdds.leagues[slipBookLeagues(legs)[0]] || DK.store.boardFresh, !!t.delayed);
           var sub = t.complete
-            ? (t.estimated ? 'est. close' : (t.delayed ? '10m delay' : (t.ask ? 'ask' : 'live')))
+            ? (t.estimated ? 'est. close' : bookFresh.text)
             : (t.loading ? 'loading' : t.why);
           var how = t.complete
             ? (t.estimated
@@ -5941,28 +5979,32 @@
 
   /* ------------------------------------------------------------- LINE MOVES */
 
-  /* Pre-game numbers only: once a game is under way the feed stops moving its
-     line, so listing it here would show a move that never happened. */
+  /* Last recorded move per market, from the server snapshot. A game with no
+     change since the first sighting stays listed as unchanged. */
   function lineMoves() {
     var out = [];
     (DK.store.events || []).forEach(function (ev) {
-      if (!ev.odds || !ev.odds.open || ev.status.state !== 'up') return;
+      if (!ev.odds || ev.status.state === 'final') return;
       var o = ev.odds;
-      var ds = (o.open.awaySpread != null && o.awaySpread != null) ? o.awaySpread - o.open.awaySpread : null;
-      var dt = (o.open.total != null && o.total != null) ? o.total - o.open.total : null;
-      var mlMoved = o.open.awayML != null && o.awayML != null && o.open.awayML !== o.awayML;
+      var sm = o.moves && o.moves.spreadAway;
+      var tm = o.moves && o.moves.totalOver;
+      var mm = o.moves && o.moves.mlAway;
+      var ds = (sm && sm.prevLine != null && sm.line != null) ? sm.line - sm.prevLine : null;
+      var dt = (tm && tm.prevLine != null && tm.line != null) ? tm.line - tm.prevLine : null;
+      var mlMoved = !!(mm && mm.prevPrice != null && mm.price != null && mm.prevPrice !== mm.price);
       out.push({
         id: ev.id,
         league: ev.league,
         name: (ev.away.abbr || '') + ' @ ' + (ev.home.abbr || ''),
         clock: DK.clockLabel(ev.status),
         provider: o.provider || 'ESPN',
-        spreadFrom: o.open.awaySpread,
+        spreadFrom: sm && sm.prevLine != null ? sm.prevLine : o.awaySpread,
         spreadTo: o.awaySpread,
-        totalFrom: o.open.total,
+        totalFrom: tm && tm.prevLine != null ? tm.prevLine : o.total,
         totalTo: o.total,
-        mlFrom: o.open.awayML,
+        mlFrom: mm && mm.prevPrice != null ? mm.prevPrice : o.awayML,
         mlTo: o.awayML,
+        movedAt: (sm && sm.movedAt) || (tm && tm.movedAt) || (mm && mm.movedAt) || '',
         ds: ds,
         dt: dt,
         moved: (ds != null && ds !== 0) || (dt != null && dt !== 0) || mlMoved,
@@ -6002,7 +6044,7 @@
     var s = state.sheet;
     if (!s || s.type !== 'line-moves') return;
     var moves = lineMoves();
-    var sub = 'Today · open → now · ' + moves.length + (moves.length === 1 ? ' game' : ' games');
+    var sub = 'Today · last move · ' + moves.length + (moves.length === 1 ? ' game' : ' games');
     var body;
 
     if (!moves.length) {
@@ -6052,7 +6094,7 @@
           }).join('') + '</div>' +
         '</div>' +
         '<div class="lk-note">Half-points matter most on 3 and 7 in football, and around 1 and 2 in hockey. ' +
-          'Only games still to start are listed: once a game is under way the feed stops moving its number. ' +
+          'Arrows follow the last recorded move, with the time of that change when the feed has one. ' +
           'A number that has not moved is shown as unchanged, not hidden.</div>';
     }
     openSheet(shell('Line moves', esc(sub), body));
@@ -7154,20 +7196,16 @@
     var blocks = list.map(function (o, i) {
       var openA = o.open && o.open.awaySpread;
       var openT = o.open && o.open.total;
-      function mv(cur, open) {
-        if (cur == null || open == null || cur === open) return '';
-        var up = cur > open;
-        return ' <span class="' + (up ? 'arrow-up' : 'arrow-down') + '">' + (up ? '▲' : '▼') +
-          Math.abs(cur - open).toFixed(1) + '</span>';
-      }
+      function mv(move) { return lastMoveArrow(move); }
       return '<div class="odds-card' + (i === 0 ? ' primary' : '') + '">' +
         '<div class="odds-head"><span class="odds-src">' + esc(o.provider || 'ESPN') + '</span>' +
           (o.live || isLive ? '<span class="badge b-mag">LIVE</span>'
             : '<span class="badge b-cyan">' + (isFinal ? 'CLOSING' : 'PRE-GAME') + '</span>') +
+          freshnessBadge(g || DK.store.boardFresh, false) +
           (i === 0 ? '<span class="badge b-gold">BEST</span>' : '') + '</div>' +
         '<table class="tbl odds-tbl"><thead><tr><th></th><th>LINE</th><th>ODDS</th><th>OPEN</th></tr></thead><tbody>' +
           '<tr><td class="p-name">' + linkTeam(base.away.id, awayAbbr, base.league || s.league) + ' spread</td>' +
-            '<td class="mono">' + oddsLine(o.awaySpread) + mv(o.awaySpread, openA) + '</td>' +
+            '<td class="mono">' + oddsLine(o.awaySpread) + mv(o.moves && o.moves.spreadAway) + '</td>' +
             '<td class="mono">' + oddsLine(o.awaySpreadOdds) + '</td>' +
             '<td class="mono" style="color:var(--muted)">' + oddsLine(openA) + '</td></tr>' +
           '<tr><td class="p-name">' + linkTeam(base.home.id, homeAbbr, base.league || s.league) + ' spread</td>' +
@@ -7175,7 +7213,7 @@
             '<td class="mono">' + oddsLine(o.homeSpreadOdds) + '</td>' +
             '<td class="mono" style="color:var(--muted)">' + oddsLine(o.open && o.open.homeSpread) + '</td></tr>' +
           '<tr><td class="p-name">Total</td>' +
-            '<td class="mono">' + (o.total != null ? 'O/U ' + o.total : '—') + mv(o.total, openT) + '</td>' +
+            '<td class="mono">' + (o.total != null ? 'O/U ' + o.total : '—') + mv(o.moves && o.moves.totalOver) + '</td>' +
             '<td class="mono">' + oddsLine(o.overOdds) + ' / ' + oddsLine(o.underOdds) + '</td>' +
             '<td class="mono" style="color:var(--muted)">' + (openT != null ? 'O/U ' + openT : '—') + '</td></tr>' +
           '<tr><td class="p-name">Moneyline</td>' +
@@ -10914,8 +10952,7 @@
     var evs = DK.store.events;
     var live = evs.filter(function (e) { return e.status.state === 'live'; });
     var moved = evs.filter(function (e) {
-      var o = e.odds;
-      return o && o.open && o.open.awaySpread != null && o.awaySpread != null && o.open.awaySpread !== o.awaySpread;
+      return e.odds && e.odds.moves && e.odds.moves.spreadAway;
     }).slice(0, 8);
     var body = '<div class="sec-head" style="padding:0 14px"><h3 class="sec-title">PUSH ALERTS</h3>' +
         '<span class="badge b-cyan">' + prefsOnCount() + ' OF ' + PREF_ROWS.length + ' ON</span></div>' +
@@ -10941,13 +10978,14 @@
         '<span class="badge b-gold">' + moved.length + '</span></div>' +
       (moved.length ? moved.map(function (e) {
         var o = e.odds;
-        var d = o.awaySpread - o.open.awaySpread;
+        var mv = o.moves && o.moves.spreadAway;
+        var d = mv && mv.prevLine != null && mv.line != null ? mv.line - mv.prevLine : 0;
         return '<div class="trend-row" data-action="open-game" data-game="' + esc(e.id) + '" data-league="' +
           esc(e.league) + '" data-gtab="stats">' +
           '<div><div class="trend-name">' + linkTeam(e.away.id, e.away.abbr, e.league) + ' @ ' +
             linkTeam(e.home.id, e.home.abbr, e.league) + '</div>' +
-          '<div class="trend-meta">' + esc(oddsLine(o.open.awaySpread)) + ' → ' + esc(oddsLine(o.awaySpread)) +
-            ' · O/U ' + esc(o.total) + '</div></div>' +
+          '<div class="trend-meta">' + esc(oddsLine(mv && mv.prevLine)) + ' → ' + esc(oddsLine(o.awaySpread)) +
+            ' · O/U ' + esc(o.total) + (mv && mv.movedAt ? ' · ' + esc(DK.relative(Date.parse(mv.movedAt))) : '') + '</div></div>' +
           '<span class="trend-val ' + (d > 0 ? 'arrow-up' : 'arrow-down') + '" style="font-size:12px">' +
             (d > 0 ? '▲' : '▼') + Math.abs(d).toFixed(1) + '</span></div>';
       }).join('') : '<div class="empty">No line movement on the board.</div>');
@@ -11153,14 +11191,15 @@
 
   function updateSync() {
     var at = DK.store.boardAt;
+    var fresh = freshnessInfo(DK.store.boardFresh);
     var txt = !navigator.onLine || DK.store.boardError
-      ? (at ? 'last synced ' + DK.relative(at) + ' · unavailable' : 'feed unavailable')
-      : (at ? 'synced ' + DK.relative(at) : 'syncing');
+      ? 'Stale / Fallback'
+      : (at ? fresh.text : 'syncing');
     Array.prototype.forEach.call(document.querySelectorAll('.js-sync'), function (el) {
       el.textContent = txt;
     });
     if (syncChip) {
-      syncChip.innerHTML = '<i class="' + (DK.store.live ? 'on' : '') + '"></i>' + txt;
+      syncChip.innerHTML = '<i class="' + (DK.store.live && fresh.key === 'live' ? 'on' : '') + '"></i>' + txt;
     }
   }
 
