@@ -11,6 +11,7 @@ COPY . .
 # Fail the build instead of shipping a page that cannot parse.
 RUN node --check server.js \
  && node --check odds-cache.js \
+ && node --check line-moves.js \
  && node --check live.js \
  && node --check props.js \
  && node --check app.js \
