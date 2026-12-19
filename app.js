@@ -94,7 +94,7 @@
     notif: loadPrefs(),
     slip: { legs: [], stake: 100, customStake: false, customText: '' },
     savedSlips: loadSavedSlips(),
-    slipHub: { tab: 'book', view: 'games', league: 'all', futuresLeague: 'nba', open: {}, loading: {}, errors: {}, props: {}, markets: {}, marketMeta: {}, names: {}, updated: {}, details: {}, futures: {}, xmarkets: {}, xmeta: {}, xloading: {}, xerrors: {}, xreq: {}, xdk: {} },
+    slipHub: { tab: 'book', view: 'games', league: 'all', futuresLeague: 'nba', open: {}, loading: {}, propsBusy: {}, propsReq: {}, errors: {}, props: {}, markets: {}, marketMeta: {}, names: {}, updated: {}, details: {}, futures: {}, xmarkets: {}, xmeta: {}, xloading: {}, xerrors: {}, xreq: {}, xdk: {} },
     slipDrawer: { open: false, confirm: false },
     bookOdds: { leagues: {}, loading: {}, errors: {}, at: {}, sig: '' },
     /* The last Slip Hub page: scroll, expanded cards and an open player-props
@@ -2717,6 +2717,13 @@
     });
   }
 
+  function boardOddsComplete(o) {
+    return !!(o && o.awayML != null && o.homeML != null &&
+      o.awaySpread != null && o.homeSpread != null &&
+      o.awaySpreadOdds != null && o.homeSpreadOdds != null &&
+      o.total != null && o.overOdds != null && o.underOdds != null);
+  }
+
   function hubEnsureDetails() {
     var hub = state.slipHub;
     var scope = {};
@@ -2724,17 +2731,20 @@
       DK.store.events.forEach(function (ev) {
         if (!ev.odds || ev.status.state === 'final') return;
         if (hub.league !== 'all' && ev.league !== hub.league) return;
+        /* The board already carries a complete DraftKings quote, so the hub
+           card does not need a full game summary just to paint main lines. */
+        if (boardOddsComplete(ev.odds)) return;
         scope[ev.id] = 1;
       });
     }
     if (state.sheet && state.sheet.type === 'dkmarkets') {
       var sev = DK.findEvent(state.sheet.id);
-      if (sev && sev.odds && sev.status.state !== 'final') scope[sev.id] = 1;
+      if (sev && sev.odds && sev.status.state !== 'final' && !boardOddsComplete(sev.odds)) scope[sev.id] = 1;
     }
     state.slip.legs.forEach(function (l) {
       var eid = String(l.key || '').split(':')[0];
       var ev = DK.findEvent(eid);
-      if (ev && ev.odds && ev.status.state !== 'final') scope[ev.id] = 1;
+      if (ev && ev.odds && ev.status.state !== 'final' && !boardOddsComplete(ev.odds)) scope[ev.id] = 1;
     });
     Object.keys(scope).forEach(function (id) {
       var ev = DK.findEvent(id);
@@ -2755,15 +2765,20 @@
   function loadHubProps(ev, quiet, full) {
     var hub = state.slipHub;
     var gid = ev.id;
-    if (hub.loading[gid]) return;
+    if (hub.propsBusy[gid]) return hub.propsReq[gid] || Promise.resolve(null);
+    hub.propsBusy[gid] = true;
     if (!quiet) { hub.loading[gid] = true; hub.errors[gid] = null; softRender(); }
     var detail = hub.details[gid];
-    var gameReq = (detail && detail.at) ? Promise.resolve(null)
-      : DK.API.game(ev.league, gid).catch(function () { return null; });
-    return Promise.all([DK.API.dkProps(ev.league, gid, full !== false), gameReq]).then(function (res) {
+    var needGame = !(detail && detail.at) && !boardOddsComplete(ev.odds);
+    var gameReq = needGame
+      ? DK.API.game(ev.league, gid).catch(function () { return null; })
+      : Promise.resolve(null);
+    var req = Promise.all([DK.API.dkProps(ev.league, gid, full !== false), gameReq]).then(function (res) {
       return hubNamesForGame(ev.league, ev, res[1], hub.names[gid]).then(function (names) {
         hub.names[gid] = names;
         hub.loading[gid] = false;
+        hub.propsBusy[gid] = false;
+        delete hub.propsReq[gid];
         hub.errors[gid] = null;
         var d = res[0] || {};
         hub.props[gid] = d.markets || [];
@@ -2776,12 +2791,16 @@
       });
     }).catch(function (err) {
       hub.loading[gid] = false;
+      hub.propsBusy[gid] = false;
+      delete hub.propsReq[gid];
       if (!quiet) {
         hub.errors[gid] = err.message || 'DraftKings markets are unavailable right now.';
         if (hub.open[gid] && state.tab === 'plus' && hub.tab === 'book') softRender();
         if (state.sheet && state.sheet.type === 'dkmarkets' && String(state.sheet.id) === String(gid)) renderDkMarketsSheet(true);
       }
     });
+    hub.propsReq[gid] = req;
+    return req;
   }
 
   /* DraftKings futures for one league (championship, conference, division and

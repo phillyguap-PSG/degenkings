@@ -3611,6 +3611,13 @@ async function apiPropAvailability(query) {
   }
   const gameId = String(query.game || '');
   if (!/^\d{1,16}$/.test(gameId)) throw httpError(400, 'A valid game ID is required.');
+  const availKey = 'propavail:' + lg.id + ':' + gameId + ':' + ids.slice().sort().join(',');
+  return cached(availKey, 60000, function () {
+    return loadPropAvailability(lg, ids, gameId);
+  }, { source: 'espn' });
+}
+
+async function loadPropAvailability(lg, ids, gameId) {
   const base = 'https://site.api.espn.com/apis/site/v2/sports/' + lg.sport + '/' + lg.slug;
   const fetches = [fetchJson(base + '/injuries', 10000)];
   if (gameId) fetches.push(fetchJson(base + '/summary?event=' + gameId, 10000));
